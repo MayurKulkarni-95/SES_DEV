@@ -6,6 +6,7 @@ create or replace PACKAGE BODY        kmpSupportUtilPrj AS
 -- DESCRIPTION:  project specifc functions for support reporting
 --
 -- HISTORY:      Created: C. de Groot July 13, 2016 - CQ13382
+--               Mani.Saxena changes for our cyclic job maintenance
 --
 -- ===========================================================================
 --
