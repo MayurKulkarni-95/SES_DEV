@@ -1,0 +1,320 @@
+create or replace PACKAGE BODY
+-- last update $Author: a.bhattacharya $ $Date:: 2024-10-03 14:30:18 +0530 #$ $Revision: 10952 $
+kmpDOCPATHGenPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2018 PSI Metals
+--
+-- PACKAGE:     kmpDOCPATHGenPrx
+--
+-- DESCRIPTION: sending of telegramms for interface DOCPATH.
+--
+-- HISTORY:     Generated with version 5.24.0-metals Tue Aug 13 14:56:42 CEST 2024
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+PACKNAME     CONSTANT gloLog.typLocation := 'kmpDOCPATHGenPrx.';
+
+-- local types
+-- ---------------
+--SUBTYPE typTlgData IS gloTlg.typTlgData;      -- force short payload (string)
+--SUBTYPE typTlgData IS tc_csvBuf2.TBuffer;     -- force large payload (CLOB)
+SUBTYPE typTlgData IS tlgDOCPATHPrx.vgBuf_%TYPE; -- dynamic detection via tlg-Pkg
+
+-- local variables
+-- ---------------
+vgSender CONSTANT gloTlg.typSender := 'PSI_DOCPATH_GEN';
+vgReceiver CONSTANT VARCHAR2(10) := SUBSTR('DOCPATH', 1, 10);
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendMsg
+--
+-- DESCRIPTION: enqueue a message in the target queue (short payload version)
+--
+-- HISTORY:     Generated on Tue Aug 13 14:56:42 CEST 2024
+--
+-- @param pi_tlgId   ID of the message
+-- @param pi_tlgdata content of the message
+-- @param pi_attr1   content for ATTR1 column in TCQ-table  (optional)
+-- @param pi_attr2   content for ATTR2 column in TCQ-table  (optional)
+-- @param pi_attr3   content for ATTR3 column in TCQ-table  (optional)
+--
+-- ===========================================================================
+PROCEDURE L_sendMsg(pi_tlgId    IN gloTlg.typTlgType,
+                    pi_tlgdata  IN gloTlg.typTlgData,
+                    pi_attr1    IN VARCHAR2 := NULL,
+                    pi_attr2    IN VARCHAR2 := NULL,
+                    pi_attr3    IN VARCHAR2 := NULL,
+                    pi_Receiver IN VARCHAR2 := NULL
+) IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_sendMsgShort';
+
+  vReceiver VARCHAR2(10) := NVL(pi_Receiver, vgReceiver);
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  gloTlgDispSend.dispatch(pi_TlgId
+                         ,pi_TlgData
+                         ,vgSender
+                         ,vReceiver
+                         ,pi_Attr1
+                         ,pi_Attr2
+                         ,pi_Attr3
+                         );
+  gloLogPrj.Detail ('Tlg ' || pi_TlgId || ' was sent', LOCATION);
+  gloLogPrj.TraceOut ('',LOCATION);
+END L_sendMsg;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendMsg
+--
+-- DESCRIPTION: enqueue a message in the target queue (large payload version)
+--
+-- HISTORY:     Generated on Tue Aug 13 14:56:42 CEST 2024
+--
+-- @param pi_tlgId   ID of the message
+-- @param pi_tlgdata content of the message
+-- @param pi_attr1   content for ATTR1 column in TCQ-table  (optional)
+-- @param pi_attr2   content for ATTR2 column in TCQ-table  (optional)
+-- @param pi_attr3   content for ATTR3 column in TCQ-table  (optional)
+--
+-- ===========================================================================
+PROCEDURE L_sendMsg(pi_tlgId    IN gloTlg.typTlgType,
+                    pi_tlgdata  IN tc_csvBuf2.TBuffer,
+                    pi_attr1    IN VARCHAR2 := NULL,
+                    pi_attr2    IN VARCHAR2 := NULL,
+                    pi_attr3    IN VARCHAR2 := NULL,
+                    pi_Receiver IN VARCHAR2 := NULL
+) IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_sendMsgLarge';
+
+  vReceiver VARCHAR2(10) := NVL(pi_Receiver, vgReceiver);
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  gloTlgDispSend.dispatchClob(pi_TlgId
+                             ,pi_TlgData
+                             ,vgSender
+                             ,vReceiver
+                             ,SUBSTR(pi_Attr1
+                             ,pi_Attr2
+                             ,pi_Attr3)
+                             );
+  gloLogPrj.Detail ('Tlg ' || pi_TlgId || ' was sent', LOCATION);
+  gloLogPrj.TraceOut ('',LOCATION);
+END L_sendMsg;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   sendDocPathReport
+--
+-- DESCRIPTION: .
+--
+--
+--
+-- HISTORY:     Generated on Tue Aug 13 14:56:42 CEST 2024
+--
+-- ===========================================================================
+PROCEDURE sendDocPathReport(
+  pi_ID          PSIDRUAUFTRAG.BEWNR%TYPE
+)
+IS
+  LOCATION    CONSTANT gloLog.typLocation := PACKNAME ||'sendDocPathReport';
+  vMesgBuf    gloIpcDOCPATHPrx.typMesgBuf_GENTLG_DOCPATH;
+  vTlg        tlgDOCPATHPrx.TDocPathReport;
+  vTlgData    typTlgData;
+  vTlgId      gloTlg.typTlgType;
+  vXmlOutput  CLOB;
+  vLength     NUMBER;
+  vReportTask   PSIDRUAUFTRAG%ROWTYPE;
+  vReportScript PSIDRUREPORTSCRIPT%ROWTYPE;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  vTlgId := tlgDOCPATHPrx.TLG_DocPathReport;
+
+  -- Lookup report task
+  tabPSIDRUAUFTRAG.sel(pi_ID, vReportTask);
+
+  BEGIN
+
+    -- Lookup pre & post scripts for report
+    tabPSIDRUREPORTSCRIPT.sel(vReportTask.Report, vReportScript);
+
+    gloLogPrj.Dbg('REPORT: ID = ' || pi_ID || '; Report = ' || vReportTask.Report || '; PRE script = ' || vReportScript.PREREP || '; POST script = ' || vReportScript.POSTREP);
+
+    -- execute report pre-script: we wrap it in a begin-exception-end in case the
+    -- package has been modified recently so we can retry.
+    BEGIN
+      EXECUTE IMMEDIATE 'BEGIN ' || vReportScript.PREREP || '(:1); END;' USING pi_ID;
+    EXCEPTION
+      WHEN OTHERS THEN
+        IF SQLCODE = -4061 THEN
+          -- Retry
+          gloLogPrj.Warn('Package kmpReportPESPrx (method PREREP) was invalidated and could not be called, we will retry.');
+          EXECUTE IMMEDIATE 'BEGIN ' || vReportScript.PREREP || '(:1); END;' USING pi_ID;
+        ELSE
+          -- If any other exceptions, raise
+          gloLogPrj.Dbg('Exception happened when calling kmpReportPESPrx.PREREP, will throw. [' || SQLCODE || ']. ' || SQLERRM);
+          RAISE;
+        END IF;
+    END;
+
+
+    -- fill telegram structure
+    vTlg.job.project.name          := vReportTask.Report;
+
+    CASE UPPER(vReportTask.Report)
+    WHEN 'HRMPRODREPORT.RPT' THEN
+      vTlg.job.project.name          := 'HOTROLLING_PROD_PCL.qfsx'; --'HOTROLLING_PROD.qfsx';
+      vXmlOutput := kmpReportDocPathPrx.getHRMProductionReport(pi_ID);
+    WHEN 'STEELSHOPREPORT.RPT' THEN
+      vTlg.job.project.name          := 'SCHEDULE_PROD.qfsx';
+      vXmlOutput := kmpReportDocPathPrx.getSteelShopReport(pi_ID);
+    WHEN 'CCSCHEDULEREPORT.RPT' THEN
+      vTlg.job.project.name          := 'CC_SCHEDULE.qfsx';
+      vXmlOutput := kmpReportDocPathPrx.getCCScheduleReport(pi_ID);   
+     WHEN 'HOTROLLEDCOILSREPORT.RPT' THEN
+      vTlg.job.project.name          := 'HOTROLL_SCHEDULE.qfsx';
+      vXmlOutput := kmpReportDocPathPrx.getHOTScheduleReport(pi_ID);
+     WHEN 'PICKLINGLINEREPORT.RPT' THEN
+      vTlg.job.project.name          := 'PICKLE_SCHEDULE.qfsx';
+      vXmlOutput := kmpReportDocPathPrx.getPICKLEScheduleReport(pi_ID);   
+    ELSE
+      gloErr4DD.raiseError('Unknown template <'||vReportTask.Report||'>');
+    END CASE;
+
+    vLength := length(vXmlOutput);
+    vTlg.job.data.base64          := DBMS_LOB.SUBSTR(vXmlOutput, vLength, 1);
+    vTlg.job.arguments.g          := gloIpcDOCPATHPrx.FORMAT_PDF;
+    vTlg.job.arguments.sendoutput := 'TRUE';
+    vTlg.job.arguments.printer    := vReportTask.VERTEILER;
+    vTlg.job.arguments.output     := ''; -- when empty, it will be omitted from json
+
+    -- !!! The following code is just for debugging, in order to generate
+    -- !!! the file in a DocPath server folder instead of printing it.
+    -- !!! Output folder is :   \\eqz-dev-s2sudp\Temp
+    -- !!! Ask DocPath people to authorise your Arcelor ID in that folder
+    /*vTlg.job.arguments.sendoutput := 'FALSE';
+    vTlg.job.arguments.printer    := ''; -- when empty, it will be omitted from json
+    vTlg.job.arguments.output     := 'C:\Temp\TestHRM_' || pi_ID || '.pdf';*/
+
+
+    tlgDOCPATHPrx.serialize(vTlg, vTlgData);
+    L_sendMsg(vTlgId, vTlgData);
+
+
+    -- execute report post-script: we wrap it in a begin-exception-end in case the
+    -- package has been modified recently so we can retry.
+    BEGIN
+      EXECUTE IMMEDIATE 'BEGIN ' || vReportScript.POSTREP || '(:1); END;' USING pi_ID;
+    EXCEPTION
+      WHEN OTHERS THEN
+        IF SQLCODE = -4061 THEN
+          -- Retry
+          gloLogPrj.Warn('Package kmpReportPESPrx (method POSTREP) was invalidated and could not be called, we will retry.');
+          EXECUTE IMMEDIATE 'BEGIN ' || vReportScript.POSTREP || '(:1); END;' USING pi_ID;
+        ELSE
+          -- If any other exceptions, raise
+          gloLogPrj.Dbg('Exception happened when calling kmpReportPESPrx.POSTREP, will throw. [' || SQLCODE || ']. ' || SQLERRM);
+          RAISE;
+        END IF;
+    END;
+
+    --update report task to complete.
+    vReportTask.DRUAUFSTNR := 30;
+    tabPSIDRUAUFTRAG.upd(vReportTask);
+
+    gloLogPrj.Info('Report generated and sent correctly');
+
+  EXCEPTION WHEN OTHERS THEN
+    gloLogPrj.ERR(SQLERRM,LOCATION);
+    --update report task with error
+    vReportTask.DRUAUFSTNR := 20;
+    vReportTask.ERRORMSG := SUBSTR(SQLERRM || CHR(10) || DBMS_UTILITY.FORMAT_ERROR_BACKTRACE,1, 512);
+    tabPSIDRUAUFTRAG.upd(vReportTask);
+  END;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END sendDocPathReport;
+
+-- ===========================================================================
+-- PROCEDURE:   dispatch
+--
+-- DESCRIPTION: handling of message dependig on pi_Code.
+--
+-- HISTORY:     Generated on Tue Aug 13 14:56:42 CEST 2024
+--
+-- @param pi_Id         Unique number of this IPC
+-- @param pi_Code       IPC message code (name) of this IPC
+-- @param pi_Data       Data of this IPC
+-- @param pi_Sender     Name of the process which sent this IPC
+-- @param pi_Prio       Priority of the IPC
+-- @param pi_DtCreated  Date/time when the IPC was sent
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE dispatch(
+  pi_Ide IN INTEGER,
+  pi_Code IN gloIPC.typMesgCode,
+  pi_Data IN gloIPC.typMesgBuf,
+  pi_Sender IN gloIPC.typIPCName,
+  pi_Prio IN INTEGER,
+  pi_DTCreated IN DATE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'dispatch';
+  vMesgBuf  gloIpcDOCPATHPrx.typMesgBuf_GENTLG_DOCPATH;
+  vData     gloIPC.typMesgBuf := pi_Data;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  IF pi_Code = gloIpcDOCPATHPrx.IPC_MESGCODE_GENTLG_DOCPATH THEN
+    gloIpcDOCPATHPrx.convMesgBuf_GENTLG_DOCPATH(vData, vMesgBuf);
+    gloLogPrj.Detail ('called to generate Tlg  <' || vMesgBuf.TlgId || '>.');
+
+    IF FALSE THEN NULL; -- Dummy
+    ELSIF vMesgBuf.TlgId = tlgDOCPATHPrx.TLG_DocPathReport THEN
+      sendDocPathReport(vMesgBuf.vID);
+    ELSE
+      gloErr4Glo.raiseTlgIdNotExist(vMesgBuf.TlgId);
+    END IF;
+  ELSE
+    gloErr4Glo.raiseUnknownMsgCode(pi_Code);
+  END IF;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END dispatch;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   onError
+--
+-- DESCRIPTION: IPC-message error-handler for GENTLG_DOCPATH.
+--
+--  %details%
+--
+-- @param pi_SQLCode    SQL-Error-Code wich occured in IPC-handling
+-- @param pi_ErrText    Error text derived from SQL-Error or exception
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE onError (
+  pi_SQLCode      IN      INTEGER,
+  pi_ErrText      IN      VARCHAR2)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'onError';
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END onError;
+
+END kmpDOCPATHGenPrx;
+--

@@ -1,0 +1,962 @@
+create or replace PACKAGE BODY
+-- last update $Author: mani.saxena $ $Date:: 2026-04-09 18:13:02 +0530 #$ $Revision: 36388 $
+kmpREAPERMATERIALGenPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2018 PSI Metals
+--
+-- PACKAGE:     kmpREAPERMATERIALGenPrx
+--
+-- DESCRIPTION: sending of telegramms for interface REAPERMATERIAL.
+--
+-- HISTORY:     Generated with version 5.24.0-metals Wed Jul 03 11:37:06 IST 2024
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+PACKNAME     CONSTANT gloLog.typLocation := 'kmpREAPERMATERIALGenPrx.';
+
+-- local types
+-- ---------------
+--SUBTYPE typTlgData IS gloTlg.typTlgData;      -- force short payload (string)
+--SUBTYPE typTlgData IS tc_csvBuf2.TBuffer;     -- force large payload (CLOB)
+-- dynamic detection via tlg-Pkg
+SUBTYPE typTlgData IS tlgREAPERMATERIALAMTmpl.vgBuf_%TYPE;
+
+-- local variables
+-- ---------------
+vgSender CONSTANT gloTlg.typSender := 'PSI_REAPER_MATERIAL_GEN';
+vgReceiver CONSTANT VARCHAR2(10) := SUBSTR('REAPERMATERIAL', 1, 10);
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendMsg
+--
+-- DESCRIPTION: enqueue a message in the target queue (short payload version)
+--
+-- HISTORY:     Generated on Wed Jul 03 11:37:06 IST 2024
+--
+-- @param pi_tlgId   ID of the message
+-- @param pi_tlgdata content of the message
+-- @param pi_attr1   content for ATTR1 column in TCQ-table  (optional)
+-- @param pi_attr2   content for ATTR2 column in TCQ-table  (optional)
+-- @param pi_attr3   content for ATTR3 column in TCQ-table  (optional)
+--
+-- ===========================================================================
+PROCEDURE L_sendMsg(pi_tlgId    IN gloTlg.typTlgType,
+                    pi_tlgdata  IN gloTlg.typTlgData,
+                    pi_attr1    IN VARCHAR2 := NULL,
+                    pi_attr2    IN VARCHAR2 := NULL,
+                    pi_attr3    IN VARCHAR2 := NULL,
+                    pi_Receiver IN VARCHAR2 := NULL
+) IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_sendMsgShort';
+
+  vReceiver VARCHAR2(10) := NVL(pi_Receiver, vgReceiver);
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  gloTlgDispSend.dispatch(pi_TlgId
+                         ,pi_TlgData
+                         ,vgSender
+                         ,vReceiver
+                         ,pi_Attr1
+                         ,pi_Attr2
+                         ,pi_Attr3
+                         );
+  gloLogPrj.Detail ('Tlg ' || pi_TlgId || ' was sent', LOCATION);
+  gloLogPrj.TraceOut ('',LOCATION);
+END L_sendMsg;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendMsg
+--
+-- DESCRIPTION: enqueue a message in the target queue (large payload version)
+--
+-- HISTORY:     Generated on Wed Jul 03 11:37:06 IST 2024
+--
+-- @param pi_tlgId   ID of the message
+-- @param pi_tlgdata content of the message
+-- @param pi_attr1   content for ATTR1 column in TCQ-table  (optional)
+-- @param pi_attr2   content for ATTR2 column in TCQ-table  (optional)
+-- @param pi_attr3   content for ATTR3 column in TCQ-table  (optional)
+--
+-- ===========================================================================
+PROCEDURE L_sendMsg(pi_tlgId    IN gloTlg.typTlgType,
+                    pi_tlgdata  IN tc_csvBuf2.TBuffer,
+                    pi_attr1    IN VARCHAR2 := NULL,
+                    pi_attr2    IN VARCHAR2 := NULL,
+                    pi_attr3    IN VARCHAR2 := NULL,
+                    pi_Receiver IN VARCHAR2 := NULL
+) IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_sendMsgLarge';
+
+  vReceiver VARCHAR2(10) := NVL(pi_Receiver, vgReceiver);
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  gloTlgDispSend.dispatchClob(pi_TlgId
+                             ,pi_TlgData
+                             ,vgSender
+                             ,vReceiver
+                             ,SUBSTR(pi_Attr1
+                             ,pi_Attr2
+                             ,pi_Attr3)
+                             );
+  gloLogPrj.Detail ('Tlg ' || pi_TlgId || ' was sent', LOCATION);
+  gloLogPrj.TraceOut ('',LOCATION);
+END L_sendMsg;
+
+-- ===========================================================================
+--
+-- Function:   L_GetChemCompForReaper
+--
+-- DESCRIPTION: Get Value of Chemical composition from INSPECTIONLOTCH
+--
+-- HISTORY:     m.sarkar    2025-02-20 created
+-- ===========================================================================
+FUNCTION L_GetChemCompForReaper(
+pi_ME_ID      IN  MAT.ME_ID%TYPE,
+pi_ElemName   IN  INSPECTIONLOTCH.CHARACTERISTICNAME%TYPE
+)
+RETURN NUMBER
+IS
+   vChemCompVal NUMBER(10);
+   vCnt INTEGER:=0;
+BEGIN
+  vChemCompVal := '';
+  SELECT COUNT(1) INTO vCnt FROM INSPECTIONLOTCH WHERE
+  INSPECTIONLOTID IN (SELECT MAX(INSPECTIONLOTID) FROM QMTESTLOT WHERE MATID = pi_ME_ID
+  AND TESTINSTRUCTIONID LIKE '%CHEM%')
+  AND REGEXP_SUBSTR(CHARACTERISTICNAME,'[^.]+',4,1) = pi_ElemName
+  AND REGEXP_SUBSTR(CHARACTERISTICNAME,'[^_]+',1,1) = 'EL';
+  IF vCnt = 0 THEN
+    RETURN vChemCompVal;
+  END IF;
+
+  SELECT CURRENTVALUENUM INTO vChemCompVal FROM INSPECTIONLOTCH WHERE REGEXP_SUBSTR(CHARACTERISTICNAME,'[^.]+',4,1) = pi_ElemName
+  AND INSPECTIONLOTID IN
+  (SELECT MAX(INSPECTIONLOTID) FROM QMTESTLOT WHERE MATID = pi_ME_ID
+  AND TESTINSTRUCTIONID LIKE '%CHEM%')
+  AND REGEXP_SUBSTR(CHARACTERISTICNAME,'[^_]+',1,1) = 'EL';
+
+  RETURN vChemCompVal;
+END L_GetChemCompForReaper;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendReaper
+--
+-- DESCRIPTION: .
+--
+-- HISTORY:     Generated on Wed Jul 03 11:37:06 IST 2024
+--              vp  2025-10-27, Need to chage TP_XXX parameters for CP_XXX
+--              msarkar 2025-12-04 <MESSE-1721> Mapping Change for REAPER Material - Sestao
+
+-- ===========================================================================
+PROCEDURE L_sendReaper(
+  pio_msgbuf IN OUT gloIpcREAPERMATERIALAMTmpl.typMesgBuf_GENTLG_REAPERMATERIAL
+)
+IS
+  LOCATION                              CONSTANT gloLog.typLocation := PACKNAME||'L_sendReaper';
+  vTlg                                  TlgREAPERMATERIALAMTmpl.TReaper;
+  vMatPos                               NUMBER := 0;
+  vTlgData                              typTlgData;
+  vTlgId                                gloTlg.typTlgType;
+  vLagerCount                           NUMBER(3);
+  vLAGER                                LAGER%ROWTYPE;
+  vMATEREIGNIS                          MATEREIGNIS%ROWTYPE;
+  vASSIGNED_CATEGORY                    MATCHAR.CVALUE%TYPE;
+  vTHICKNESS_AVERAGE_VALUE              MATCHAR.NVALUE%TYPE;
+  vTHICKNESS_MINIMUM_VALUE              MATCHAR.NVALUE%TYPE;
+  vTHICKNESS_MAXIMUM_VALUE              MATCHAR.NVALUE%TYPE;
+  vWIDTH_AVERAGE_VALUE                  MATCHAR.NVALUE%TYPE;
+  vWIDTH_MINIMUM_VALUE                  MATCHAR.NVALUE%TYPE;
+  vWIDTH_MAXIMUM_VALUE                  MATCHAR.NVALUE%TYPE;
+  vRCV                                  MATCHAR.CVALUE%TYPE;
+  vSLAB_PRODUCER                        MATCHAR.CVALUE%TYPE;
+  vROUGHNESS_CUT_OFF                    MATCHAR.NVALUE%TYPE;
+  vDISPLAYUNIT                          DD_ATTR.DISPLAYUNIT%TYPE;
+  vSAMP_THICKNESS                       SAMP_MAT.SAMP_THICKNESS%TYPE;
+  vXTEMPERATURE                         SAMP_MAT.XTEMPERATURE%TYPE;
+  vEDGE_TRIMTION_IN_LAST_TOOL           MATCHAR.CVALUE%TYPE;
+  vSTEEL_GRADE_NAME_1                   MATCHAR.CVALUE%TYPE;
+  vSTEEL_GRADE_DESCRIPTION_1            MATCHAR.CVALUE%TYPE;
+  vSTEEL_CODE_LOCAL                     varchar2(80);
+  vSTEEL_GRADE_FAMILY                   POCHAR.CVALUE%TYPE;
+  vUNIT_LAST_ACTUAL                     FAGVP.ANLAGE%TYPE;
+  vTHIN_ORGANIC_COATING_TYPE            MATCHAR.CVALUE%TYPE;
+  vTHIN_ORGA_QUANTITY_OUTSIDE           MATCHAR.NVALUE%TYPE;
+  vTHIN_ORGA_QUANTITY_INSIDE            MATCHAR.NVALUE%TYPE;
+  vDEFECT_CODE_1                        MATFEHLER.FEHLERTYP%TYPE;
+  vDEFECT_DESCRIPTION_1                 VLFEHLERTYPTEXT.BESCHREIBUNG%TYPE;
+  vDEFECT_INTENSITY_1                   MATFEHLER.AUSPRAEGUNG%TYPE;
+  vDEFECT_CODE_2                        MATFEHLER.FEHLERTYP%TYPE;
+  vDEFECT_DESCRIPTION_2                 VLFEHLERTYPTEXT.BESCHREIBUNG%TYPE;
+  vDEFECT_INTENSITY_2                   MATFEHLER.AUSPRAEGUNG%TYPE;
+  vDEFECT_CODE_3                        MATFEHLER.FEHLERTYP%TYPE;
+  vDEFECT_DESCRIPTION_3                 VLFEHLERTYPTEXT.BESCHREIBUNG%TYPE;
+  vDEFECT_INTENSITY_3                   MATFEHLER.AUSPRAEGUNG%TYPE;
+  vDEFECT_CODE_4                        MATFEHLER.FEHLERTYP%TYPE;
+  vDEFECT_DESCRIPTION_4                 VLFEHLERTYPTEXT.BESCHREIBUNG%TYPE;
+  vDEFECT_INTENSITY_4                   MATFEHLER.AUSPRAEGUNG%TYPE;
+  vDEFECT_CODE_5                        MATFEHLER.FEHLERTYP%TYPE;
+  vDEFECT_DESCRIPTION_5                 VLFEHLERTYPTEXT.BESCHREIBUNG%TYPE;
+  vDEFECT_INTENSITY_5                   MATFEHLER.AUSPRAEGUNG%TYPE;
+  vXCATEGORY                            MAT_ST.XCATEGORY%TYPE;
+  vMATEREIGNISID                        MATEREIGNIS.EREIGNISID%TYPE;
+  vXMAT_QD                              XMAT_QD%ROWTYPE;
+  vSLAB_POSITION                        LAGER.PLATZBEZ%TYPE;
+  vELONGATION_VALUE_1                   INSPECTIONLOTCH.CURRENTVALUENUM%TYPE;
+  vHARDNESS_COEFFICIENT_VALUE_1         INSPECTIONLOTCH.CURRENTVALUENUM%TYPE;
+  vSAMPLE_DIRECTION_1                   INSPECTIONPLANCH.TARGETVALUE%TYPE;
+  vSAMPLE_DIRECTION_2                   INSPECTIONPLANCH.TARGETVALUE%TYPE;
+  vSAMPLE_TYPE_1                        INSPECTIONPLANCH.TARGETVALUE%TYPE;
+  vSTEEL_CONDITION_1                    INSPECTIONPLANCH.TARGETVALUE%TYPE;
+  vINSPECTIONLOTID                      QMTESTLOT.INSPECTIONLOTID%TYPE;
+  vQMOPERATION                          TESTINSTRUCTIONHEAD.QMOPERATION%TYPE;
+  vINSPECTIONLOTID_2                    QMTESTLOT.INSPECTIONLOTID%TYPE;
+  vQMOPERATION_2                        TESTINSTRUCTIONHEAD.QMOPERATION%TYPE;
+  vULTIMATE_TENSILE_STRENGTH_VALUE_1    INSPECTIONLOTCH.CURRENTVALUENUM%TYPE;
+  vYIELD_STRENGTH_VALUE_1               INSPECTIONLOTCH.CURRENTVALUENUM%TYPE;
+  vYIELD_STRENGTH_2_VALUE_1             INSPECTIONLOTCH.CURRENTVALUENUM%TYPE;
+  vYIELD_STRENGTH_5_VALUE_1             INSPECTIONLOTCH.CURRENTVALUENUM%TYPE;
+  vYIELD_STRENGTH_H_VALUE_1             INSPECTIONLOTCH.CURRENTVALUENUM%TYPE;
+  vYIELD_STRENGTH_L_VALUE_1             INSPECTIONLOTCH.CURRENTVALUENUM%TYPE;
+  vHOT_SHORTNESS_BENDING                INSPECTIONLOTCH.CURRENTVALUENUM%TYPE;
+  vDEFECTFLAG                           VARCHAR2(10);
+  vOIL_QUANTITY                         VARCHAR2(1);
+  vOIL_QUANTITY_VALUE                   VARCHAR2(1);
+  vFLOOR_PLATES                         VARCHAR2(10);
+  v2                                    MATEREIGNIS.EREIGNISID%TYPE;
+  v3                                    MATEREIGNIS.FA_NR%TYPE;
+  v4                                    MATEREIGNIS.AG_ID%TYPE;
+  vHSM_COILING_TEMPERATURE              MATCHAR.NVALUE%TYPE;
+  vHSM_FINISHING_TEMPERATURE            MATCHAR.NVALUE%TYPE;
+  vHSM_ROLLING_TEMPERATURE              MATCHAR.NVALUE%TYPE;
+  x1                                    varchar2(100);
+  x2                                    varchar2(100);
+  x3                                    varchar2(100);
+  vTPPACKAGING_CODE                     MATCHAR.CVALUE%TYPE;
+  vCPPACKAGING_CODE                     MATCHAR.CVALUE%TYPE;
+  vPACKAGING_CODE                       MATCHAR.CVALUE%TYPE;
+  vCERTIFICATE_CODE                     POCHAR.CVALUE%TYPE;
+  vFLATNESS                             POCHAR.CVALUE%TYPE;
+  vSURFACE_ASPECT_LOCAL_INSIDE          POCHAR.CVALUE%TYPE;
+  vSURFACE_ASPECT_LOCAL_OUTSIDE         POCHAR.CVALUE%TYPE;
+  vOIL_TYPE                             POCHAR.CVALUE%TYPE;
+  vOIL_REF                              POCHAR.CVALUE%TYPE;
+  vQEC                                  XMAT_QD.REMARK%TYPE;
+  vCPOIL_TYPE                           POCHAR.CVALUE%TYPE;
+  vTPOIL_TYPE                           POCHAR.CVALUE%TYPE;
+  TYPE t_matid_tab IS TABLE OF VARCHAR2(100);
+  v_matids t_matid_tab;
+  vINSPECPLNUSAGE_STD                   VARCHAR2(10) := 'STD';
+  vINSPECPLNUSAGE_STDTEST               VARCHAR2(10) := 'STDTEST';
+  vStats                                KMPPAMPRX.tStats;
+  vStats1                               KMPPAMPRX.tStats;
+  vStats2                               KMPPAMPRX.tStats;
+  vDefectInfo                           VARCHAR2(200);
+  CURSOR C1 IS
+  SELECT A.ME_ID,A.BEZEICHNUNG,A.XPRODTIME,A.ERPWERK,A.HEATNO,A.P_STATUS,A.TYP,
+  A.BEWERTUNGTECHNISCH,A.XPRODLINE_ALL,A.GEW,A.LAENGE,A.DICKE,A.INNENDM,A.GRADE,
+  A.DIAGONALE,A.BREITE,A.KZVERPACKT,A.FA_NR,A.AG_ID,A.MAT_ST_ID,A.ERPMATERIALNR,
+  A.GRADECHEMISTRY, A.XSLABID, A.XCOILSTATE, A.XCALIDAD, A.XCOMMERCIALWEIGHT,
+  A.SPERRGRUND
+  FROM MAT A
+  WHERE A.TYP=entMat.TYPE_COIL -- 'RG'
+  AND A.P_STATUS=entMat.P_STATUS_PRODUCTION -- 'PR'
+  --AND A.FA_NR IS NULL
+  --AND EXISTS (SELECT 'X' FROM XQD_OTHERDATA_VD B WHERE B.BEZEICHNUNG = A.BEZEICHNUNG AND B.REAL_ORDER = '/')
+  --BELOW CONDITION ADDED ON 270326 (ABOVE REAL ORDER CONDITION COMMENTED)
+  AND kmpQMDefectTestModPrx.getPOCharFromMat(A.ME_ID,'CODPDSAP') IS NULL 
+  -- To select the ones with ERPWERK as 9360
+  AND A.ERPWERK= gloDefPrx.ERPWERK_SESTAO
+  -- To select the ones with sales category as 1st choice (1A)
+  AND A.BEWERTUNGTECHNISCH=gloDefQMAMTmpl.SALE_CATEGORY_1A -- '1A'
+  -- To select the ones with active flag(A)
+  AND A.SYS_KZ=gloDef.SYS_KZ_AKTIV;
+
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  vTlgId := TlgREAPERMATERIALAMTmpl.TLG_Reaper;
+
+  -- fill telegram structure
+  -- vTlg.xxx := pi_msgbuf.xxxx
+  -- EXECUTE IMMEDIATE 'TRUNCATE TABLE MS_LOG_TABLE_TEMP_MS';
+    -- INSERT INTO MS_LOG_TABLE_TEMP_MS VALUES (vi.ME_ID, 'START_1', CURRENT_TIMESTAMP);
+    -- COMMIT;
+  -- collect all ME_IDs (same filter as your original FOR cursor)
+  SELECT A.ME_ID
+  BULK COLLECT INTO v_matids
+  FROM MAT A
+  WHERE A.TYP=entMat.TYPE_COIL -- 'RG'
+    AND A.P_STATUS=entMat.P_STATUS_PRODUCTION -- 'PR'
+    --AND A.FA_NR IS NULL
+    --AND EXISTS (SELECT 'X' FROM XQD_OTHERDATA_VD B WHERE B.BEZEICHNUNG = A.BEZEICHNUNG AND B.REAL_ORDER = '/')
+    --BELOW CONDITION ADDED ON 270326 (ABOVE REAL ORDER CONDITION COMMENTED)
+    AND kmpQMDefectTestModPrx.getPOCharFromMat(A.ME_ID,'CODPDSAP') IS NULL 
+    AND A.ERPWERK= gloDefPrx.ERPWERK_SESTAO
+    AND A.BEWERTUNGTECHNISCH=gloDefQMAMTmpl.SALE_CATEGORY_1A
+    AND A.SYS_KZ=gloDef.SYS_KZ_AKTIV;
+
+  -- if none found, exit early
+  IF v_matids.COUNT = 0 THEN
+    gloLogPrj.TraceOut ('',LOCATION);
+  END IF;
+
+  -- populate the table with (matid, ilot) by calling the function once per matid
+  -- clear previous run (if any)
+     EXECUTE IMMEDIATE 'TRUNCATE TABLE XREAPER_MATERIAL_MAT_INFO';
+
+  FOR i IN 1 .. v_matids.COUNT LOOP
+    -- call the function for this matid and insert returned ilots
+    FOR r IN (
+      SELECT TRIM(COLUMN_VALUE) AS ilot
+      FROM TABLE(kmpQMDefectTestModPrx.getIlotIdFromMatAndOperation(v_matids(i), 'TST'))
+    ) LOOP
+      -- avoid duplicates at insert time (optional)
+      INSERT /*+ APPEND */ INTO XREAPER_MATERIAL_MAT_INFO(MAT_ID, INSPECTIONLOTID, TYP)
+      VALUES (v_matids(i), r.ilot, 'TST');
+    END LOOP;
+    FOR r IN (
+      SELECT TRIM(COLUMN_VALUE) AS ilot
+      FROM TABLE(kmpQMDefectTestModPrx.getIlotIdFromMatAndOperation(v_matids(i), 'NT'))
+    ) LOOP
+      -- avoid duplicates at insert time (optional)
+      INSERT /*+ APPEND */ INTO XREAPER_MATERIAL_MAT_INFO(MAT_ID, INSPECTIONLOTID, TYP)
+      VALUES (v_matids(i), r.ilot, 'NT');
+    END LOOP;
+    -- you can optionally COMMIT periodically for very large lists
+    NULL;
+  END LOOP;
+
+  FOR vi IN C1
+  LOOP
+
+    vASSIGNED_CATEGORY := NULL;
+    vTHICKNESS_AVERAGE_VALUE := NULL;
+    vTHICKNESS_MINIMUM_VALUE := NULL;
+    vTHICKNESS_MAXIMUM_VALUE := NULL;
+    vWIDTH_AVERAGE_VALUE := NULL;
+    vWIDTH_MINIMUM_VALUE := NULL;
+    vWIDTH_MAXIMUM_VALUE := NULL;
+    vRCV := NULL;
+    vSLAB_PRODUCER := NULL;
+    vROUGHNESS_CUT_OFF := NULL;
+    vDISPLAYUNIT := NULL;
+    vSAMP_THICKNESS := NULL;
+    vXTEMPERATURE := NULL;
+    vEDGE_TRIMTION_IN_LAST_TOOL := NULL;
+    vSTEEL_GRADE_NAME_1 := NULL;
+    vSTEEL_GRADE_DESCRIPTION_1 := NULL;
+    vSTEEL_CODE_LOCAL := NULL;
+    vSTEEL_GRADE_FAMILY := NULL;
+    vUNIT_LAST_ACTUAL := NULL;
+    vTHIN_ORGANIC_COATING_TYPE := NULL;
+    vTHIN_ORGA_QUANTITY_OUTSIDE := NULL;
+    vTHIN_ORGA_QUANTITY_INSIDE := NULL;
+    vDEFECT_CODE_1 := NULL;
+    vDEFECT_DESCRIPTION_1 := NULL;
+    vDEFECT_INTENSITY_1 := NULL;
+    vDEFECT_CODE_2 := NULL;
+    vDEFECT_DESCRIPTION_2 := NULL;
+    vDEFECT_INTENSITY_2 := NULL;
+    vDEFECT_CODE_3 := NULL;
+    vDEFECT_DESCRIPTION_3 := NULL;
+    vDEFECT_INTENSITY_3 := NULL;
+    vDEFECT_CODE_4 := NULL;
+    vDEFECT_DESCRIPTION_4 := NULL;
+    vDEFECT_INTENSITY_4 := NULL;
+    vDEFECT_CODE_5 := NULL;
+    vDEFECT_DESCRIPTION_5 := NULL;
+    vDEFECT_INTENSITY_5 := NULL;
+    vXCATEGORY := NULL;
+    vMATEREIGNISID := NULL;
+    vXMAT_QD := NULL;
+    vSLAB_POSITION := NULL;
+    vELONGATION_VALUE_1 := NULL;
+    vHARDNESS_COEFFICIENT_VALUE_1 := NULL;
+    vSAMPLE_DIRECTION_1 := NULL;
+    vSAMPLE_DIRECTION_2 := NULL;
+    vSAMPLE_TYPE_1 := NULL;
+    vSTEEL_CONDITION_1 := NULL;
+    vINSPECTIONLOTID := NULL;
+    vQMOPERATION := NULL;
+    vINSPECTIONLOTID_2 := NULL;
+    vQMOPERATION_2 := NULL;
+    vULTIMATE_TENSILE_STRENGTH_VALUE_1 := NULL;
+    vYIELD_STRENGTH_VALUE_1 := NULL;
+    vYIELD_STRENGTH_2_VALUE_1 := NULL;
+    vYIELD_STRENGTH_5_VALUE_1 := NULL;
+    vYIELD_STRENGTH_H_VALUE_1 := NULL;
+    vYIELD_STRENGTH_L_VALUE_1 := NULL;
+    vHOT_SHORTNESS_BENDING := NULL;
+    vDEFECTFLAG := NULL;
+    vOIL_QUANTITY := NULL;
+    vOIL_QUANTITY_VALUE := NULL;
+    vFLOOR_PLATES := NULL;
+    v2 := NULL;
+    v3 := NULL;
+    v4 := NULL;
+    vHSM_COILING_TEMPERATURE := NULL;
+    vHSM_FINISHING_TEMPERATURE := NULL;
+    vHSM_ROLLING_TEMPERATURE := NULL;
+    x1 := NULL;
+    x2 := NULL;
+    x3 := NULL;
+    vTPPACKAGING_CODE := NULL;
+    vCPPACKAGING_CODE := NULL;
+    vPACKAGING_CODE := NULL;
+    vCERTIFICATE_CODE := NULL;
+    vFLATNESS := NULL;
+    vSURFACE_ASPECT_LOCAL_INSIDE := NULL;
+    vSURFACE_ASPECT_LOCAL_OUTSIDE := NULL;
+    vOIL_TYPE := NULL;
+    vOIL_REF := NULL;
+    vQEC := NULL;
+    vCPOIL_TYPE := NULL;
+    vTPOIL_TYPE := NULL;
+    vMatPos := vMatPos + 1;
+
+    vTlg.plant.plant_id := vi.ERPWERK;
+
+    SELECT MAX(CVALUE)||'/' INTO x1 FROM MATCHAR WHERE CHARNAME='HR_ORDERID' AND ME_ID=vi.ME_ID;
+    SELECT MAX(SUBSTR(CVALUE,INSTR(CVALUE,'000')+3,3))||'/'||'010' INTO x2 FROM MATCHAR WHERE CHARNAME='HR_ORDERITEMID' AND ME_ID=vi.ME_ID;
+    x3 := x1||x2;
+
+  -- identification
+    vTlg.plant.product(vMatPos).identification.product_number := vi.BEZEICHNUNG;
+    IF vi.XPRODTIME IS NOT NULL THEN
+      vTlg.plant.product(vMatPos).identification.identification_date := TO_CHAR(vi.XPRODTIME,'YYYYmmdd');
+    END IF;
+    vTlg.plant.product(vMatPos).identification.managing_mill_code := vi.ERPWERK;
+    vTlg.plant.product(vMatPos).identification.heat_number := vi.HEATNO;
+    --IF vi.P_STATUS = entMat.P_STATUS_PLANNEDOUTPUT THEN
+    --  vTlg.plant.product(vMatPos).identification.status := '220';
+    --ELSIF vi.P_STATUS = entMat.P_STATUS_PRODUCTION THEN
+    --  vTlg.plant.product(vMatPos).identification.status := '001';
+    --ELSE
+    --  vTlg.plant.product(vMatPos).identification.status := vi.P_STATUS;
+    --END IF;
+    vTlg.plant.product(vMatPos).identification.status := vi.XCOILSTATE;
+    SELECT COUNT(*) INTO vLagerCount FROM LAGER WHERE ME_ID = vi.ME_ID;
+    IF vLagerCount > 0 THEN
+      tabLAGER.sel(vi.ME_ID, vLAGER);
+      vTlg.plant.product(vMatPos).identification.location := vLAGER.FELDBEZ;
+    END IF;
+    vTlg.plant.product(vMatPos).identification.status_routine := vi.BEWERTUNGTECHNISCH;
+    SELECT MAX(XCATEGORY) INTO vXCATEGORY FROM MAT_ST WHERE MAT_ST_ID = vi.MAT_ST_ID;
+    SELECT MAX(EREIGNISID) INTO vMATEREIGNISID FROM MATEREIGNIS WHERE FA_NR IS NOT NULL AND ME_ID = vi.ME_ID;
+    IF vi.XPRODLINE_ALL = gloDefAMTmpl.AG_STAMMDATEN_JCANNOUNCE THEN
+      vTlg.plant.product(vMatPos).identification.unit_last_actual := CONCAT('SUPPLY', vXCATEGORY);
+    ELSE
+      IF vMATEREIGNISID IS NOT NULL THEN
+        tabMATEREIGNIS.sel(vMATEREIGNISID, vMATEREIGNIS);
+        SELECT MAX(ANLAGE) INTO vUNIT_LAST_ACTUAL FROM FAGVP WHERE FA_NR = vMATEREIGNIS.FA_NR AND AG_ID = vMATEREIGNIS.AG_ID AND ANLAGE <> gloDefAMTmpl.AG_STAMMDATEN_JCANNOUNCE;
+        vTlg.plant.product(vMatPos).identification.unit_last_actual := vUNIT_LAST_ACTUAL;
+      END IF;
+    END IF;
+
+  -- description
+    vTlg.plant.product(vMatPos).description.dummy := vi.TYP;
+    IF SUBSTR(vi.ERPMATERIALNR,1,2) = entAgStammdatenPrx.POSTEPTYPE_HR THEN
+      vTlg.plant.product(vMatPos).description.product_family := SUBSTR(vi.ERPMATERIALNR,1,2);
+    END IF;
+    IF SUBSTR(vi.ERPMATERIALNR,INSTR(vi.ERPMATERIALNR,'-')+1,2) = 'BL' OR SUBSTR(vi.ERPMATERIALNR,INSTR(vi.ERPMATERIALNR,'-')+1,2) = 'PI' THEN
+      vTlg.plant.product(vMatPos).description.product_sub_family := SUBSTR(vi.ERPMATERIALNR,INSTR(vi.ERPMATERIALNR,'-')+1,2);
+    END IF;
+    IF SUBSTR(vi.ERPMATERIALNR,INSTR(vi.ERPMATERIALNR,'-')+4,1) = '4' THEN
+      vTlg.plant.product(vMatPos).description.product_form := 'slab';
+    ELSIF SUBSTR(vi.ERPMATERIALNR,INSTR(vi.ERPMATERIALNR,'-')+4,1) = '6' THEN
+      vTlg.plant.product(vMatPos).description.product_form := 'coil';
+    ELSIF SUBSTR(vi.ERPMATERIALNR,INSTR(vi.ERPMATERIALNR,'-')+4,1) = '7' THEN
+      vTlg.plant.product(vMatPos).description.product_form := 'sheet';
+    END IF;
+    SELECT MAX(CVALUE) INTO vASSIGNED_CATEGORY FROM MATCHAR WHERE CHARNAME='MaterialCategory' AND ME_ID=vi.ME_ID;
+    vTlg.plant.product(vMatPos).description.assigned_category := vASSIGNED_CATEGORY;
+    vTlg.plant.product(vMatPos).description.choice_code := vi.BEWERTUNGTECHNISCH;
+
+  -- reaffector
+    SELECT NVL(SUBSTR(MAX(REMARK),1,95),'-') INTO vQEC FROM XMAT_QD WHERE ME_ID=vi.ME_ID;
+    vTlg.plant.product(vMatPos).reaffector.qualificaon_expert_comment := vQEC;
+    --vTlg.plant.product(vMatPos).reaffector.dispo_code := CASE vi.SPERRGRUND WHEN '4200' THEN '0' WHEN '4P00' THEN '1' WHEN '4207' THEN '2' END;
+    SELECT LISTAGG(
+    CASE WHEN FEHLERTYP IN ('7993','5993','6M01','6993') THEN FEHLERTYP|| '(2)'
+         WHEN FLAG_SETTLED = 'Y' THEN FEHLERTYP || '(0)'
+         WHEN KZSPERRT = 'Y' AND XFLAG_REWORKPRIMARY <> 'Y' AND PRIOS IS NULL THEN FEHLERTYP || '(1)'
+         WHEN KZSPERRT = 'Y' AND XFLAG_REWORKPRIMARY <> 'Y' AND PRIOS IS NOT NULL THEN FEHLERTYP || '(2)'
+         WHEN KZSPERRT = 'Y' AND XFLAG_REWORKPRIMARY = 'Y' THEN FEHLERTYP || '(2)' END,
+         '|') --WITHIN GROUP (ORDER BY FEHLERTYP)
+         INTO vDefectInfo
+    FROM XQD_DEFECT_VD WHERE ME_ID = vi.ME_ID;
+    vTlg.plant.product(vMatPos).reaffector.dispo_code := vDefectInfo;
+
+  -- dimensions
+    vTlg.plant.product(vMatPos).dimensions.product_weight := vi.XCOMMERCIALWEIGHT;
+    --vTlg.plant.product(vMatPos).dimensions.length_average_value := vi.LAENGE;
+    vStats1 := kmppamprx.getMinMaxAvgVal(vi.me_id,'STRIP_THICKN');
+    --SELECT MAX(TO_CHAR(NVALUE)) INTO vTHICKNESS_AVERAGE_VALUE FROM MATCHAR WHERE CHARNAME = 'STRIP_THICKN_AVG' AND ME_ID=vi.ME_ID;
+    vTHICKNESS_AVERAGE_VALUE := TO_CHAR(vStats1.avg_value);
+    IF vTHICKNESS_AVERAGE_VALUE = 0
+    THEN vTHICKNESS_AVERAGE_VALUE := NULL;
+    END IF;
+    vTlg.plant.product(vMatPos).dimensions.thickness_average_value := vTHICKNESS_AVERAGE_VALUE;
+    --vTlg.plant.product(vMatPos).dimensions.thickness_minimum_value := TO_CHAR(entMatAMTmpl.getMatCharNValue(vi.ME_ID, entMatPrx.MATCHARNAME_STRIP_THICKN_MIN));
+    --vTHICKNESS_MINIMUM_VALUE := TO_CHAR(entMatAMTmpl.getMatCharNValue(vi.ME_ID, entMatPrx.MATCHARNAME_STRIP_THICKN_MIN));
+    vTHICKNESS_MINIMUM_VALUE := TO_CHAR(vStats1.min_value);
+    IF vTHICKNESS_MINIMUM_VALUE = 0
+    THEN vTHICKNESS_MINIMUM_VALUE := NULL;
+    END IF;
+    vTlg.plant.product(vMatPos).dimensions.thickness_minimum_value := vTHICKNESS_MINIMUM_VALUE;
+    --vTlg.plant.product(vMatPos).dimensions.thickness_maximum_value := TO_CHAR(entMatAMTmpl.getMatCharNValue(vi.ME_ID, entMatPrx.MATCHARNAME_STRIP_THICKN_MAX));
+    --vTHICKNESS_MAXIMUM_VALUE := TO_CHAR(entMatAMTmpl.getMatCharNValue(vi.ME_ID, entMatPrx.MATCHARNAME_STRIP_THICKN_MAX));
+    vTHICKNESS_MAXIMUM_VALUE := TO_CHAR(vStats1.max_value);
+    IF vTHICKNESS_MAXIMUM_VALUE = 0
+    THEN vTHICKNESS_MAXIMUM_VALUE := NULL;
+    END IF;
+    vTlg.plant.product(vMatPos).dimensions.thickness_maximum_value := vTHICKNESS_MAXIMUM_VALUE;
+
+    vStats2 := kmppamprx.getMinMaxAvgVal(vi.me_id,'STRIP_WIDTH');
+    --vWIDTH_AVERAGE_VALUE := TO_CHAR(entMatAMTmpl.getMatCharNValue(vi.ME_ID, entMatPrx.MATCHARNAME_STRIP_WIDTH_AVG));
+    vWIDTH_AVERAGE_VALUE := TO_CHAR(vStats2.avg_value);
+    IF vWIDTH_AVERAGE_VALUE = 0
+    THEN vWIDTH_AVERAGE_VALUE := NULL;
+    END IF;
+    vTlg.plant.product(vMatPos).dimensions.width_average_value := vWIDTH_AVERAGE_VALUE;
+    --vTlg.plant.product(vMatPos).dimensions.width_minimum_value := TO_CHAR(entMatAMTmpl.getMatCharNValue(vi.ME_ID, entMatPrx.MATCHARNAME_STRIP_WIDTH_MIN));
+    --vWIDTH_MINIMUM_VALUE := TO_CHAR(entMatAMTmpl.getMatCharNValue(vi.ME_ID, entMatPrx.MATCHARNAME_STRIP_WIDTH_MIN));
+    vWIDTH_MINIMUM_VALUE := TO_CHAR(vStats2.min_value);
+    IF vWIDTH_MINIMUM_VALUE = 0
+    THEN vWIDTH_MINIMUM_VALUE := NULL;
+    END IF;
+    vTlg.plant.product(vMatPos).dimensions.width_minimum_value := vWIDTH_MINIMUM_VALUE;
+    --vTlg.plant.product(vMatPos).dimensions.width_maximum_value := TO_CHAR(entMatAMTmpl.getMatCharNValue(vi.ME_ID, entMatPrx.MATCHARNAME_STRIP_WIDTH_MAX));
+    --vWIDTH_MAXIMUM_VALUE := TO_CHAR(entMatAMTmpl.getMatCharNValue(vi.ME_ID, entMatPrx.MATCHARNAME_STRIP_WIDTH_MAX));
+    vWIDTH_MAXIMUM_VALUE := TO_CHAR(vStats2.max_value);
+    IF vWIDTH_MAXIMUM_VALUE = 0
+    THEN vWIDTH_MAXIMUM_VALUE := NULL;
+    END IF;
+    vTlg.plant.product(vMatPos).dimensions.width_maximum_value := vWIDTH_MAXIMUM_VALUE;
+    vTlg.plant.product(vMatPos).dimensions.inside_diameter := TO_CHAR(vi.INNENDM);
+    vTlg.plant.product(vMatPos).dimensions.outside_diameter := TO_CHAR(ROUND(vi.DIAGONALE));
+    vTlg.plant.product(vMatPos).dimensions.length_average_value := trunc(vi.XCOMMERCIALWEIGHT/((vWIDTH_AVERAGE_VALUE/1000)*(vTHICKNESS_AVERAGE_VALUE/1000)*7.850));
+
+  -- analysis
+    vTlg.plant.product(vMatPos).analysis.average_carbon_analysis := L_GetChemCompForReaper(vi.ME_ID, 'C');
+    vTlg.plant.product(vMatPos).analysis.average_con_mixed_analysis := L_GetChemCompForReaper(vi.ME_ID, 'C');
+    vTlg.plant.product(vMatPos).analysis.average_manganese_analysis := L_GetChemCompForReaper(vi.ME_ID, 'MN');
+    vTlg.plant.product(vMatPos).analysis.average_mse_mixed_analysis := L_GetChemCompForReaper(vi.ME_ID, 'MN');
+    vTlg.plant.product(vMatPos).analysis.average_phosphorus_analysis := L_GetChemCompForReaper(vi.ME_ID, 'P');
+    vTlg.plant.product(vMatPos).analysis.average_pus_mixed_analysis := L_GetChemCompForReaper(vi.ME_ID, 'P');
+    vTlg.plant.product(vMatPos).analysis.average_sulphur_analysis := L_GetChemCompForReaper(vi.ME_ID, 'S');
+    vTlg.plant.product(vMatPos).analysis.average_sur_mixed_analysis := L_GetChemCompForReaper(vi.ME_ID, 'S');
+    vTlg.plant.product(vMatPos).analysis.average_silicon_analysis := L_GetChemCompForReaper(vi.ME_ID, 'SI');
+    vTlg.plant.product(vMatPos).analysis.average_son_mixed_analysis := L_GetChemCompForReaper(vi.ME_ID, 'SI');
+    vTlg.plant.product(vMatPos).analysis.average_aluminium_analysis := L_GetChemCompForReaper(vi.ME_ID, 'AL');
+    vTlg.plant.product(vMatPos).analysis.average_aum_mixed_analysis := L_GetChemCompForReaper(vi.ME_ID, 'AL');
+    vTlg.plant.product(vMatPos).analysis.average_copper_analysis := L_GetChemCompForReaper(vi.ME_ID, 'CU');
+    vTlg.plant.product(vMatPos).analysis.average_cer_mixed_analysis := L_GetChemCompForReaper(vi.ME_ID, 'CU');
+    vTlg.plant.product(vMatPos).analysis.average_nickel_analysis := L_GetChemCompForReaper(vi.ME_ID, 'NI');
+    vTlg.plant.product(vMatPos).analysis.average_nel_mixed_analysis := L_GetChemCompForReaper(vi.ME_ID, 'NI');
+    vTlg.plant.product(vMatPos).analysis.average_chromium_analysis := L_GetChemCompForReaper(vi.ME_ID, 'CR');
+    vTlg.plant.product(vMatPos).analysis.average_cum_mixed_analysis := L_GetChemCompForReaper(vi.ME_ID, 'CR');
+    vTlg.plant.product(vMatPos).analysis.average_niobium_analysis := L_GetChemCompForReaper(vi.ME_ID, 'NB');
+    vTlg.plant.product(vMatPos).analysis.average_num_mixed_analysis := L_GetChemCompForReaper(vi.ME_ID, 'NB');
+    vTlg.plant.product(vMatPos).analysis.average_vanadium_analysis := L_GetChemCompForReaper(vi.ME_ID, 'V');
+    vTlg.plant.product(vMatPos).analysis.average_vum_mixed_analysis := L_GetChemCompForReaper(vi.ME_ID, 'V');
+    vTlg.plant.product(vMatPos).analysis.average_titanium_analysis := L_GetChemCompForReaper(vi.ME_ID, 'TI');
+    vTlg.plant.product(vMatPos).analysis.average_tum_mixed_analysis := L_GetChemCompForReaper(vi.ME_ID, 'TI');
+    vTlg.plant.product(vMatPos).analysis.average_molybdenum_analysis := L_GetChemCompForReaper(vi.ME_ID, 'MO');
+    vTlg.plant.product(vMatPos).analysis.average_mum_mixed_analysis := L_GetChemCompForReaper(vi.ME_ID, 'MO');
+    vTlg.plant.product(vMatPos).analysis.average_boron_analysis := L_GetChemCompForReaper(vi.ME_ID, 'B');
+    vTlg.plant.product(vMatPos).analysis.average_bon_mixed_analysis := L_GetChemCompForReaper(vi.ME_ID, 'B');
+    vTlg.plant.product(vMatPos).analysis.average_nitrogen_analysis := L_GetChemCompForReaper(vi.ME_ID, 'N');
+    vTlg.plant.product(vMatPos).analysis.average_nen_mixed_analysis := L_GetChemCompForReaper(vi.ME_ID, 'N');
+    vTlg.plant.product(vMatPos).analysis.average_arsenic_analysis := L_GetChemCompForReaper(vi.ME_ID, 'AS');
+    vTlg.plant.product(vMatPos).analysis.average_aic_mixed_analysis := L_GetChemCompForReaper(vi.ME_ID, 'AS');
+    vTlg.plant.product(vMatPos).analysis.average_tin_analysis := L_GetChemCompForReaper(vi.ME_ID, 'SN');
+    vTlg.plant.product(vMatPos).analysis.average_tin_mixed_analysis := L_GetChemCompForReaper(vi.ME_ID, 'SN');
+    vTlg.plant.product(vMatPos).analysis.average_antimony_analysis := L_GetChemCompForReaper(vi.ME_ID, 'SB');
+    vTlg.plant.product(vMatPos).analysis.average_any_mixed_analysis := L_GetChemCompForReaper(vi.ME_ID, 'SB');
+    vTlg.plant.product(vMatPos).analysis.average_calcium_analysis := L_GetChemCompForReaper(vi.ME_ID, 'CA');
+    vTlg.plant.product(vMatPos).analysis.average_clm_mixed_analysis := L_GetChemCompForReaper(vi.ME_ID, 'CA');
+    vTlg.plant.product(vMatPos).analysis.average_lead_analysis := L_GetChemCompForReaper(vi.ME_ID, 'PB');
+    vTlg.plant.product(vMatPos).analysis.average_lead_mixed_analysis := L_GetChemCompForReaper(vi.ME_ID, 'PB');
+    --vTlg.plant.product(vMatPos).analysis.residual_chemistry_value := entMatAMTmpl.getMatCharCValue(vi.ME_ID, entMatPrx.MATCHARNAME_RESIDUALLEVEL);
+    vTlg.plant.product(vMatPos).analysis.residual_chemistry_value := CASE
+    WHEN vTlg.plant.product(vMatPos).analysis.average_copper_analysis <80 THEN 3
+    WHEN vTlg.plant.product(vMatPos).analysis.average_copper_analysis <=200 THEN 1
+    WHEN vTlg.plant.product(vMatPos).analysis.average_copper_analysis >200 THEN 0 END;
+
+  -- slab
+    vTlg.plant.product(vMatPos).slab.slab_producer := vi.XSLABID;
+    vTlg.plant.product(vMatPos).slab.slab_position := vLAGER.PLATZBEZ;
+
+  -- steel_grade
+    --SELECT MAX(SUBSTR(CVALUE, 0, 4)) INTO vSTEEL_GRADE_NAME_1 FROM POCHAR WHERE CHARNAME = 'CLASE_CALIDAD' AND POID=x3;
+    --vTlg.plant.product(vMatPos).steel_grade.steel_grade_name_1 := vSTEEL_GRADE_NAME_1;
+    vTlg.plant.product(vMatPos).steel_grade.steel_grade_name_1 := NVL(vi.GRADECHEMISTRY,vi.GRADE);
+    vTlg.plant.product(vMatPos).steel_grade.steel_grade_description_1 := entmatprx.getquality(vi.ME_ID);
+    vTlg.plant.product(vMatPos).steel_grade.steel_code_local := vi.XCALIDAD;
+    vTlg.plant.product(vMatPos).steel_grade.steel_grade_family := kmpCharAuxPrx.getPoCharCValue(x3, 'TP_STGRFAMILY');
+
+  -- mechanical_properties
+--    SELECT MAX(TL.INSPECTIONLOTID), MAX(TH.QMOPERATION)
+--     INTO vINSPECTIONLOTID, vQMOPERATION
+--    FROM QMTESTLOT TL JOIN TESTINSTRUCTIONHEAD TH
+--      ON TL.TESTINSTRUCTIONID = TH.TESTINSTRUCTIONID
+--    JOIN SAMP_MAT SM
+--      ON TH.SAMPMATID = SM.SAMPMATID
+--    JOIN MAT MA
+--      ON TL.MATID = MA.ME_ID
+--    JOIN MAT TESTMA
+--      ON (SM.REFKEY = TESTMA.ME_ID OR SM.REFLOCALID = TESTMA.BEZEICHNUNG)
+--    WHERE TL.MATID = vi.ME_ID
+--      AND MA.TYP = 'RG'
+--      AND SM.SAMP_STATE <> 'INVALID'
+--      AND (SM.SAMPKIND IS NULL OR SM.SAMPKIND <> 'C')
+--      AND TL.INSPECTIONLOTID IS NOT NULL
+--      AND EXISTS (SELECT 1 FROM XREAPER_MATERIAL_MAT_INFO XRMMI
+--        WHERE XRMMI.MAT_ID = vi.ME_ID
+--          AND XRMMI.INSPECTIONLOTID = TL.INSPECTIONLOTID
+--          AND XRMMI.TYP = 'TST');
+
+    SELECT MIN(INSPECTIONLOTID), MIN(QMOPERATION) KEEP (DENSE_RANK FIRST ORDER BY INSPECTIONLOTID),
+    MAX(INSPECTIONLOTID), MIN(QMOPERATION) KEEP (DENSE_RANK LAST ORDER BY INSPECTIONLOTID)
+    INTO vINSPECTIONLOTID, vQMOPERATION,vINSPECTIONLOTID_2, vQMOPERATION_2
+    FROM (
+    SELECT TL.MATID, TL.INSPECTIONLOTID, TH.QMOPERATION, RANK() OVER (PARTITION BY TL.MATID ORDER BY TL.INSPECTIONLOTID DESC) RN
+    FROM QMTESTLOT TL JOIN TESTINSTRUCTIONHEAD TH
+      ON TL.TESTINSTRUCTIONID = TH.TESTINSTRUCTIONID
+    JOIN SAMP_MAT SM
+      ON TH.SAMPMATID = SM.SAMPMATID
+    JOIN MAT MA
+      ON TL.MATID = MA.ME_ID
+    JOIN MAT TESTMA
+      ON (SM.REFKEY = TESTMA.ME_ID OR SM.REFLOCALID = TESTMA.BEZEICHNUNG)
+    WHERE TL.MATID = vi.ME_ID  --'1311750301C'
+      AND MA.TYP = 'RG'
+      AND SM.SAMP_STATE <> 'INVALID'
+      AND (SM.SAMPKIND IS NULL OR SM.SAMPKIND <> 'C')
+      AND TL.INSPECTIONLOTID IS NOT NULL
+          AND EXISTS (SELECT 1 FROM XREAPER_MATERIAL_MAT_INFO XRMMI
+                WHERE XRMMI.MAT_ID = vi.ME_ID  --'1311750301C'
+                AND XRMMI.INSPECTIONLOTID = TL.INSPECTIONLOTID
+                AND XRMMI.TYP = 'TST')
+    )
+    WHERE RN <= 2;
+
+    vTlg.plant.product(vMatPos).mechanical_properties.elongation_value_1 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID, 'ELONG');
+    vTlg.plant.product(vMatPos).mechanical_properties.hardeningefficient_value_1 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID, 'ENERGYAV');
+    vSAMPLE_DIRECTION_1 := kmpCharAuxPrx.getIPCTargetC(vINSPECPLNUSAGE_STD,vINSPECPLNUSAGE_STDTEST,vQMOPERATION,'SPECIMENDIRECTIONCODE');
+    vTlg.plant.product(vMatPos).mechanical_properties.sample_direction_1 := vSAMPLE_DIRECTION_1;
+    vTlg.plant.product(vMatPos).mechanical_properties.sample_type_1 := kmpCharAuxPrx.getIPCTargetC(vINSPECPLNUSAGE_STD,vINSPECPLNUSAGE_STDTEST,vQMOPERATION, 'SPECIMENTYPE');
+    vTlg.plant.product(vMatPos).mechanical_properties.steel_condition_1 := kmpCharAuxPrx.getIPCTargetC(vINSPECPLNUSAGE_STD,vINSPECPLNUSAGE_STDTEST,vQMOPERATION, 'MECASTEELCONDITION');
+--    IF vSAMPLE_DIRECTION_1 = 'L' THEN
+--      vTlg.plant.product(vMatPos).mechanical_properties.ultimate__strength_value_1 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID, 'UTS');
+--    ELSIF vSAMPLE_DIRECTION_1 = 'T' THEN
+--      vTlg.plant.product(vMatPos).mechanical_properties.ultimate__strength_value_2 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID, 'UTS');
+--    END IF;
+    IF vINSPECTIONLOTID = vINSPECTIONLOTID_2
+    THEN
+        vTlg.plant.product(vMatPos).mechanical_properties.ultimate__strength_value_1 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID, 'UTS');
+    ELSE
+        --IF vSAMPLE_DIRECTION_1 = 'L' THEN
+        --   vTlg.plant.product(vMatPos).mechanical_properties.ultimate__strength_value_1 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID, 'UTS');
+        --ELSIF vSAMPLE_DIRECTION_1 = 'T' THEN
+        --   vTlg.plant.product(vMatPos).mechanical_properties.ultimate__strength_value_2 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID_2, 'UTS');
+        vTlg.plant.product(vMatPos).mechanical_properties.ultimate__strength_value_1 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID, 'UTS');
+        --FOR 2ND SAMPLE
+        vTlg.plant.product(vMatPos).mechanical_properties.elongation_value_2 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID_2, 'ELONG');
+        vTlg.plant.product(vMatPos).mechanical_properties.hardeningefficient_value_2 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID_2, 'ENERGYAV');
+        vSAMPLE_DIRECTION_2 := kmpCharAuxPrx.getIPCTargetC(vINSPECPLNUSAGE_STD,vINSPECPLNUSAGE_STDTEST,vQMOPERATION_2,'SPECIMENDIRECTIONCODE');
+        vTlg.plant.product(vMatPos).mechanical_properties.sample_direction_2 := vSAMPLE_DIRECTION_2;
+        vTlg.plant.product(vMatPos).mechanical_properties.sample_type_2 := kmpCharAuxPrx.getIPCTargetC(vINSPECPLNUSAGE_STD,vINSPECPLNUSAGE_STDTEST,vQMOPERATION_2, 'SPECIMENTYPE');
+        vTlg.plant.product(vMatPos).mechanical_properties.steel_condition_2 := kmpCharAuxPrx.getIPCTargetC(vINSPECPLNUSAGE_STD,vINSPECPLNUSAGE_STDTEST,vQMOPERATION_2, 'MECASTEELCONDITION');
+        vTlg.plant.product(vMatPos).mechanical_properties.ultimate__strength_value_2 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID_2, 'UTS');
+        vTlg.plant.product(vMatPos).mechanical_properties.yield_strength_value_2 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID_2, 'YS');
+        vTlg.plant.product(vMatPos).mechanical_properties.yield_strength_2_value_2 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID_2, 'YS2');
+        vTlg.plant.product(vMatPos).mechanical_properties.yield_strength_5_value_2 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID_2, 'YS5');
+        vTlg.plant.product(vMatPos).mechanical_properties.yield_strength_H_value_2 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID_2, 'YSH');
+        vTlg.plant.product(vMatPos).mechanical_properties.yield_strength_L_value_2 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID_2, 'YSL');
+        --END IF;
+    END IF;
+    vTlg.plant.product(vMatPos).mechanical_properties.yield_strength_value_1 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID, 'YS');
+    vTlg.plant.product(vMatPos).mechanical_properties.yield_strength_2_value_1 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID, 'YS2');
+    vTlg.plant.product(vMatPos).mechanical_properties.yield_strength_5_value_1 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID, 'YS5');
+    vTlg.plant.product(vMatPos).mechanical_properties.yield_strength_H_value_1 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID, 'YSH');
+    vTlg.plant.product(vMatPos).mechanical_properties.yield_strength_L_value_1 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID, 'YSL');
+    --vTlg.plant.product(vMatPos).mechanical_properties.elongation_value_2 := NULL;
+    --vTlg.plant.product(vMatPos).mechanical_properties.hardeningefficient_value_2 := NULL;
+    --vTlg.plant.product(vMatPos).mechanical_properties.sample_direction_2 := NULL;
+    --vTlg.plant.product(vMatPos).mechanical_properties.sample_type_2 := NULL;
+    --vTlg.plant.product(vMatPos).mechanical_properties.steel_condition_2 := NULL;
+    vTlg.plant.product(vMatPos).mechanical_properties.hot_shortness_bending := NVL(kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID, 'BENDRAD'), kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID, 'BENDRAD'));
+
+  -- surface
+    SELECT CASE WHEN DEFECTINFO LIKE '%6A00%' THEN 'Y'
+           ELSE 'N' END AS INTO vDEFECTFLAG FROM MAT WHERE ME_ID = vi.ME_ID;
+    vTlg.plant.product(vMatPos).surface.flatness := vDEFECTFLAG;
+    SELECT CASE WHEN GRADE = '2011' THEN 'Y'
+           ELSE 'N' END AS INTO vFLOOR_PLATES FROM MAT WHERE ME_ID = vi.ME_ID;
+    vTlg.plant.product(vMatPos).surface.floor_plates := vFLOOR_PLATES;
+    --vTlg.plant.product(vMatPos).surface.surface_aspect_local_inside := kmpCharAuxPrx.getPoCharCValue(x3, 'SURFACE_ASPECT');
+    --vTlg.plant.product(vMatPos).surface.surface_aect_local_outside := kmpCharAuxPrx.getPoCharCValue(x3, 'SURFACE_ASPECT');
+    vTlg.plant.product(vMatPos).surface.surface_aspect_local_inside := kmpCharAuxPrx.getMatCharCValue(vi.ME_ID, 'SURFACE_ASPECT');
+    vTlg.plant.product(vMatPos).surface.surface_aect_local_outside := kmpCharAuxPrx.getMatCharCValue(vi.ME_ID, 'SURFACE_ASPECT');
+
+
+  -- oil
+    vTlg.plant.product(vMatPos).oil.oil_type := NVL(kmpCharAuxPrx.getPoCharCValue(x3, 'CP_OILTYPE'), kmpCharAuxPrx.getPoCharCValue(x3, 'TP_OILTYPE') );
+    vTlg.plant.product(vMatPos).oil.oil_ref := kmpCharAuxPrx.getPoCharCValue(x3, 'TP_OILREFCHOICE1');
+
+    SELECT MAX(SUBSTR(CVALUE, 1, 1)) AS OIL_QUANTITY, MAX(SUBSTR(CVALUE, 2, 1)) AS OIL_QUANTITY_VALUE
+    INTO vOIL_QUANTITY,vOIL_QUANTITY_VALUE
+    FROM PGROCHAR WHERE CHARNAME = 'CODE_OF_OIL'
+    AND PGID IN (SELECT PG_ID FROM PGZA WHERE ME_ID = vi.ME_ID);
+    vTlg.plant.product(vMatPos).oil.oil_quantity := vOIL_QUANTITY;
+    vTlg.plant.product(vMatPos).oil.oil_quantity_value := vOIL_QUANTITY_VALUE;
+
+  -- roughness
+    vTlg.plant.product(vMatPos).roughness.roughness_cut_off := TO_CHAR(entMatAMTmpl.getMatCharNValue(vi.ME_ID, entMatAMTmpl.MATCHARNAME_MaterialRoughnessCutoff));
+
+  -- toughness
+    SELECT MAX(DISPLAYUNIT) INTO vDISPLAYUNIT FROM DD_ATTR WHERE OBJNAME = 'XQD_MECH_TOUGHNESS_VD' AND ATTRNAME LIKE '%CHARP%' AND DISPLAYUNIT IS NOT NULL;
+
+    SELECT MAX(SM.XTEMPERATURE), MAX(SM.SAMP_THICKNESS), MAX(TL.INSPECTIONLOTID), MAX(TH.QMOPERATION)
+    INTO vXTEMPERATURE, vSAMP_THICKNESS, vINSPECTIONLOTID, vQMOPERATION
+      FROM QMTESTLOT TL
+      RIGHT JOIN MAT MA
+      ON TL.MATID = MA.ME_ID
+      JOIN TESTINSTRUCTIONHEAD TH
+      ON TL.TESTINSTRUCTIONID = TH.TESTINSTRUCTIONID
+      JOIN SAMP_MAT SM
+      ON TH.SAMPMATID = SM.SAMPMATID
+      WHERE MA.ME_ID = vi.ME_ID
+      AND MA.TYP = 'RG'
+      -- AND MA.SYS_KZ = 'A' -- MESSE-1356 Display results when the material is booked out or consumed
+      AND SM.SAMP_STATE <> 'INVALID'
+      AND (SM.SAMPKIND IS NULL OR SM.SAMPKIND <>'C')
+      AND TL.INSPECTIONLOTID IS NOT NULL
+      AND EXISTS (SELECT 1 FROM XREAPER_MATERIAL_MAT_INFO XRMMI
+        WHERE XRMMI.MAT_ID = vi.ME_ID
+          AND XRMMI.INSPECTIONLOTID = TL.INSPECTIONLOTID
+          AND XRMMI.TYP = 'NT');
+
+    vTlg.plant.product(vMatPos).toughness.toughness_unit := vDISPLAYUNIT;
+    vTlg.plant.product(vMatPos).toughness.toughness_sample_thickness := vSAMP_THICKNESS;
+    vTlg.plant.product(vMatPos).toughness.toughness_temperature := vXTEMPERATURE;
+    vTlg.plant.product(vMatPos).toughness.toughness_value_average := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID, 'ENERGYAV');
+    vTlg.plant.product(vMatPos).toughness.toughness_value_1 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID, 'ENERGY1');
+    vTlg.plant.product(vMatPos).toughness.toughness_value_2 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID, 'ENERGY2');
+    vTlg.plant.product(vMatPos).toughness.toughness_value_3 := kmpCharAuxPrx.getILResultCharN(vINSPECTIONLOTID, 'ENERGY3');
+
+  -- thin_organic_coating
+    vTlg.plant.product(vMatPos).thin_organic_coating.thin_organic_coating_type := entMatAMTmpl.getMatCharCValue(vi.ME_ID, entMatAMTmpl.MATCHARNAME_MaterialTOCType);
+    vTlg.plant.product(vMatPos).thin_organic_coating.thin_orga_quantity_outside := TO_CHAR(entMatAMTmpl.getMatCharNValue(vi.ME_ID, entMatAMTmpl.MATCHARNAME_MaterialTOCQtyExtSide));
+    vTlg.plant.product(vMatPos).thin_organic_coating.thin_orgag_quantity_inside := TO_CHAR(entMatAMTmpl.getMatCharNValue(vi.ME_ID, entMatAMTmpl.MATCHARNAME_MaterialTOCQtyIntSide));
+
+  -- defect_description
+    SELECT
+      LISTAGG(CASE WHEN rn = 1 THEN 'SE_'||FEHLERTYP END) AS DEFECT_CODE_1,
+      LISTAGG(CASE WHEN rn = 1 THEN BESCHREIBUNG END) AS  DEFECT_DESCRIPTION_1,
+      --LISTAGG(CASE WHEN rn = 1 THEN AUSPRAEGUNG END) AS DEFECT_INTENSITY_1,
+      LISTAGG(CASE WHEN rn = 1 THEN CASE AUSPRAEGUNG WHEN 'S' THEN '0' WHEN 'M' THEN '2' WHEN 'L' THEN '4' END END) AS DEFECT_INTENSITY_1,
+      LISTAGG(CASE WHEN rn = 2 THEN 'SE_'||FEHLERTYP END) AS DEFECT_CODE_2,
+      LISTAGG(CASE WHEN rn = 2 THEN BESCHREIBUNG END) AS  DEFECT_DESCRIPTION_2,
+      --LISTAGG(CASE WHEN rn = 2 THEN AUSPRAEGUNG END) AS DEFECT_INTENSITY_2,
+      LISTAGG(CASE WHEN rn = 2 THEN CASE AUSPRAEGUNG WHEN 'S' THEN '0' WHEN 'M' THEN '2' WHEN 'L' THEN '4' END END) AS DEFECT_INTENSITY_2,
+      LISTAGG(CASE WHEN rn = 3 THEN 'SE_'||FEHLERTYP END) AS DEFECT_CODE_3,
+      LISTAGG(CASE WHEN rn = 3 THEN BESCHREIBUNG END) AS  DEFECT_DESCRIPTION_3,
+      --LISTAGG(CASE WHEN rn = 3 THEN AUSPRAEGUNG END) AS DEFECT_INTENSITY_3,
+      LISTAGG(CASE WHEN rn = 3 THEN CASE AUSPRAEGUNG WHEN 'S' THEN '0' WHEN 'M' THEN '2' WHEN 'L' THEN '4' END END) AS DEFECT_INTENSITY_3,
+      LISTAGG(CASE WHEN rn = 4 THEN 'SE_'||FEHLERTYP END) AS DEFECT_CODE_4,
+      LISTAGG(CASE WHEN rn = 4 THEN BESCHREIBUNG END) AS  DEFECT_DESCRIPTION_4,
+      --LISTAGG(CASE WHEN rn = 4 THEN AUSPRAEGUNG END) AS DEFECT_INTENSITY_4,
+      LISTAGG(CASE WHEN rn = 4 THEN CASE AUSPRAEGUNG WHEN 'S' THEN '0' WHEN 'M' THEN '2' WHEN 'L' THEN '4' END END) AS DEFECT_INTENSITY_4,
+      LISTAGG(CASE WHEN rn = 5 THEN 'SE_'||FEHLERTYP END) AS DEFECT_CODE_5,
+      LISTAGG(CASE WHEN rn = 5 THEN BESCHREIBUNG END) AS  DEFECT_DESCRIPTION_5,
+      --LISTAGG(CASE WHEN rn = 5 THEN AUSPRAEGUNG END) AS DEFECT_INTENSITY_5
+      LISTAGG(CASE WHEN rn = 5 THEN CASE AUSPRAEGUNG WHEN 'S' THEN '0' WHEN 'M' THEN '2' WHEN 'L' THEN '4' END END) AS DEFECT_INTENSITY_5
+      INTO vDEFECT_CODE_1, vDEFECT_DESCRIPTION_1, vDEFECT_INTENSITY_1, vDEFECT_CODE_2, vDEFECT_DESCRIPTION_2, vDEFECT_INTENSITY_2,
+      vDEFECT_CODE_3, vDEFECT_DESCRIPTION_3, vDEFECT_INTENSITY_3, vDEFECT_CODE_4, vDEFECT_DESCRIPTION_4, vDEFECT_INTENSITY_4,
+      vDEFECT_CODE_5, vDEFECT_DESCRIPTION_5, vDEFECT_INTENSITY_5
+      FROM (SELECT jt.*,
+              ROW_NUMBER() OVER (PARTITION BY jt.ME_ID ORDER BY jt.ME_ID) AS rn
+          FROM (SELECT MF.ME_ID, MF.FEHLERTYP, VFT.BESCHREIBUNG, MF.AUSPRAEGUNG
+              FROM MATFEHLER MF
+              JOIN VLFEHLERTYP VF
+                ON MF.FEHLERTYP = VF.FEHLERTYP
+              JOIN VLFEHLERTYPTEXT VFT
+                ON VF.FEHLERTYP = VFT.FEHLERTYP
+              JOIN MAT M
+                ON MF.ME_ID = M.ME_ID
+              WHERE M.ME_ID = vi.ME_ID
+                AND MF.DTSTORNO IS NULL
+                AND MF.DTLOESCHUNG IS NULL
+                AND MF.FEHLERVERURSACHER <> 'SYS'
+                AND MF.SYS_KZ = 'A'
+                AND (MF.FLAGISHISTORIC = 'N' OR (MF.DTERLEDIGUNG IS NOT NULL)) -- Show settled defects
+                AND VF.FEHLERMANDANT = 'RD4PSI'
+                AND VFT.LNGCODE = 'en'
+                AND (MF.DTERLEDIGUNG IS NULL
+                    OR ((M.DEFECTINFO IS NULL OR M.DEFECTINFO NOT LIKE '%' || MF.FEHLERTYP || '%')
+                        AND MF.LFD_NR = (
+                            SELECT LFD_NR
+                            FROM MATFEHLER MF2
+                            WHERE MF2.FEHLERTYP = MF.FEHLERTYP
+                              AND MF2.ME_ID = MF.ME_ID
+                              AND MF2.DTERLEDIGUNG IS NOT NULL
+                            ORDER BY NVL(MF2.XFLAG_1ACHOICE, 'N') DESC,
+                                      NVL(MF2.XFLAG_2ACHOICE, 'N') DESC,
+                                      MF2.DTERLEDIGUNG DESC
+                            FETCH FIRST ROW ONLY
+                        )
+                    )
+                )
+          ) jt
+      ) t;
+
+    vTlg.plant.product(vMatPos).defect_description.defect_code_1 := vDEFECT_CODE_1;
+    vTlg.plant.product(vMatPos).defect_description.defect_description_1 := vDEFECT_DESCRIPTION_1;
+    vTlg.plant.product(vMatPos).defect_description.defect_intensity_1 := vDEFECT_INTENSITY_1;
+    vTlg.plant.product(vMatPos).defect_description.defect_code_2 := vDEFECT_CODE_2;
+    vTlg.plant.product(vMatPos).defect_description.defect_description_2 := vDEFECT_DESCRIPTION_2;
+    vTlg.plant.product(vMatPos).defect_description.defect_intensity_2 := vDEFECT_INTENSITY_2;
+    vTlg.plant.product(vMatPos).defect_description.defect_code_3 := vDEFECT_CODE_3;
+    vTlg.plant.product(vMatPos).defect_description.defect_description_3 := vDEFECT_DESCRIPTION_3;
+    vTlg.plant.product(vMatPos).defect_description.defect_intensity_3 := vDEFECT_INTENSITY_3;
+    vTlg.plant.product(vMatPos).defect_description.defect_code_4 := vDEFECT_CODE_4;
+    vTlg.plant.product(vMatPos).defect_description.defect_description_4 := vDEFECT_DESCRIPTION_4;
+    vTlg.plant.product(vMatPos).defect_description.defect_intensity_4 := vDEFECT_INTENSITY_4;
+    vTlg.plant.product(vMatPos).defect_description.defect_code_5 := vDEFECT_CODE_5;
+    vTlg.plant.product(vMatPos).defect_description.defect_description_5 := vDEFECT_DESCRIPTION_5;
+    vTlg.plant.product(vMatPos).defect_description.defect_intensity_5 := vDEFECT_INTENSITY_5;
+
+  -- process
+    --vTlg.plant.product(vMatPos).process.hsm_coiling_temperature := TO_CHAR(entMatAMTmpl.getMatCharNValue(vi.ME_ID, entMatPrx.MATCHARNAME_COIL_TEMP_AVG));
+    --vTlg.plant.product(vMatPos).process.hsm_coiling_temperature_min := TO_CHAR(entMatAMTmpl.getMatCharNValue(vi.ME_ID, entMatPrx.MATCHARNAME_COIL_TEMP_MIN));
+    --vTlg.plant.product(vMatPos).process.hsm_coiling_temperature_max := TO_CHAR(entMatAMTmpl.getMatCharNValue(vi.ME_ID, entMatPrx.MATCHARNAME_COIL_TEMP_MAX));
+    --vTlg.plant.product(vMatPos).process.hsm_finishing_temperature := TO_CHAR(entMatAMTmpl.getMatCharNValue(vi.ME_ID, entMatPrx.MATCHARNAME_STRIP_TEMP_AVG));
+    --vTlg.plant.product(vMatPos).process.hsm_finisg_temperature_min := TO_CHAR(entMatAMTmpl.getMatCharNValue(vi.ME_ID, entMatPrx.MATCHARNAME_STRIP_TEMP_MIN));
+    --vTlg.plant.product(vMatPos).process.hsm_finisg_temperature_max := TO_CHAR(entMatAMTmpl.getMatCharNValue(vi.ME_ID, entMatPrx.MATCHARNAME_STRIP_TEMP_MAX));
+    vTlg.plant.product(vMatPos).process.hsm_rolling_temperature := TO_CHAR(entMatAMTmpl.getMatCharNValue(vi.ME_ID, entMatPrx.MATCHARNAME_ENTRY_TEMP_AVG));
+
+    vStats := kmppamprx.getMinMaxAvgVal(vi.me_id,'COIL_TEMP');
+    vTlg.plant.product(vMatPos).process.hsm_coiling_temperature := TO_CHAR(vStats.avg_value);
+    vTlg.plant.product(vMatPos).process.hsm_coiling_temperature_min := TO_CHAR(vStats.min_value);
+    vTlg.plant.product(vMatPos).process.hsm_coiling_temperature_max := TO_CHAR(vStats.max_value);
+    vStats := kmppamprx.getMinMaxAvgVal(vi.me_id,'STRIP_TEMP');
+    vTlg.plant.product(vMatPos).process.hsm_finishing_temperature := TO_CHAR(vStats.avg_value);
+    vTlg.plant.product(vMatPos).process.hsm_finisg_temperature_min := TO_CHAR(vStats.min_value);
+    vTlg.plant.product(vMatPos).process.hsm_finisg_temperature_max := TO_CHAR(vStats.max_value);
+
+  -- miscellaneous
+    vTlg.plant.product(vMatPos).miscellaneous.edge_trimtion_in_last_tool := entMatAMTmpl.getMatCharCValue(vi.ME_ID, entMatAMTmpl.MATCHARNAME_MaterialEdgeCondition);
+    vTlg.plant.product(vMatPos).miscellaneous.packaging_status := vi.KZVERPACKT;
+    --SELECT MAX(CVALUE) INTO vCPPACKAGING_CODE FROM POCHAR WHERE CHARNAME='CP_PACKCD' AND POID=x3;   --MESSE-811
+    --SELECT MAX(CVALUE) INTO vTPPACKAGING_CODE FROM POCHAR WHERE CHARNAME='TP_PACKCD' AND POID=x3;   --MESSE-811
+    SELECT MAX(CVALUE) INTO vCPPACKAGING_CODE FROM MATCHAR WHERE CHARNAME='CP_PACKCD' AND ME_ID=vi.ME_ID;
+    SELECT MAX(CVALUE) INTO vTPPACKAGING_CODE FROM MATCHAR WHERE CHARNAME='TP_PACKCD' AND ME_ID=vi.ME_ID;
+    vPACKAGING_CODE := NVL(vCPPACKAGING_CODE, vTPPACKAGING_CODE);
+
+    vTlg.plant.product(vMatPos).miscellaneous.packaging_code := vPACKAGING_CODE;
+    vTlg.plant.product(vMatPos).miscellaneous.long_term_declaration := NULL;
+    vTlg.plant.product(vMatPos).miscellaneous.environmental_requirement := entMatPrx.getCoilXcarb(vi.ME_ID);
+    SELECT COALESCE(                                                                    --MESSE-811
+                  MAX(CASE WHEN CHARNAME='CP_MTCERTTYPE_1' THEN CVALUE END),
+                  MAX(CASE WHEN CHARNAME='TP_MTCERTTYPE_1' THEN CVALUE END)
+                  )
+                    INTO vCERTIFICATE_CODE
+                    FROM POCHAR
+                    WHERE POID=x3;
+    vTlg.plant.product(vMatPos).miscellaneous.certificate_code := vCERTIFICATE_CODE;
+
+  END LOOP;
+  vTlg.plant.material_count := vMatPos;
+
+  tlgREAPERMATERIALAMTmpl.serialize(vTlg, vTlgData);
+  L_sendMsg(vTlgId, vTlgData
+            -- ATTR1 - ATTR3 fill values like defined in project
+           );
+  gloLogPrj.TraceOut ('',LOCATION);
+END;
+
+-- ===========================================================================
+-- PROCEDURE:   dispatch
+--
+-- DESCRIPTION: handling of message dependig on pi_Code.
+--
+-- HISTORY:     Generated on Wed Jul 03 11:37:06 IST 2024
+--
+-- @param pi_Id         Unique number of this IPC
+-- @param pi_Code       IPC message code (name) of this IPC
+-- @param pi_Data       Data of this IPC
+-- @param pi_Sender     Name of the process which sent this IPC
+-- @param pi_Prio       Priority of the IPC
+-- @param pi_DtCreated  Date/time when the IPC was sent
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE dispatch(
+  pi_Ide IN INTEGER,
+  pi_Code IN gloIPC.typMesgCode,
+  pi_Data IN gloIPC.typMesgBuf,
+  pi_Sender IN gloIPC.typIPCName,
+  pi_Prio IN INTEGER,
+  pi_DTCreated IN DATE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'dispatch';
+  vMesgBuf  gloIpcREAPERMATERIALAMTmpl.typMesgBuf_GENTLG_REAPERMATERIAL;
+  vData     gloIPC.typMesgBuf := pi_Data;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  IF pi_Code = gloIpcREAPERMATERIALAMTmpl.IPC_MESGCODE_GENTLG_REAPERMATERIAL THEN
+    gloIpcREAPERMATERIALAMTmpl.convMesgBuf_GENTLG_REAPERMATERIAL(vData, vMesgBuf);
+    gloLogPrj.Detail ('called to generate Tlg  <' || vMesgBuf.TlgId || '>.');
+
+    -- IF FALSE THEN NULL; -- Dummy
+    -- ELSIF vMesgBuf.TlgId = TlgREAPERMATERIALAMTmpl.TLG_Reaper THEN
+    IF vMesgBuf.TlgId = TlgREAPERMATERIALAMTmpl.TLG_Reaper THEN
+      L_sendReaper(vMesgBuf);
+    ELSE
+      gloErr4Glo.raiseTlgIdNotExist(vMesgBuf.TlgId);
+    END IF;
+  ELSE
+    gloErr4Glo.raiseUnknownMsgCode(pi_Code);
+  END IF;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   onError
+--
+-- DESCRIPTION: IPC-message error-handler for GENTLG_REAPERMATERIAL.
+--
+--  %details%
+--
+-- @param pi_SQLCode    SQL-Error-Code wich occured in IPC-handling
+-- @param pi_ErrText    Error text derived from SQL-Error or exception
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE onError (
+  pi_SQLCode      IN      INTEGER,
+  pi_ErrText      IN      VARCHAR2)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'onError';
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END onError;
+
+END kmpREAPERMATERIALGenPrx;
+/

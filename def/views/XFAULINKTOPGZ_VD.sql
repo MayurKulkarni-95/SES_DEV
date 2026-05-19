@@ -1,0 +1,92 @@
+CREATE OR REPLACE FORCE VIEW XFAULINKTOPGZ_VD
+(
+  PG_ID,FA_NR,TUNDISHSEQID
+)
+AS
+SELECT
+-- =========================================================================
+--
+-- Copyright (C) 2013 PSI Metals
+--
+-- VIEW:       XFAULINKTOPGZ_VD
+--
+-- DESCRIPTION: View for screen of PO Overview link with Program ID.
+--
+-- HISTORY:     ankan 2025-04-28 created
+--
+--
+-- =========================================================================
+DISTINCT PGZ.PG_ID,
+(SELECT MAX(FA_NR) FROM FAU WHERE FAU.FA_NR = PGZ.FA_NR) AS FA_NR,
+(SELECT MAX(TUNDISHSEQID) FROM XHEAT WHERE XHEAT.PG_ID = PGZ.PG_ID) AS TUNDISHSEQID
+
+from
+PGZ ,XHEAT WHERE
+XHEAT.PG_ID = PGZ.PG_ID AND
+XHEAT.TUNDISHSEQID IS NOT NULL ;
+/
+
+COMMENT ON COLUMN XFAULINKTOPGZ_VD.FA_NR IS
+'XFAULINKTOPGZ_VD: PRJ: Identification of the production order'
+/
+
+COMMENT ON COLUMN XFAULINKTOPGZ_VD.PG_ID IS
+'XFAULINKTOPGZ_VD: PRJ: Identification of the line schedule'
+/
+
+COMMENT ON COLUMN XFAULINKTOPGZ_VD.TUNDISHSEQID IS
+'XFAULINKTOPGZ_VD: PRJ: Identification of the Tundishe ID'
+/
+
+DECLARE
+  VOBJNAME DD_OBJ.OBJNAME%TYPE:= 'XFAULINKTOPGZ_VD' ;
+  vTables varchar2(200):= 'PGZ, FAU';
+BEGIN
+  kmpDDToolsPrj.postViewCreation(
+    pi_ViewName    => vObjName,
+    PI_TABNAMELIST => vTables,
+    pi_entityName  => vObjName,
+    pi_tableComment=> 'PRJ: Production order link to program',
+    pi_DDSystem    => 'PES-S-GUI',
+    PI_PKLIST      => 'FA_NR,PG_ID');
+    
+    COMMIT;
+END;
+/
+  -- UPDATE DD_ATTR
+  --    SET FLAGISDISPLAYTEXT = 'Y'
+  --  WHERE OBJNAME = 'XFAULINKTOPGZ_VD'
+  --    AND ATTRNAME = 'FA_NR';
+-- /
+  UPDATE DDGUI_ATTR SET
+      FOREIGNKEY = 'PES-S-GUI::PO_VD|MASTERPOID'
+  WHERE OBJNAME = 'XFAULINKTOPGZ_VD'
+   AND ATTRNAME = 'FA_NR';
+/
+UPDATE DD_OBJTEXT SET
+      DISPLAYNAMELONG  = 'Schedules'
+    , DISPLAYNAMESHORT = 'Schedules'
+	WHERE OBJNAME = 'XFAULINKTOPGZ_VD'
+   AND LNGCODE = 'en';
+/
+merge into DD_ATTRTEXT tgt using (   select UNISTR('XFAULINKTOPGZ_VD') OBJNAME, UNISTR('PG_ID') ATTRNAME, UNISTR('en') LNGCODE, UNISTR('PES-S-GUI') DDSYSTEM, UNISTR('PgId') DISPLAYNAMELONG, UNISTR('PgId') DISPLAYNAMESHORT, UNISTR('') DISPLAYHINT from dual) src on ( tgt.OBJNAME=src.OBJNAME AND tgt.ATTRNAME = src.ATTRNAME AND tgt.LNGCODE=src.LNGCODE ) 
+  when not matched then insert ( tgt.OBJNAME, tgt.ATTRNAME, tgt.LNGCODE, tgt.DDSYSTEM, tgt.DISPLAYNAMELONG, tgt.DISPLAYNAMESHORT, tgt.DISPLAYHINT) 
+  values ( src.OBJNAME, src.ATTRNAME, src.LNGCODE, src.DDSYSTEM, src.DISPLAYNAMELONG, src.DISPLAYNAMESHORT, src.DISPLAYHINT )
+  when matched then update set tgt.DISPLAYNAMELONG = src.DISPLAYNAMELONG, tgt.DISPLAYNAMESHORT = src.DISPLAYNAMESHORT, tgt.DISPLAYHINT = src.DISPLAYHINT;
+/
+merge into DD_ATTRTEXT tgt using (   select UNISTR('XFAULINKTOPGZ_VD') OBJNAME, UNISTR('TUNDISHSEQID') ATTRNAME, UNISTR('en') LNGCODE, UNISTR('PES-S-GUI') DDSYSTEM, UNISTR('Tundish Id') DISPLAYNAMELONG, UNISTR('Tundish Id') DISPLAYNAMESHORT, UNISTR('') DISPLAYHINT from dual) src on ( tgt.OBJNAME=src.OBJNAME AND tgt.ATTRNAME = src.ATTRNAME AND tgt.LNGCODE=src.LNGCODE ) 
+  when not matched then insert ( tgt.OBJNAME, tgt.ATTRNAME, tgt.LNGCODE, tgt.DDSYSTEM, tgt.DISPLAYNAMELONG, tgt.DISPLAYNAMESHORT, tgt.DISPLAYHINT) 
+  values ( src.OBJNAME, src.ATTRNAME, src.LNGCODE, src.DDSYSTEM, src.DISPLAYNAMELONG, src.DISPLAYNAMESHORT, src.DISPLAYHINT )
+  when matched then update set tgt.DISPLAYNAMELONG = src.DISPLAYNAMELONG, tgt.DISPLAYNAMESHORT = src.DISPLAYNAMESHORT, tgt.DISPLAYHINT = src.DISPLAYHINT;
+/
+update DDGUI_ATTR set FLAGISVISIBLE = 'N', FLAGINLIST = 'Y' where objname = 'XFAULINKTOPGZ_VD' AND ATTRNAME = 'FA_NR';
+update DDGUI_ATTR set FLAGISVISIBLE = 'N', FLAGINLIST = 'N' where objname = 'XFAULINKTOPGZ_VD' AND ATTRNAME = 'PG_ID';
+update DDGUI_ATTR set FLAGISVISIBLE = 'Y', FLAGINLIST = 'Y' where objname = 'XFAULINKTOPGZ_VD' AND ATTRNAME = 'TUNDISHSEQID';
+/
+BEGIN
+  kmpDDGenOnl.fillDDOnlTabs('XFAULINKTOPGZ_VD');
+END;
+/
+COMMIT;
+/
+

@@ -1,0 +1,474 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: DHe $ $Date:: 2022-11-25 17:54:42 +0000 #$ $Revision: 7644 $
+tstProductionPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     tstProductionPrx
+--
+-- DESCRIPTION: Production related tests 
+--
+-- HISTORY:     rsalt 2022-12-12 created
+--
+-- last update $Author: rsalt $ $Date:: 2022-12-12 11:20:21 +0000 #$ $Revision: 7601 $
+--
+-- ===========================================================================
+-- local constants
+-- ---------------
+PACKNAME  CONSTANT gloLog.typLocation := 'tstProductionPrx.';
+-- local types
+-- -----------
+-- local variables
+-- ---------------
+-- ============================================================================
+--
+--  NAME:        beforeEach
+--
+--  DESCRIPTION: setup the environment before each tests
+--
+---- ============================================================================
+-- %beforeEach
+PROCEDURE beforeEach
+IS
+BEGIN
+  DBMS_OUTPUT.ENABLE(buffer_size => null);
+END;
+
+-- ============================================================================
+--
+-- PROCEDURE:   L_addPPar
+--
+-- DESCRIPTION: Add PPAR to collection
+--
+-- ============================================================================
+PROCEDURE L_addPPar 
+(
+  pio_tPPar     IN  OUT NOCOPY  typTPPar
+ ,pi_Parameter  IN              PPAR.PARAMETER%TYPE
+ ,pi_SValue     IN              PPAR.SVALUEACT%TYPE := NULL
+ ,pi_Value      IN              PPAR.VALUEACT%TYPE  := NULL
+ ,pi_DValue     IN              PPAR.DVALUEACT%TYPE := NULL
+ ,pi_UoM        IN              PPAR.UOM%TYPE       := NULL
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_addPPar';
+  vPPar       typRPPar;
+BEGIN
+  vPPar := typRPPar();
+  vPPar.Parameter := pi_Parameter;
+  vPPar.UoM       := pi_UoM;
+  vPPar.SValueAct := pi_SValue;
+  vPPar.ValueAct  := pi_Value;
+  vPPar.DValueAct := pi_DValue;
+  IF pi_SValue IS NOT NULL THEN
+    vPPar.valuetype := GLODEFPPAR.VALUETYPE_CHAR;
+  ELSE
+    vPPar.valuetype := GLODEFPPAR.VALUETYPE_NUM;
+  END IF;
+
+  pio_tPPar.extend();
+  pio_tPPar(pio_tPPar.Count) := vPPar;
+
+END L_addPPar;
+
+-- ============================================================================
+--
+-- PROCEDURE:   manualHRCoilProduction
+--
+-- DESCRIPTION: Simulates manual production of Hot Roll Coil from line production screen
+--
+-- ============================================================================
+PROCEDURE manualHRCoilProduction
+(
+   pi_HEAT_ID          IN  VARCHAR2
+  ,pi_SLAB_ID          IN  VARCHAR2
+  ,pi_COIL_ID          IN  VARCHAR2
+  ,pi_PLAN_SEQU_ID     IN  VARCHAR2
+  ,pi_PLAN_HEAT_POS    IN  VARCHAR2
+  ,pi_POIDTGT          IN  VARCHAR2
+  ,pi_WIDTH            IN  VARCHAR2
+  ,pi_THICKNESS        IN  VARCHAR2
+  ,pi_WEIGHT           IN  VARCHAR2
+  ,pi_LENGTH           IN  VARCHAR2
+)
+IS
+  LOCATION     CONSTANT gloLog.typLocation := PACKNAME||'manualHRCoilProduction';
+  vFA_NR       FAU.FA_NR%TYPE;
+  vtPPAR       TypTPPAR := new TypTPPAR();
+  vDlgContext  TypRDlgContext4Metals;
+  vDlgResult   TypTDlgResult4Metals;
+BEGIN
+
+  /* Populate data that would be entered in dialog */
+  L_addPPar(pio_TPPar => vtPPAR, pi_Parameter => 'HEAT_ID',       pi_SValue => pi_HEAT_ID);
+  L_addPPar(pio_TPPar => vtPPAR, pi_Parameter => 'SLAB_ID',       pi_SValue => pi_SLAB_ID);
+  L_addPPar(pio_TPPar => vtPPAR, pi_Parameter => 'COIL_ID',       pi_SValue => pi_COIL_ID);
+  L_addPPar(pio_TPPar => vtPPAR, pi_Parameter => 'PLAN_SEQU_ID',  pi_SValue => pi_PLAN_SEQU_ID);
+  L_addPPar(pio_TPPar => vtPPAR, pi_Parameter => 'PLAN_HEAT_POS', pi_SValue => pi_PLAN_HEAT_POS);
+  L_addPPar(pio_TPPar => vtPPAR, pi_Parameter => 'POIDTGT',       pi_SValue => pi_POIDTGT);
+  L_addPPar(pio_TPPar => vtPPAR, pi_Parameter => 'WIDTH',         pi_Value  => pi_WIDTH);
+  L_addPPar(pio_TPPar => vtPPAR, pi_Parameter => 'THICKNESS',     pi_Value  => pi_THICKNESS);
+  L_addPPar(pio_TPPar => vtPPAR, pi_Parameter => 'WEIGHT',        pi_Value  => pi_WEIGHT);
+  L_addPPar(pio_TPPar => vtPPAR, pi_Parameter => 'LENGTH',        pi_Value  => pi_LENGTH);
+  L_addPPar(pio_TPPar => vtPPAR, pi_Parameter => 'FLAGCOMPLETE',  pi_SValue => GLO.FLAG_YES);
+  kmpDDGTOMAPCTX.tgMat(1).BEZEICHNUNG :=  pi_HEAT_ID;
+
+  kmpDDGTOMapCtx.vgEventContext.SUBSYSTEM := GLODEFPRJ.SUBSYSTEM_OFFICE;
+  kmpDDGTOMapCtx.tgPPAR := vtPPAR;
+
+  dlgProdPESPrx.handleHRMProduction(
+      pi_DlgContext  => vDlgContext,
+      pio_DlgResult  => vDlgResult
+  );
+
+END manualHRCoilProduction;
+-- ============================================================================
+--
+-- PROCEDURE:   tstCreatePicklePO
+--
+-- DESCRIPTION: Test creation of PO for pickling
+--
+-- ============================================================================
+PROCEDURE tstCreatePicklePO
+IS
+  LOCATION    CONSTANT gloLog.typLocation := PACKNAME||'tstCreatePicklePO';
+  vFA_NR      FAU.FA_NR%TYPE;
+BEGIN
+  vFA_NR := tstDataGenPrx.CreatePO
+  (
+    pi_PoStepType  => entAgStammdatenPrx.POSTEPTYPE_PL,
+    pi_LineType    => entAnlagePrx.LINETYPE_PL,
+    pi_Line        => entAnlagePrx.LINE_SE_CR_PCL1
+  );
+
+  tstCommon.logGiven('Production MD Exists', LOCATION );
+  tstCommon.logWhen( 'PO Created', LOCATION );
+  tstCommon.logThen( 'PO Exists', LOCATION );
+  ut.expect(vFA_NR).to_be_not_null;
+
+END tstCreatePicklePO;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstCreateAndAllocateMat
+--
+-- DESCRIPTION: Test creation of Hot Rolled Coil and allocation to Pickling PO
+--
+-- ============================================================================
+PROCEDURE tstCreateAndAllocateMat
+IS
+  LOCATION       CONSTANT gloLog.typLocation := PACKNAME||'tstCreateAndAllocateMat';
+  vFA_NR         FAU.FA_NR%TYPE;
+  vMat           MAT%ROWTYPE;
+  vMatLocalId    MAT.BEZEICHNUNG%TYPE;      
+
+BEGIN
+   
+   --create random mat id
+  vMatLocalId := LPAD(ROUND(DBMS_RANDOM.VALUE(1, 9999)), 10, '0');
+  
+  vFA_NR := tstDataGenPrx.CreatePO(
+    pi_PoStepType  => entAgStammdatenPrx.POSTEPTYPE_PL,
+    pi_LineType    => entAnlagePrx.LINETYPE_PL,
+    pi_Line        => entAnlagePrx.LINE_SE_CR_PCL1
+  );
+  vMat := tstDataGenPES.makeHotCoilData(pi_Ident   => vMatLocalId);
+    
+  tstDataGenPES.createMat(
+    pio_Mat  => vMat,
+    pi_POId     => vFA_NR,
+    pi_POStepId => '10');
+
+  tstCommon.logGiven('Production MD Exists', LOCATION );
+  tstCommon.logWhen( 'MAT Created', LOCATION );
+  tstCommon.logThen( 'MAT Exists', LOCATION );
+  ut.expect(vMat.BEZEICHNUNG).to_equal(vMatLocalId);
+
+END tstCreateAndAllocateMat;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstPickledCoilProduction
+--
+-- DESCRIPTION: Test production of Pickled Coil
+--
+-- ============================================================================
+PROCEDURE tstPickledCoilProduction
+IS
+  LOCATION CONSTANT     gloLog.typLocation := PACKNAME||'tstPickledCoilProduction';
+  vFA_NR                FAU.FA_NR%TYPE;
+  vInputMat             MAT%ROWTYPE;
+  vOutputMat            MAT%ROWTYPE;
+  vProdReport           tlgPESxL2.TProdReportL22PES;
+  vCoilRec              gloDefPrj.typMatPrjRec;
+
+  vInputMatLocalId      MAT.BEZEICHNUNG%TYPE;      
+  vOutputMatLocalId     MAT.BEZEICHNUNG%TYPE;      
+  vOutputMatCount       INTEGER;
+  vProdOrder    TLGODXPOLPRJ.TProdOrderOD2POL;
+BEGIN
+   
+  --create random mat id
+  vInputMatLocalId := LPAD(ROUND(DBMS_RANDOM.VALUE(1, 9999)), 10, '0');
+  
+  vProdOrder := tstDataGenPrx.getDefaultProdOrderOD2POL('MA0002');
+  tstODHelperPrX.exeProdOrderOD2POL(vProdOrder);
+
+  vFA_NR := tstDataGenPrx.CreatePO(
+    pi_PoStepType  => entAgStammdatenPrx.POSTEPTYPE_PL,
+    pi_LineType    => entAnlagePrx.LINETYPE_PL,
+    pi_Line        => entAnlagePrx.LINE_SE_CR_PCL1
+  );
+  
+  vInputMat := tstDataGenPES.makeHotCoilData(pi_Ident   => vInputMatLocalId);
+    
+  tstDataGenPES.createMat(
+    pio_Mat     => vInputMat,
+    pi_POId     => vFA_NR,
+    pi_POStepId => '10');
+
+  ------------------------------------------------------------------------------
+  -- Execute Test
+  ------------------------------------------------------------------------------
+  vOutputMatLocalId  := vInputMatLocalId || 'P';
+  vProdReport := tstDataGenPrx.getDefaultProdReport1to1(vInputMat,'SE-CR-PCL1', vOutputMatLocalId);
+  vProdReport.OutputMat(1).ParameterList(vProdReport.OutputMat(1).ParameterList.COUNT + 1).ParameterName := 'WINDINGSENSEENTRY';
+  vProdReport.OutputMat(1).ParameterList(vProdReport.OutputMat(1).ParameterList.COUNT).ParameterValueString := 'T';
+  vProdReport.OutputMat(1).ParameterList(vProdReport.OutputMat(1).ParameterList.COUNT + 1).ParameterName := 'WINDINGSENSEEXIT';
+  vProdReport.OutputMat(1).ParameterList(vProdReport.OutputMat(1).ParameterList.COUNT).ParameterValueString := 'B';
+  vProdReport.OutputMat(1).CountOutputParameter := vProdReport.OutputMat(1).ParameterList.COUNT;
+  tstHlpL2PES.doProdReportL22PES(vProdReport);  
+
+  tstCommon.logGiven('Hot Rolled Coil', LOCATION );
+  tstCommon.logWhen( 'Production Report received', LOCATION );
+  tstCommon.logThen( 'Pickled Coil Created', LOCATION );
+
+  SELECT COUNT(*) INTO vOutputMatCount
+  FROM MAT WHERE BEZEICHNUNG = vOutputMatLocalId;
+  
+  ut.expect(vOutputMatCount).to_equal(1); 
+
+END tstPickledCoilProduction;
+
+-- ============================================================================
+--
+-- PROCEDURE:   GetNextMatId
+--
+-- DESCRIPTION: Get next material local id based on contents of MAT
+--
+-- ============================================================================
+FUNCTION GetNextMatId(
+   pi_Pattern   IN VARCHAR2,
+   pi_Typ       IN MAT.TYP%TYPE
+) 
+RETURN VARCHAR2 IS
+    vLastId VARCHAR2(20);
+    vNextNum NUMBER;
+    vStaticPart VARCHAR2(20);
+    vPatternLength NUMBER;
+    vXLength NUMBER;
+BEGIN
+    -- Identify the position and length of 'x' characters
+    vPatternLength := LENGTH(pi_Pattern);
+    vXLength := LENGTH(REGEXP_SUBSTR(pi_Pattern, 'x+', 1, 1));
+
+    -- Extract static part of the pattern
+    vStaticPart := REPLACE(pi_Pattern, 'x', '');
+
+    -- Fetch the maximum ID matching the pattern based on the numeric part
+    BEGIN
+      SELECT BEZEICHNUNG
+      INTO vLastId
+      FROM (
+          SELECT BEZEICHNUNG
+          FROM MAT
+          WHERE SUBSTR(BEZEICHNUNG, 1, vPatternLength - vXLength) = vStaticPart
+          AND TYP = pi_Typ
+          ORDER BY TO_NUMBER(SUBSTR(BEZEICHNUNG, vPatternLength - vXLength + 1, vXLength)) DESC
+      )
+      WHERE ROWNUM = 1;
+    EXCEPTION
+      WHEN NO_DATA_FOUND THEN
+            vLastId := NULL;
+    END;
+
+    IF vLastId IS NULL THEN
+        vNextNum := 1;
+    ELSE
+        -- Extract the number represented by 'x' and increment
+        vNextNum := TO_NUMBER(SUBSTR(vLastId, vPatternLength - vXLength + 1, vXLength)) + 1;
+    END IF;
+
+    -- Construct and return the new ID
+    RETURN vStaticPart || LPAD(TO_CHAR(vNextNum), vXLength, '0');
+
+END GetNextMatId;
+
+-- ============================================================================
+--
+-- PROCEDURE:   GetNextHeatId
+--
+-- DESCRIPTION: Get next heat id based on naming convention:
+--
+--         HAANNNN
+--         H = Identification of the Electric Arc Furnace ( 1=HEA1, 2 = HEA2)
+--         AA= Last two digits of the year eg 22
+--         NNNN=Number of the casting within the year.
+--
+-- ============================================================================
+FUNCTION GetNextHeatId RETURN VARCHAR2 IS
+BEGIN   
+  
+  RETURN GetNextMatId('1' || TO_CHAR(SYSDATE, 'YY') || 'xxxx', 'S');
+
+END GetNextHeatId;
+
+-- ============================================================================
+--
+-- PROCEDURE:   GetNextSlabId
+--
+-- DESCRIPTION: Get next slab id based on naming convention:
+--
+--         EAASSSSCCPP
+--         
+--         E= Identification of the CC machine. ( A=CC1, B=CC2 )
+--         AA= Last two digits of the year eg 22
+--         SSSS=Sequence within the year (0001,0002,0003,..)
+--         CC=Cast number within the sequence (01,02,03,..)
+--         PP=Position of the slab within the casting (01,02,03,..)
+--
+-- ============================================================================
+FUNCTION GetNextSlabId RETURN VARCHAR2 IS
+BEGIN   
+    RETURN GetNextMatId('A' || TO_CHAR(SYSDATE, 'YY') || 'xxxxxxxx', 'BR');
+END GetNextSlabId;
+
+-- ============================================================================
+--
+-- PROCEDURE:   GetNextHRCoilId
+--
+-- DESCRIPTION: Get next coil id based on naming convention:
+--
+--          AMINNNN
+--           
+--          A = Final digit of year
+--          M = Month (1=January, 2=February, .. 9 =September, A=October, B=November, C=December
+--          I = Identification of the split. (0, 9 or 8)
+--
+-- ============================================================================
+FUNCTION GetNextHRCoilId RETURN VARCHAR2 IS
+ vMonth VARCHAR(1);
+BEGIN   
+
+  vMonth := CASE 
+            WHEN EXTRACT(MONTH FROM SYSDATE) <= 9 THEN 
+                TO_CHAR(EXTRACT(MONTH FROM SYSDATE))
+            WHEN EXTRACT(MONTH FROM SYSDATE) = 10 THEN 
+                'A'
+            WHEN EXTRACT(MONTH FROM SYSDATE) = 11 THEN 
+                'B'
+            WHEN EXTRACT(MONTH FROM SYSDATE) = 12 THEN 
+                'C'
+            END;
+
+  RETURN GetNextMatId(SUBSTR(TO_CHAR(SYSDATE, 'YYYY'), 4, 1) || vMonth || '0xxxx', 'RG');
+
+END GetNextHRCoilId;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstManualHRCoilProduction
+--
+-- DESCRIPTION: Test manual production of a Hot Rolled Coil
+--
+-- ============================================================================
+PROCEDURE tstManualHRCoilProduction
+IS
+  LOCATION CONSTANT     gloLog.typLocation := PACKNAME||'tstManualHRCoilProduction';
+  
+  vPgId         PG.PG_ID%TYPE;
+  vProdOrder    TLGODXPOLPRJ.TProdOrderOD2POL;
+
+  vFA_NR        FAU.FA_NR%TYPE := 'MA0002';
+  vWidth        NUMBER := 1400;
+  vThickness    NUMBER := 3;
+  vWeight       NUMBER := 14000;
+
+  vNumCoils     NUMBER := 2;
+
+  vHeatID       VARCHAR2(24);
+  vSlabID       VARCHAR2(24);
+  vCoilID       VARCHAR2(24);
+
+  vHeat         MAT%ROWTYPE;
+  vSlab         MAT%ROWTYPE;
+  vCoil         MAT%ROWTYPE;
+
+BEGIN
+
+  --Create Production Order   
+  vProdOrder := tstDataGenPrx.getDefaultProdOrderOD2POL(vFA_NR);
+  tstODHelperPrX.exeProdOrderOD2POL(vProdOrder);
+
+  --Load simple Schedule
+  vPgId := tstLineSeqDataToMesPrx.sndLineSeqDataToMES
+  (
+      pi_LineId => entAnlagePrx.LINE_SE_HR_HRM1,
+      pi_LineSequenceId => 'TST' || LPAD(PG_ID_SQ.NextVal, 6, '0'),
+      pi_NumTundishes => 1,
+      pi_HeatsPerTundish => 1,
+      pi_SlabsPerHeat => 3,
+      pi_Grades => '9051',
+      pi_widths => vWidth,
+      pi_Thicknesses => vThickness, 
+      pi_Weights => vWeight, 
+      pi_POIDs => vFA_NR
+  );
+
+  --Release Schedule
+  dlgSEMPrj.changeStatus4PGs(
+        pi_PgL         => TYPTOPLPGKEY(TYPROPLPGKEY(vPgId, 1)),
+        pi_PStatusNew  => entPG.P_STATUS_RELEASED,
+        pi_Remark      => 'TEST');            
+
+  -- Create Heat, Slab and Coil
+  FOR vHeat IN (SELECT * FROM XHEAT WHERE PG_ID = vPgId)  
+  LOOP
+    vHeatID  := GetNextHeatId;
+    vSlabID  := GetNextSlabId;
+    vCoilID  := GetNextHRCoilId;
+    
+    tstProductionPrx.manualHRCoilProduction
+    (
+      pi_HEAT_ID          => vHeatId
+      ,pi_SLAB_ID         => vSlabId
+      ,pi_COIL_ID         => vCoilId
+      ,pi_PLAN_SEQU_ID    => vHeat.TUNDISHSEQID
+      ,pi_PLAN_HEAT_POS   => vHeat.HEATPOSITION
+      ,pi_POIDTGT         => vFA_NR
+      ,pi_WIDTH           => vWidth
+      ,pi_THICKNESS       => vThickness
+      ,pi_WEIGHT          => vWeight
+      ,pi_LENGTH          => 28900
+    );
+    
+    EXIT;
+  END LOOP;
+
+  entMat.selByName(vHeatId, vHeat);
+  entMat.selByName(vSlabId, vSlab);
+  entMat.selByName(vCoilId, vCoil);
+
+  ut.expect(vHeat.typ).to_equal('S'); 
+  ut.expect(vSlab.typ).to_equal('BR'); 
+  ut.expect(vCoil.typ).to_equal('RG'); 
+
+END tstManualHRCoilProduction;
+
+-- =============================================================================
+END tstProductionPrx;
+
+
+
+

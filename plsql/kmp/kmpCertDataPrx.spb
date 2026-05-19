@@ -1,0 +1,542 @@
+CREATE OR REPLACE PACKAGE BODY 
+-- last update $Author: vishal.panwar $ $Date:: 2025-10-15 11:12:51 +0530 #$ $Revision: 29122 $
+kmpCertDataPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2024 PSI Metals
+--
+-- PACKAGE:     kmpCertDataPrx
+--
+-- DESCRIPTION: project package for certification data.
+--              certification data will store to project specific table X_QUALCERTIFDATA
+--              following treatment will be simular with Marydck solution.
+--
+-- HISTORY:     zliu 2024-08-23 created
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'kmpCertDataPrx.';
+INSPECTION_METHOD_MODELED   CONSTANT  VARCHAR2(2) := 'MO';
+INSPECTION_METHOD_MEASURED  CONSTANT  VARCHAR2(2) := 'ME';
+VISIBILITY_CUSTOMER         CONSTANT  VARCHAR2(2) := 'CU';
+
+-- local types
+-- -----------
+TYPE X_QUALCERTIFDATA_L   IS TABLE OF X_QUALCERTIFDATA%ROWTYPE   INDEX BY BINARY_INTEGER;
+
+-- local variables
+-- ---------------
+
+
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_setCertiDataFromAncestor
+--
+-- DESCRIPTION: set certification data from matchar of ancestor(announced mats)
+--
+-- HISTORY:     dhe 2024-04-02 created
+--
+-- @Param        pi_part_ME_ID  current ME_ID
+-- @Param        pio_CertifData certification data
+--
+-- ===========================================================================
+PROCEDURE L_setCertiDataFromAncestor (
+  pi_part_ME_ID     IN     MAT.ME_ID%TYPE
+ ,pio_CertifData    IN OUT X_QUALCERTIFDATA%ROWTYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_setCertiDataFromAncestor';
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+BEGIN
+  glologprj.traceIn('input Mat<'||pi_part_ME_ID||'>', LOCATION);
+  tabMat.sel(pi_part_ME_ID, vMatPrjRec.vMat);
+
+  pio_CertifData.MATERIALPARTCASTNUMBER := vMatPrjRec.vMat.HEATNO;
+  pio_CertifData.MATERIALPARTCASTSITECODE := gloParameterPrj.getOwnContextSU;
+
+  glologprj.traceOut('set data<'||pio_CertifData.MATERIALPARTCASTNUMBER||
+                     '/'||pio_CertifData.MATERIALPARTCASTSITECODE, LOCATION);
+END L_setCertiDataFromAncestor;
+
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_setCertiDataFromMat
+--
+-- DESCRIPTION: set certification data from inspection plan
+--
+-- HISTORY:     dhe 2024-04-02 created
+--
+-- @Param        pi_part_ME_ID  current ME_ID
+-- @Param        pio_CertifData certification data
+-- ===========================================================================
+PROCEDURE L_setCertiDataFromMat (
+  pi_ME_ID            IN     MAT.ME_ID%TYPE
+ ,pio_CertifData      IN OUT X_QUALCERTIFDATA%ROWTYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_setCertiDataFromMat';
+  vCoilPartDefect    MATFEHLER%ROWTYPE;
+  vMat               MAT%ROWTYPE;
+  vFau               FAU%ROWTYPE;
+BEGIN
+  glologprj.traceIn('input Mat<'||pi_ME_ID||'>', LOCATION);
+  tabMat.sel(pi_ME_ID, vMat);
+
+  IF entMatPrx.isDeallocated(vMat) = glo.FLAG_YES THEN
+    gloErr4PrjMD.raiseCoilIsNotAllocated(vMat.BEZEICHNUNG);
+  END IF;
+  vFau := kmpFauPrx.getMasterPO(vMat.FA_NR);
+  pio_CertifData.SALESORDERNUMBER         := vFau.AU_NR;
+
+  pio_CertifData.MATERIALPARTLENGTH       := vMat.LAENGE;
+  pio_CertifData.MATERIALPARTWEIGHT       := vMat.XCOMMERCIALWEIGHT;
+  pio_CertifData.MATERIALPARTTHICKNESS    := vMat.DICKE;
+  pio_CertifData.MATERIALPARTWIDTH        := vMat.BREITE;
+  pio_CertifData.MATERIALPARTLENGTHOFFSET := 0;
+  pio_CertifData.MATERIALPARTWIDTHOFFSET  := 0;
+  pio_CertifData.MATERIALPARTTHICKNESSOFFSET := 0;
+  pio_CertifData.MATERIALCOMMENT1         := vMat.BEMERKUNG;
+
+
+  glologprj.traceOut('set data<'||pio_CertifData.MATERIALPARTLENGTH||
+                     '/'||pio_CertifData.MATERIALPARTWIDTH||'>', LOCATION);
+END L_setCertiDataFromMat;
+
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_insCertifyCharData
+--
+-- DESCRIPTION: insert certify data into X_QUALCERTIFDATA
+--
+-- HISTORY:     dhe 2024-04-02 created
+--
+-- @Param: pi_CharValues  certification charvalues calculated previously
+-- @Param: pio_CertifData certification data
+-- ===========================================================================
+PROCEDURE L_insCertifyCharData (
+  pi_CharValues      IN     X_QUALCERTIFDATA_L
+ ,pi_BaseCertiData   IN     X_QUALCERTIFDATA%ROWTYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_insCertifyCharData';
+  vMaxVersion        X_QUALCERTIFDATA.VERSIONNR%TYPE;
+  vrCertData         X_QUALCERTIFDATA%ROWTYPE;
+  vrQMChar           QMCHARACTERISTIC%ROWTYPE;
+BEGIN
+  glologprj.traceIn('',LOCATION);
+
+  -- Get Version based on current existing data
+  SELECT COALESCE(MAX(VERSIONNR), 0) INTO vMaxVersion FROM X_QUALCERTIFDATA
+      WHERE LOCALID = pi_BaseCertiData.LOCALID
+        AND MATERIALPARTLOCALID = pi_BaseCertiData.MATERIALPARTLOCALID
+        AND MATERIALPARTINDEX = pi_BaseCertiData.MATERIALPARTINDEX;
+  gloLogPrj.Dbg('Calculated max version of QualCertifData: [' || vMaxVersion ||']', LOCATION);
+
+  FOR vidx IN 1..pi_CharValues.COUNT LOOP
+    tabQMCHARACTERISTIC.sel(pi_CharValues(vidx).CharacteristicName, vrQMChar);
+    vrCertData := pi_BaseCertiData;
+    vrCertData.CHARACTERISTICNAME       := pi_CharValues(vIdx).CharacteristicName;
+    vrCertData.CERTIFICATEVALUE         := pi_CharValues(vIdx).CERTIFICATEVALUE;
+    vrCertData.CHARACTERISTICTYPE       := pi_CharValues(vIdx).CHARACTERISTICTYPE;
+    vrCertData.OPERATIONNUMBER          := pi_CharValues(vIdx).OPERATIONNUMBER;
+    vrCertData.OPERATIONTEXT            := pi_CharValues(vIdx).OPERATIONTEXT;
+    vrCertData.INSPECTIONCHTYPE         := pi_CharValues(vIdx).INSPECTIONCHTYPE;
+    vrCertData.ISTESTCONDITION          := pi_CharValues(vIdx).ISTESTCONDITION;
+    vrCertData.CHARACTERISTICITERATION  := pi_CharValues(vidx).CHARACTERISTICITERATION;
+    vrCertData.CHARVALUEFORCEDBYMILL    := pi_CharValues(vidx).CHARVALUEFORCEDBYMILL;
+    vrCertData.INSPECTIONLOTID          := pi_CharValues(vidx).INSPECTIONLOTID;
+    vrCertData.SAMP_IDENT               := pi_CharValues(vidx).SAMP_IDENT;
+    vrCertData.UNIT                     := vrQMChar.UNIT;
+    vrCertData.VERSIONNR                := vMaxVersion + 1;
+    vrCertData.CHARACTERISTICVISIBILITY := VISIBILITY_CUSTOMER; --for customer by default
+
+    tabX_QUALCERTIFDATA.ins(vrCertData, pi_update => TRUE); -- Insert or update if it exists
+  END LOOP;
+  glologprj.traceOut('',LOCATION);
+END;
+
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_fillCertifyData
+--
+-- DESCRIPTION: fill certifyData
+--
+-- HISTORY:     dhe 2024-04-02 created
+--
+-- @Param: pi_ME_ID       entry Mat
+-- @Param: pi_CharValues  certification charvalues
+--
+-- ===========================================================================
+PROCEDURE L_fillCertifyData (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+ ,pi_CharValues   IN      X_QUALCERTIFDATA_L
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_fillCertifyData';
+  vrBaseCertData   X_QUALCERTIFDATA%ROWTYPE;
+  vMat             MAT%ROWTYPE;
+BEGIN
+  glologprj.traceIn('',LOCATION);
+
+  -- Search MAT. Let it throw if not found.
+  tabMAT.sel(pi_ME_ID, vMat);
+
+  tabX_QUALCERTIFDATA.init(vrBaseCertData);
+  vrBaseCertData.LOCALID             := vMat.BEZEICHNUNG;
+  vrBaseCertData.MATERIALPARTLOCALID := vMat.BEZEICHNUNG;
+  vrBaseCertData.MATERIALPARTINDEX   := 1;
+
+  L_setCertiDataFromAncestor (
+      pi_part_ME_ID   => pi_ME_ID
+      ,pio_CertifData  => vrBaseCertData);
+
+  L_setCertiDataFromMat (
+     pi_ME_ID         => pi_ME_ID
+    ,pio_CertifData   => vrBaseCertData);
+
+  L_insCertifyCharData (
+      pi_CharValues    => pi_CharValues
+    ,pi_BaseCertiData => vrBaseCertData);
+
+END L_fillCertifyData;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_filterMatRelChars
+--
+-- DESCRIPTION: filter and prepare characteristics that will be stored in
+-- X_QUALCERTIFDATA for sending to Certificates application.
+--
+-- HISTORY:     dhe 2024-04-02 created
+--              vp  2025-09-15, Need to chage TP_XXX parameters for CP_XXX
+--
+-- @param pi_ME_ID        material internal ID
+-- @param pi_CharValues   input certification data
+--
+-- ===========================================================================
+PROCEDURE L_filterMatRelChars(
+  pi_ME_ID          IN    MAT.ME_ID%TYPE,
+  po_certDataList   OUT   X_QUALCERTIFDATA_L
+)
+IS
+  LOCATION          CONSTANT gloLog.typLocation := PACKNAME||'L_filterMatRelChars';
+  vILot             INSPECTIONLOT%ROWTYPE;
+  vFQDLotId         INSPECTIONLOT.INSPECTIONLOTID%TYPE;
+  vTestLotId        INSPECTIONLOT.INSPECTIONLOTID%TYPE;
+  vCertDataList     X_QUALCERTIFDATA_L;
+  vTempCertData     X_QUALCERTIFDATA%ROWTYPE;
+
+  vSampMatId        VARCHAR2(32);
+  vIsStatistical    VARCHAR2(1);
+  vFlagConcession   VARCHAR2(1);
+  vAux              VARCHAR2(200);
+  vMat              MAT%ROWTYPE;
+
+BEGIN
+  gloLogPrj.traceIn('input <'||pi_ME_ID||'>',LOCATION);
+  tabMat.sel(pi_me_id, vMat);
+
+  SELECT MAX(ilot.Inspectionlotid) INTO vFQDLotId
+       FROM INSPECTIONLOT ilot, QMTestLot qLot
+      WHERE iLot.InspectionLotID = qLot.inspectionLotId
+        AND iLot.Usage = 'FINISHED_GOODS'
+        AND qLot.FLAGKEYMAT = glo.FLAG_YES
+        AND qLot.MatID = pi_ME_ID;
+
+  gloLogPrj.Dbg('FQD lot ID <' || vFQDLotId || '>', LOCATION);
+
+  -- Error if lot not found
+  IF vFQDLotId IS NOT NULL THEN
+    tabInspectionLot.sel(vFQDLotId, vILot);
+  ELSIF kmpFauPrx.isPrimeOrder(vMat.FA_NR) THEN
+    -- MESSE-1396 throw only if Prime order, because non-prime will not have FCQ
+    gloErr4PrjMD.raiseCertFailedNoFinalQDLot(vMat.BEZEICHNUNG);
+  END IF;
+
+
+  FOR vOpNumber IN (select distinct qCH.operationnumber
+                    from
+                        INSPECTIONLOTCH iLotCH
+                        inner join QMCHARACTERISTIC qCH on iLotCH.OperationNumber = qCH.OperationNumber
+                    where iLotCH.inspectionlotid = vFQDLotId
+                        and NVL(iLotCH.KZMANDATORY,glo.FLAG_NO) = glo.FLAG_YES
+                        AND iLotCH.ISREQUIRED4ERP = glo.FLAG_YES
+  ) LOOP
+    vSampMatId := kmpQMQDUtilPrx.getValidSample4Certificates(pi_ME_ID, vOpNumber.operationnumber, po_is_statistical => vIsStatistical);
+
+    IF vSampMatId IS NOT NULL THEN
+      gloLogPrj.Dbg('Adding tests [' || vOpNumber.operationnumber ||'] from sample [' || vSampMatId || ']');
+      FOR vRow IN ( -- 1. Regular samples
+                    SELECT qCH.OPERATIONNUMBER,
+                        qCH.TESTCLASS,
+                        iLotCH.CHARACTERISTICTYPE,
+                        iLotCH.CHARACTERISTICNAME,
+                        iLotCH.ISTESTCONDITION,
+                        qCH.FLAGENTERRESULT,
+                        TRUNC(sampch.VALUENUM, 4) V_CURRENTVALUENUM
+                    FROM
+                        INSPECTIONLOTCH iLotCH
+                        INNER JOIN QMCHARACTERISTIC qCH on iLotCH.CharacteristicName = qCH.CharacteristicName and iLotCH.OperationNumber = qCH.OperationNumber
+                        INNER JOIN SAMPRESULTCH_VD sampch ON (sampch.CHARACTERISTICNAME = iLotCH.CHARACTERISTICNAME)
+                        INNER JOIN SAMP_RESULT result ON sampch.SAMPMATID = result.SAMPMATID AND sampch.SERNO = result.SERNO
+                    WHERE
+                        vIsStatistical = glo.FLAG_NO -- !!
+                        AND iLotCH.inspectionlotid = vFQDLotId
+                        AND result.SAMPMATID = vSampMatId
+                        AND result.VALID  = glo.FLAG_YES
+                        AND qCH.OperationNumber = vOpNumber.operationnumber
+                        AND NVL(iLotCH.KZMANDATORY,glo.FLAG_NO) = glo.FLAG_YES
+                        AND iLotCH.ISREQUIRED4ERP = glo.FLAG_YES
+
+                    UNION ALL
+
+                    -- 2. Statistical samples
+                    SELECT
+                        inspPlan.OPERATIONNUMBER,
+                        inspPlan.TESTCLASS,
+                        inspPlan.CHARACTERISTICTYPE,
+                        inspPlan.CHARACTERISTICNAME,
+                        inspPlan.ISTESTCONDITION,
+                        'N' FLAGENTERRESULT,
+                        TRUNC(sampch.VALUENUM, 4) V_CURRENTVALUENUM
+                    FROM
+                        POINSPPLANCH_VD inspPlan
+                        INNER JOIN SAMPRESULTCH_VD sampch ON (sampch.CHARACTERISTICDISPLAYNAME = inspPlan.CHARACTERISTICDISPLAYNAME
+                                                        -- For YS, statistical samples use always YS whereas the test requirements might have YSL/YSH/YS2/YS5
+                                                          OR sampch.CHARACTERISTICDISPLAYNAME = 'YS' AND SUBSTR(inspPlan.CHARACTERISTICDISPLAYNAME, 1, 2) = 'YS')
+                        INNER JOIN SAMP_RESULT ON sampch.SAMPMATID = SAMP_RESULT.SAMPMATID AND sampch.SERNO = SAMP_RESULT.SERNO
+                    WHERE
+                        vIsStatistical = glo.FLAG_YES -- !!
+                        AND inspPlan.FA_NR = vMat.FA_NR
+                        AND inspPlan.OPERATIONNUMBER = vOpNumber.operationnumber
+                        AND sampch.SAMPMATID = vSampMatId
+                        AND SAMP_RESULT.VALID = 'Y'
+                        AND inspPlan.ISREQUIRED4ERP = glo.FLAG_YES
+                        AND inspPlan.KZMANDATORY = glo.FLAG_YES -- ?? remove this condition? it removes certain chars
+      ) LOOP
+
+        gloLogPrj.Dbg('Checking char [' || vRow.CHARACTERISTICNAME || '] = [' || vRow.V_CURRENTVALUENUM || ']', LOCATION);
+
+        --------------------------------------------------------------------------------------------
+        -- In vFQDLotId we have the Final Quality Decision Lot ID
+        -- In the following query, we retrieve vTestLotId which is the actual Lot ID where the test
+        -- was actually performed. This is requiered for some of the Cert Data details.
+        -- If the sample is statistical, do not run the query because it will fail.
+        --------------------------------------------------------------------------------------------
+        IF vIsStatistical = glo.FLAG_NO THEN
+          SELECT l.INSPECTIONLOTID
+          INTO vTestLotId
+          FROM
+              TESTINSTRUCTIONHEAD h
+              INNER JOIN QMTESTLOT l ON h.TESTINSTRUCTIONID = l.TESTINSTRUCTIONID
+          WHERE
+              h.SAMPMATID = vSampMatId
+              AND h.QMOPERATION = vRow.OPERATIONNUMBER
+              AND l.MATID = pi_me_id;
+          gloLogPrj.Dbg('Operation [' || vRow.OPERATIONNUMBER || ']; Test lot ID: [' || vTestLotId || ']');
+        END IF;
+
+        --------------------------------------------------------------------------------------------
+        -- Basic info and info that can be easily calculated
+        --------------------------------------------------------------------------------------------
+        vTempCertData.INSPECTIONLOTID     := vFQDLotId;
+        vTempCertData.CHARACTERISTICTYPE  := vRow.CharacteristicType;
+        vTempCertData.CHARACTERISTICNAME  := vRow.CHARACTERISTICNAME;
+        vTempCertData.ISTESTCONDITION     := vRow.ISTESTCONDITION;
+        IF vRow.FLAGENTERRESULT = glo.FLAG_YES THEN
+          vTempCertData.INSPECTIONCHTYPE  := INSPECTION_METHOD_MODELED;
+        ELSE
+          vTempCertData.INSPECTIONCHTYPE  := INSPECTION_METHOD_MEASURED;
+        END IF;
+        vTempCertData.SAMP_IDENT          := vSampMatId;
+
+        --------------------------------------------------------------------------------------------
+        -- Adapt value for some of the chars
+        --------------------------------------------------------------------------------------------
+        -- vRow.OPERATIONNUMBER = TST.002 /CHEM.001 etc
+        IF vTempCertData.CHARACTERISTICNAME LIKE 'ELONG%' AND vIsStatistical = glo.FLAG_NO THEN
+          vTempCertData.CERTIFICATEVALUE  := kmpQMQDUtilPrx.calcElongation(pi_ME_ID, vSampMatId, vRow.V_CURRENTVALUENUM);
+
+        ELSIF vTempCertData.CHARACTERISTICNAME LIKE 'BENDRAD%' THEN
+          -- Instead of the BEND Radius value, we get OK/NOTOK from BENDRES and then
+          -- we prepare the results for what certificates is expecting: a value
+          -- equal or lesser than 0 --> NOTOK->1; OK/Does not exist->0
+          vAux := kmpCharAuxPrx.getILResultCharC(vTestLotId, 'BENDRES'); -- OK / NOTOK
+          IF vAux = 'NOTOK' THEN
+            vTempCertData.CERTIFICATEVALUE  := 1;
+          ELSE
+            vTempCertData.CERTIFICATEVALUE  := 0;
+          END IF;
+
+        ELSIF (vTempCertData.CHARACTERISTICNAME LIKE 'YSH%' OR vTempCertData.CHARACTERISTICNAME LIKE 'YSL%' OR vTempCertData.CHARACTERISTICNAME LIKE 'YS5%')
+              AND vRow.V_CURRENTVALUENUM IS NULL THEN
+            -- MESSE-1114
+            -- If the declared TYPE Re in the inquiry/order is "H", "L" OR "5" and L2 sends no values (i.e., null),
+            -- the value to be printed on the certificate is "0.2"; however, the type in the inquiry/order remains the same.
+            vTempCertData.CERTIFICATEVALUE  := kmpCharAuxPrx.getILResultCharN(vTestLotId, 'YS2');
+
+        ELSE
+          -- For any other case, we just assign the value in the result view
+          vTempCertData.CERTIFICATEVALUE  := vRow.V_CURRENTVALUENUM;
+        END IF;
+
+        --------------------------------------------------------------------------------------------
+        -- Adapt names and iteration of some specific characteristics
+        --------------------------------------------------------------------------------------------
+        -- Yield strength: there are several chars: YS2, YS5, YSH and YSL. The value to send is the one
+        -- from YS + CP_YSMEASTCOND_1. We need to recover that one, and if not present YS2.
+        -- The rest shall be ignored.
+        IF vTempCertData.CHARACTERISTICNAME LIKE 'YS%' AND
+           vTempCertData.CHARACTERISTICNAME NOT LIKE kmpQMQDUtilPrx.getExpectedYSChar(vFQDLotId, vIsStatistical, vOpNumber.operationnumber, vMat.FA_NR, vMat.ME_ID) || '%' THEN
+          -- If not the good YS char, ignore it and go to the next iteration
+          CONTINUE;
+        END IF;
+
+        -- Energy1, energy2 and energy3 of notch test need to be stored as Energy, iteration 1, 2 and 3
+        -- Energy AV is not affected
+        IF vTempCertData.CHARACTERISTICNAME LIKE 'ENERGY_.00_' THEN
+          vTempCertData.CHARACTERISTICITERATION := SUBSTR(vTempCertData.CHARACTERISTICNAME, 7, 1);
+        ELSE
+          vTempCertData.CHARACTERISTICITERATION := 1;
+        END IF;
+
+        --------------------------------------------------------------------------------------------
+        -- Adapt Operation name to what is expected by Certificates app
+        --------------------------------------------------------------------------------------------
+        -- TestClass = CHEM/TST; OperationNumber = CHEM.001 / TST.001 / TST.002 / etc
+        vTempCertData.OPERATIONNUMBER    := NVL(vRow.TESTCLASS, vRow.OPERATIONNUMBER);
+
+        IF vTempCertData.OPERATIONNUMBER = 'TST' THEN
+          -- TST|Specimentype|Direction|SteelCondition|YieldStrengthMeast|
+          vTempCertData.OPERATIONTEXT      := kmpQMTextPES.GETQMOPERATIONTEXT(vRow.OPERATIONNUMBER, GLOENV.getLngCode, 1)
+                                            || NVL(kmpCharAuxPrx.getPoChar(vMat.FA_NR, 'CP_YSMEASTCOND_1').CVALUE,     --MESSE-811
+                                                   kmpCharAuxPrx.getPoChar(vMat.FA_NR, 'TP_YSMEASTCOND_1').CVALUE
+                                                  )
+                                            || '|' ;
+
+        ELSIF vTempCertData.OPERATIONNUMBER = 'CHEM' THEN
+          -- CHEM|SampleType|, where SampleType is PROD if the sample was taken on the coil itself, else CAST
+          SELECT MAX(MAT.TYP)
+          INTO vAux
+          FROM SAMP_MAT
+          INNER JOIN MAT ON MAT.ME_ID = SAMP_MAT.REFKEY
+          WHERE SAMPMATID = vSampMatId;
+          IF vAux = entMat.TYPE_COIL THEN
+            vTempCertData.OPERATIONTEXT := 'CHEM|PROD|';
+          ELSE -- For Heat or unexpected type, set Cast.
+            vTempCertData.OPERATIONTEXT := 'CHEM|CAST|';
+          END IF;
+
+        ELSIF vTempCertData.OPERATIONNUMBER = 'NT' THEN
+          -- NT|NotchShape|Size|Direction|SteelCondition|AgeingTemperature|AgeingDuration
+          -- Temperature and duration are sent empty for the moment
+          SELECT MAX(TESTREQUIREMENTID) INTO vAux
+          FROM TESTREQUIREMENT
+          WHERE iplan_refkey = vMat.FA_NR AND QMOPERATION = VROW.OPERATIONNUMBER;
+
+          vTempCertData.OPERATIONTEXT      := 'NT|' || kmpQMTreqPrx.getTreqCharValue(vAux, 'NOTCHSHAPE').CVALUE
+                                           || '|' || kmpQMTreqPrx.getTreqCharValue(vAux, 'SPECIMENSIZE').CVALUE
+                                           || '|' || NVL(kmpCharAuxPrx.getPoChar(vMat.FA_NR, 'CP_NTOUGTESTSAMPLEDIRCD_1').CVALUE,        --MESSE-811
+                                                         kmpCharAuxPrx.getPoChar(vMat.FA_NR, 'TP_NTOUGTESTSAMPLEDIRCD_1').CVALUE
+                                                        )
+                                           || '|' || NVL(kmpCharAuxPrx.getPoChar(vMat.FA_NR, 'CP_NTOUGTESTSTEELCOND_1').CVALUE,          --MESSE-811
+                                                         kmpCharAuxPrx.getPoChar(vMat.FA_NR, 'TP_NTOUGTESTSTEELCOND_1').CVALUE
+                                                        )
+                                           || '|||' ;
+
+        ELSIF vTempCertData.OPERATIONNUMBER = 'BEND' THEN
+          -- BEND|Direction|SteelCondition|
+          vTempCertData.OPERATIONTEXT      := 'BEND|' || NVL(kmpCharAuxPrx.getPoChar(vMat.FA_NR, 'CP_BENDINGDIR_1').CVALUE,
+                                                             kmpCharAuxPrx.getPoChar(vMat.FA_NR, 'TP_BENDINGDIR_1').CVALUE)              --MESSE-811
+                                              || '|' ||  NVL(kmpCharAuxPrx.getPoChar(vMat.FA_NR, 'CP_BENDINGTESTSTEELCOND_1').CVALUE ,   --MESSE-811
+                                                             kmpCharAuxPrx.getPoChar(vMat.FA_NR, 'TP_BENDINGTESTSTEELCOND_1').CVALUE )
+                                              || '|' ;
+        ELSE
+          vTempCertData.OPERATIONTEXT      := kmpQMTextPES.GETQMOPERATIONTEXT(vRow.OPERATIONNUMBER, GLOENV.getLngCode, 1);
+        END IF;
+
+        --------------------------------------------------------------------------------------------
+        -- Concession flag: for CHEM tests it can be done element by element whereas for TST,
+        -- BEND and NT it is done for Operation (all the chars at the same time).
+        --------------------------------------------------------------------------------------------
+        IF vTempCertData.OPERATIONNUMBER IN ('TST', 'BEND', 'NT') THEN
+          -- Concession is made by test for mechanical tests (same flag for all test chars)
+          vFlagConcession := kmpQMQDPrx.suitsConcession(vMat.ME_ID, vMat.FA_NR, vRow.OPERATIONNUMBER);
+        ELSIF vTempCertData.OPERATIONNUMBER = 'CHEM' THEN
+          -- Concession is made char by char for chemical tests and need to be retrieved from INSPECTIONLOTCH
+          SELECT COALESCE(MAX(FLAG_CONCESS), glo.FLAG_NO)
+          INTO vFlagConcession
+          FROM XMAT2CHARCONCESS T
+          WHERE
+            ME_ID = vMat.ME_ID
+            AND FA_NR = vMat.FA_NR
+            AND CHARNAME = vTempCertData.CHARACTERISTICNAME;
+        ELSE
+          vFlagConcession := glo.FLAG_NO;
+        END IF;
+        vTempCertData.CHARVALUEFORCEDBYMILL := COALESCE(vFlagConcession, glo.FLAG_NO);
+
+        --------------------------------------------------------------------------------------------
+        -- Add data to the list
+        --------------------------------------------------------------------------------------------
+        vCertDataList(vCertDataList.COUNT+1) := vTempCertData;
+        gloLogPrj.Dbg('Added test char: ' || vTempCertData.CHARACTERISTICNAME || '; value = ' || vTempCertData.CERTIFICATEVALUE);
+      END LOOP;
+
+    ELSE
+      gloLogPrj.Dbg('No sample found for tests [' || vOpNumber.operationnumber ||'].');
+    END IF;
+  END LOOP;
+
+  glologprj.traceOut('Total charvalues count<'||vCertDataList.COUNT||'>', LOCATION);
+
+  po_certDataList := vCertDataList;
+END L_filterMatRelChars;
+
+
+-- ===========================================================================
+--
+-- PROCEDURE:   bookCeritifyData
+--
+-- DESCRIPTION: book certified data for input characteristic
+--
+-- HISTORY:     dhe 2024-04-02 created
+--
+-- @param pi_ME_ID        material internal ID
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE bookCeritifyData (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'bookCeritifyData';
+  vCertDataList   X_QUALCERTIFDATA_L;
+  vMat            MAT%ROWTYPE;
+BEGIN
+  gloLogprj.traceIn('input info<'||pi_ME_ID||'>', LOCATION);
+
+  -- Filter and prepare certification chars
+  L_filterMatRelChars(pi_ME_ID         => pi_ME_ID
+                     ,po_certDataList => vCertDataList);
+
+  -- Booking certification data into X_QUALCERTIFDATA
+  IF vCertDataList.COUNT > 0 THEN
+    L_fillCertifyData (pi_ME_ID       => pi_ME_ID
+                      ,pi_CharValues  => vCertDataList);
+  END IF;
+
+  gloLogprj.traceOut('', LOCATION);
+END bookCeritifyData;
+
+
+-- ===========================================================================
+END kmpCertDataPrx;

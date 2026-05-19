@@ -1,0 +1,106 @@
+CREATE OR REPLACE PACKAGE BODY kmpODDomSyncPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     kmpODDomSyncPrx
+--
+-- DESCRIPTION: Create OD Domains regarding customer infor and domain values
+--
+--
+-- ===========================================================================
+
+-- global constants
+-- ---------------
+
+-- global types
+-- ---------------
+
+-- global variables
+-- ---------------
+PACKNAME CONSTANT gloLog.typLocation := 'kmpODDomSyncPrx.';
+-- ===========================================================================
+--
+-- PROCEDURE:   syncDomFm2Od
+--
+-- DESCRIPTION: Syncronise new Domains from FM 2 OD
+--
+-- ===========================================================================
+PROCEDURE syncDomFm2Od(
+    pi_DomId    PPC.PPC_MD_DOMAINS.DOM_ID%TYPE,  
+    pi_DomType  VARCHAR2)
+IS 
+    LOCATION CONSTANT gloLog.typLOCATION := PACKNAME||'syncDomFm2Od';
+    vRecDom  PPC.PPC_MD_DOMAINS_PCK.REC_MD_DOMAINS;
+    vRecDomValue PPC.PPC_MD_DOM_VALUES_PCK.REC_MD_DOM_VALUES;
+    vRecMDObj PPC.PPC_MD_OBJECTS_PCK.REC_MD_OBJECTS;
+    vExisted NUMBER;
+    vValidToDate DATE;
+BEGIN 
+    
+    SELECT Count(0) INTO vExisted FROM OD_DB_DOMAIN_VD WHERE DOM_ID = SUBSTR(UPPER(pi_DomId),0,30);
+    IF vExisted = 0 THEN
+        
+        IF LENGTH(pi_DomId)> 30 THEN
+           vRecDom.DOM_ID := SUBSTR(UPPER(pi_DomId),0,30);
+        ELSE 
+           vRecDom.DOM_ID := UPPER(pi_DomId);
+        END IF;
+    
+        vRecDom.VALUE_TYPE := 'T';
+        vRecDom.OBJ_NO :=  PPC.PPC_OBJ_SEQ_NO.NEXTVAL;
+
+        vRecDomValue.DOM_VAL_NO :=  PPC.PPC_OBJ_SEQ_NO.NEXTVAL;
+        vRecDomValue.DOM_ID := vRecDom.DOM_ID;
+        vRecDomValue.HIGH_VALUE := pi_DomId;
+        vRecDomValue.VALID_YN := 'Y';
+        IF pi_DomType =DOMAIN_TYPE_GENERAL_ELEM  THEN
+            vRecDom.DOM_NAME := 'PPC_V_MD_GENERALELEM';
+            vRecDom.LOW_VALUE := 'KEY';
+            vRecDom.HIGH_VALUE := 'DESCRIPTION';
+            PPC.PPC_MD_DOMAINS_PCK.INSERT_ROW(vRecDom);
+
+            vRecDomValue.LOW_VALUE := 'DD_DOMAINNAME';
+            PPC.PPC_MD_DOM_VALUES_PCK.INSERT_ROW(vRecDomValue);
+            
+            -- For validation of object  
+            SELECT MIN (XDTVALIDTO) INTO vValidToDate FROM PPC.PPC_V_MD_GENERALELEM WHERE DD_DOMAINNAME = pi_DomId;
+            vRecMDObj.OBJ_NO := vRecDom.OBJ_NO;
+            PPC.PPC_MD_OBJECTS_PCK.SELECT_ROW(vRecMDObj);
+            vRecMDObj.VALID_YN := 'Y';
+            vRecMDObj.INS_DATE := SYSDATE;
+            vRecMDObj.AUD_DATE := SYSDATE;
+            vRecMDObj.VALID_FROM := SYSDATE-1;
+            vRecMDObj.VALID_TO := NVL(vValidToDate,(DATE '2099-12-31'));
+            vRecMDObj.AUD_USER_NAME := USER_NAME_RD4PSI;
+            PPC.PPC_MD_OBJECTS_PCK.UPDATE_ROW(vRecMDObj);
+
+        ELSIF pi_DomType = DOMAIN_TYPE_ERP_CUST THEN
+            vRecDom.DOM_NAME := 'PPC_V_MD_ERP_CUST_CLASSIFICATIONS';
+            vRecDom.LOW_VALUE := 'CUST_NO';
+            vRecDom.HIGH_VALUE := 'CUSTNAME';
+            PPC.PPC_MD_DOMAINS_PCK.INSERT_ROW(vRecDom);
+
+            vRecDomValue.LOW_VALUE := 'ERP_CUST_CATEGORY';
+            PPC.PPC_MD_DOM_VALUES_PCK.INSERT_ROW(vRecDomValue);
+			
+			vRecMDObj.OBJ_NO := vRecDom.OBJ_NO;
+            PPC.PPC_MD_OBJECTS_PCK.SELECT_ROW(vRecMDObj);
+            vRecMDObj.VALID_YN := 'Y';
+            vRecMDObj.INS_DATE := SYSDATE;
+            vRecMDObj.AUD_DATE := SYSDATE;
+            vRecMDObj.VALID_FROM := SYSDATE-1;
+            vRecMDObj.VALID_TO := NVL(vValidToDate,(DATE '2099-12-31'));
+            vRecMDObj.AUD_USER_NAME := USER_NAME_CUST;
+            PPC.PPC_MD_OBJECTS_PCK.UPDATE_ROW(vRecMDObj);
+
+        ELSE
+            gloLogPrj.Trace('Wrong domain type: '||pi_DomType||' to be syncronised',LOCATION);
+            RETURN;
+
+        END IF; 
+            
+    END IF;
+END;
+
+END kmpODDomSyncPrx;

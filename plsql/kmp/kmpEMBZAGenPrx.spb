@@ -1,0 +1,1587 @@
+create or replace PACKAGE BODY kmpEMBZAGenPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2018 PSI Metals
+--
+-- PACKAGE:     kmpEMBZAGenPrx
+--
+-- DESCRIPTION: sending of telegramms for interface EMBZA.
+--
+-- HISTORY:     Generated with version 5.24.0-metals Tue Apr 09 14:02:31 BRT 2024
+--
+-- last update $Author: vishal.panwar $ $Date:: 2025-10-15 11:12:51 +0530 #$ $Revision: 29122 $
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+PACKNAME              CONSTANT gloLog.typLocation := 'kmpEMBZAGenPrx.';
+LOCATION_LINE_ENTRY   CONSTANT FELD.FELDKLASSE%TYPE := entYMFeldPrj.KLASSE_ZUGANG;
+LOCATION_LINE_EXIT    CONSTANT FELD.FELDKLASSE%TYPE := entYMFeldPrj.KLASSE_ABGANG;
+LOCATION_IN_LINE      CONSTANT FELD.FELDKLASSE%TYPE := entYMFeldPrj.KLASSE_ANLAGE;
+C_DEFAULT_DATE_FORMAT CONSTANT VARCHAR2(30)         := 'DD/MM/YYYY HH24:MI:SS';
+
+-- local types
+-- ---------------
+--SUBTYPE typTlgData IS gloTlg.typTlgData;      -- force short payload (string)
+--SUBTYPE typTlgData IS tc_csvBuf2.TBuffer;     -- force large payload (CLOB)
+SUBTYPE typTlgData IS tlgEMBZAPrx.vgBuf_%TYPE; -- dynamic detection via tlg-Pkg
+TYPE T_ActiveDefects IS RECORD (
+  FEHLERTYP     VARCHAR2(20),
+  FLAG_SETTLED  VARCHAR2(1)
+);
+TYPE T_ARR_ActiveDefects IS TABLE OF T_ActiveDefects INDEX BY PLS_INTEGER;
+
+-- local variables
+-- ---------------
+vgSender   CONSTANT gloTlg.typSender := 'PSI_EMBZA_GEN';
+vgReceiver CONSTANT VARCHAR2(10)     := SUBSTR('EMBZA', 1, 10);
+
+-- ===========================================================================
+--
+-- FUNCTION:   L_formatDateTime
+--
+-- DESCRIPTION: Converts the given input date to the default datetime format
+--              intended to be used by the EMBZA interface.
+--
+-- HISTORY:     lgs 2024-01-23 created
+--
+-- ===========================================================================
+FUNCTION L_formatDateTime (
+  pi_DateTime           IN  DATE,
+  pi_convert_to_Local   IN  BOOLEAN := FALSE
+) RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT  gloLog.typLocation := PACKNAME||'L_formatDateTime';
+  vDate               DATE := pi_DateTime;
+  vDateFormatted      VARCHAR2(20);
+BEGIN
+  gloLogPrj.TraceIn(pi_DateTime, LOCATION);
+  IF pi_convert_to_Local THEN
+    vDate := gloTimePrj.toLocalTimeZone(vDate);
+  END IF;
+  vDateFormatted := TO_CHAR(vDate, C_DEFAULT_DATE_FORMAT); -- ??? is this format ok?
+  gloLogPrj.TraceOut(vDateFormatted, LOCATION);
+  RETURN vDateFormatted;
+EXCEPTION
+  WHEN OTHERS THEN
+    gloLogPrj.Err('Error on L_FormatDate: ' || SQLCODE || '; ' || SQLERRM);
+    RETURN null;
+END L_formatDateTime;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    L_formatWeight
+--
+-- DESCRIPTION: Converts weights to expected format in EMBZA interface: type is
+-- numeric, in kg, and no decimal places.
+--
+-- HISTORY:     aperez 2024-06-27 created
+--
+-- @param pi_weight   Weight to be formatted
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION L_formatWeight (
+  pi_weight         IN      NUMBER)
+RETURN NUMBER
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_formatWeight';
+BEGIN
+  RETURN ROUND(pi_weight); 
+END L_formatWeight;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    L_FormatBigDimension
+--
+-- DESCRIPTION: Converts big dimensions (length, width and diameter) to expected
+-- format in EMBZA interface: type is numeric and no decimal places.
+--
+-- HISTORY:     aperez 2024-07-31 created
+--
+-- @param pi_dim   Dimension to be formatted
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION L_FormatBigDimension(
+  pi_dim    IN    NUMBER)
+RETURN NUMBER
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_FormatBigDimension';
+BEGIN
+  RETURN ROUND(pi_dim); 
+END L_FormatBigDimension;
+
+-- ===========================================================================
+--
+-- FUNCTION:    L_FormatThickness
+--
+-- DESCRIPTION: Converts thickness to expected format in EMBZA interface: type 
+-- is numeric and two decimal places.
+--
+-- HISTORY:     aperez 2024-07-31 created
+--
+-- @param pi_thickness   Thickness to be formatted
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION L_FormatThickness(
+  pi_thickness    IN    NUMBER)
+RETURN NUMBER
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_FormatThickness';
+BEGIN
+  RETURN ROUND(pi_thickness, 2); 
+END L_FormatThickness;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    L_getRelevantDefects
+--
+-- DESCRIPTION: Returns a list of relevant defects of a given input material,
+-- this is, defects that might or might no be settled, but that are not canceled
+-- or removed.
+-- This function has been developed based on the view XQD_DEFECT_VD but
+-- excluding artificial new records (LFD_NR > 9000)
+--
+-- HISTORY:     aperez 2024-07-30 created
+-- ===========================================================================
+FUNCTION L_getRelevantDefects (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE)
+RETURN T_ARR_ActiveDefects
+IS
+  LOCATION  CONSTANT  gloLog.typLocation := PACKNAME||'L_getRelevantDefects';
+  vDefects            T_ARR_ActiveDefects;
+BEGIN
+  gloLogPrj.traceIn(pi_ME_ID, LOCATION);
+
+  SELECT FEHLERTYP, FLAG_SETTLED
+  BULK COLLECT INTO vDefects
+  FROM XQD_DEFECT_VD
+  WHERE 
+    ME_ID = pi_ME_ID    
+    AND LFD_NR < 9000; -- Exclude empty entries for new defects
+
+  gloLogPrj.traceOut(vDefects.COUNT || ' relevant defect(s) found', LOCATION);
+  RETURN vDefects;
+END L_getRelevantDefects;
+
+-- ===========================================================================
+--
+-- FUNCTION:    L_getMechanicalTriesFields
+--
+-- DESCRIPTION: for the messages Pickled FG and Pickled Prod, calculate the fields
+-- related to mechanical tries, this is: RE, RM, HRB, A% and "Ensayo".
+-- For "Ensayo", we concantenate the four first fields using # and we add an "E" at
+-- the beginning if there are any coils with the same heat number as vMat and that
+-- have the exact same tests and results than the calculated values for this coil.
+-- 
+-- HISTORY:     aperez 2024-09-11 created
+-- ===========================================================================
+PROCEDURE L_getMechanicalTriesFields(
+  vMat        IN    MAT%ROWTYPE,
+  po_RE       OUT   NUMBER,
+  po_RM       OUT   NUMBER,
+  po_HRB      OUT   NUMBER,
+  po_A        OUT   NUMBER,
+  po_ensayos  OUT   VARCHAR2
+)
+IS
+  vMeId         MAT.ME_ID%TYPE;
+  vAuxRE        NUMBER;
+  vAuxRM        NUMBER;
+  vAuxHRB       NUMBER;
+  vAuxA         NUMBER;
+  vSetInitialE  BOOLEAN := FALSE;
+BEGIN
+
+  po_RE  := kmpCharAuxPrx.getILResultCharN(kmpQMDefectTestModPrx.getLastIlotIdFromMatAndOp(vMat.ME_ID, 'TST'), 'YS2');
+  po_RM  := kmpCharAuxPrx.getILResultCharN(kmpQMDefectTestModPrx.getLastIlotIdFromMatAndOp(vMat.ME_ID, 'TST'), 'UTS');
+  po_HRB := null; -- TODO: test to be mapped, check MESSE-393
+  po_A   := kmpCharAuxPrx.getILResultCharN(kmpQMDefectTestModPrx.getLastIlotIdFromMatAndOp(vMat.ME_ID, 'TST'), 'ELONG');
+
+  -- For building the field "Ensayo", we concantenate the results for po_RE, po_RM, po_HRB and po_A. 
+  -- The format for this figures is 0 decimal places
+  po_ensayos :=  '#' || TRUNC(po_RE)
+              || '#' || TRUNC(po_RM)
+              || '#' || TRUNC(po_HRB)
+              || '#' || TRUNC(po_A);
+  
+  -- Also, we have to add an "E" at the beginning if there are any coils with the same heat number 
+  -- as vMat and that have the exact same tests and results than the calculated values for this coil.
+  IF po_RE IS NOT NULL AND po_RM IS NOT NULL AND po_HRB IS NOT NULL AND po_A IS NOT NULL THEN
+    FOR vOtherMat IN (SELECT * FROM MAT WHERE HEATNO = vMat.HEATNO and ME_ID <> vMat.ME_ID)
+    LOOP
+      vMeId := vOtherMat.ME_ID;
+      vAuxRE  := kmpCharAuxPrx.getILResultCharN(kmpQMDefectTestModPrx.getLastIlotIdFromMatAndOp(vMeId, 'TST'), 'YS2');
+      vAuxRM  := kmpCharAuxPrx.getILResultCharN(kmpQMDefectTestModPrx.getLastIlotIdFromMatAndOp(vMeId, 'TST'), 'UTS');
+      vAuxHRB := null; -- TODO: replace test to be mapped, check MESSE-393
+      vAuxA   := kmpCharAuxPrx.getILResultCharN(kmpQMDefectTestModPrx.getLastIlotIdFromMatAndOp(vMeId, 'TST'), 'ELONG');      
+
+      IF po_RE = vAuxRE AND po_RM = vAuxRM  AND po_A = vAuxA THEN
+        vSetInitialE := TRUE;
+      END IF;
+    END LOOP;
+
+    IF vSetInitialE THEN
+      po_ensayos := '#E' || po_ensayos;
+    ELSE
+      po_ensayos := '#'  || po_ensayos;
+    END IF;
+  END IF;
+
+END L_getMechanicalTriesFields;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    L_GetOriginalPo
+--
+-- DESCRIPTION: Gets the original PO of a MAT by searching Reallocation events in
+-- the table MATEREIGINIS. If no reallocation events are found, we return the 
+-- current PO in the MAT table.
+-- TODO: this might be all replaced by chars HR_ORDERITEM + HR_ORDERITEMID
+--
+-- HISTORY:     aperez 2024-07-30 created
+-- ===========================================================================
+PROCEDURE L_GetOriginalPo(
+  pi_mat_id         IN MAT.ME_ID%TYPE,
+  po_original_po    OUT VARCHAR2,
+  po_original_item  OUT VARCHAR2
+)
+IS
+  LOCATION      CONSTANT gloLog.typLocation := PACKNAME||'L_GetOriginalPo';
+  vOriginalPo   FAU.FA_NR%TYPE;
+BEGIN
+  gloLogPrj.traceIn(pi_mat_id, LOCATION);
+
+  BEGIN 
+    -- Get reallocation events from MATEREIGNIS TABLE and keep the first one
+    SELECT ME.FA_NR
+    INTO vOriginalPo
+    FROM 
+        MATEREIGNIS ME
+    WHERE 
+        ME.METYP =  gloDefPES.METYP_ANBINDEN  --'Anbinden' : allocate
+        AND ME.SUBTYP = gloDef.SUBTYP_REALLOCATION -- 'Reallocation'
+        AND ME_ID = pi_mat_id
+        AND ME.FA_NR IS NOT NULL
+    ORDER BY DTBEGINN ASC
+    FETCH FIRST ROW ONLY;
+
+  EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+      -- If no Reallocation events, we just assign the current PO      
+      SELECT MAX(FA_NR)
+      INTO vOriginalPo
+      FROM MAT 
+      WHERE ME_ID = pi_mat_id;
+  END;
+
+  kmpFauPrx.getSalesOrderNumberAndItem(vOriginalPo, po_original_po, po_original_item);
+
+  gloLogPrj.traceOut(po_original_po || ' - ' || po_original_item, LOCATION);
+END L_GetOriginalPo;
+
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_GetLatestValidMovementInInterval
+--
+-- DESCRIPTION: Gets the most recent valid movement for a coil on a given time 
+-- interval. Valid means mainly to exclude movements from any location to the line
+-- exit, which is an automatic movement when producing a coil thorugh a line.
+-- All the movements of a coil are recovered from LAGER, which contains the current
+-- coil location, and LAGERHIST, which contains the history of previous locations.
+--
+-- HISTORY:     aperez 2024-09-13 created
+--
+-- @param pi_ME_ID        Coil to check
+-- @param pi_start_date   Considered start date and time
+-- @param pi_end_date     Considered end date and time
+-- @param po_source_name  If a matching movement found, the name of the source 
+--                        location. Else, null.
+-- @param po_dest_name    If a matching movement found, the name of the destination
+--                        location. Else, null.
+-- @param po_dt_mvt       If a matching movement found, the date of the relocation.
+--                        Else, null
+--
+-- @throws none
+-- ===========================================================================
+PROCEDURE L_GetLatestValidMovementInInterval(
+  pi_ME_ID          IN MAT.ME_ID%TYPE,
+  pi_start_date     IN DATE,
+  pi_end_date       IN DATE,
+  po_source_name    OUT FELD.FELDBEZ%TYPE,
+  po_dest_name      OUT FELD.FELDBEZ%TYPE,
+  po_dt_mvt         OUT DATE)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_GetLatestValidMovementInInterval';
+
+BEGIN
+  SELECT MAT_PREV.FELDBEZ LOCATION_SOURCE, COALESCE(MAT_NEXT.FELDBEZ, LAGER.FELDBEZ) LOCATION_DEST, E.DTENDE
+  INTO po_source_name, po_dest_name, po_dt_mvt
+  FROM 
+      MATEREIGNIS E
+      INNER JOIN MATHIST MAT_PREV ON MAT_PREV.MATHISTID = E.MATHISTIDVORHER  -- Location before the event
+      LEFT  JOIN MATHIST MAT_NEXT ON MAT_NEXT.MATHISTID = E.MATHISTIDNACHHER -- Location after the event if MATHIST entry exists
+      LEFT  JOIN LAGER ON LAGER.ME_ID = E.ME_ID -- Current location
+  WHERE 
+      E.METYP = gloDefPES.METYP_AENDERUNG
+      AND E.SUBTYP = gloDefPES.METYP_LAGERUNG
+      AND E.SUBSYSTEM = gloDefPrx.SUBSYSTEM_SAPR
+      AND E.ME_ID = pi_me_id
+      AND E.DTENDE >= pi_start_date
+      AND E.DTENDE <= pi_end_date
+    ORDER BY E.DTENDE DESC
+    FETCH FIRST 1 ROW ONLY;        
+
+EXCEPTION
+  WHEN NO_DATA_FOUND THEN
+    -- If no data matches the criteria, set output parameters to null
+    po_source_name := null;
+    po_dest_name := null;
+    po_dt_mvt := null;
+END L_GetLatestValidMovementInInterval;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendMsg
+--
+-- DESCRIPTION: enqueue a message in the target queue (short payload version)
+--
+-- HISTORY:     Generated on Tue Apr 09 14:02:31 BRT 2024
+--
+-- @param pi_tlgId   ID of the message
+-- @param pi_tlgdata content of the message
+-- @param pi_attr1   content for ATTR1 column in TCQ-table  (optional)
+-- @param pi_attr2   content for ATTR2 column in TCQ-table  (optional)
+-- @param pi_attr3   content for ATTR3 column in TCQ-table  (optional)
+--
+-- ===========================================================================
+PROCEDURE L_sendMsg(pi_tlgId    IN gloTlg.typTlgType,
+                    pi_tlgdata  IN gloTlg.typTlgData,
+                    pi_attr1    IN VARCHAR2 := NULL,
+                    pi_attr2    IN VARCHAR2 := NULL,
+                    pi_attr3    IN VARCHAR2 := NULL,
+                    pi_Receiver IN VARCHAR2 := NULL
+) IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_sendMsgShort';
+
+  vReceiver VARCHAR2(10) := NVL(pi_Receiver, vgReceiver);
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  gloTlgDispSend.dispatch(pi_TlgId
+                         ,pi_TlgData
+                         ,vgSender
+                         ,vReceiver
+                         ,pi_Attr1
+                         ,pi_Attr2
+                         ,pi_Attr3
+                         );
+  gloLogPrj.Detail ('Tlg ' || pi_TlgId || ' was sent', LOCATION);
+  gloLogPrj.TraceOut ('',LOCATION);
+END L_sendMsg;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendMsg
+--
+-- DESCRIPTION: enqueue a message in the target queue (large payload version)
+--
+-- HISTORY:     Generated on Tue Apr 09 14:02:31 BRT 2024
+--
+-- @param pi_tlgId   ID of the message
+-- @param pi_tlgdata content of the message
+-- @param pi_attr1   content for ATTR1 column in TCQ-table  (optional)
+-- @param pi_attr2   content for ATTR2 column in TCQ-table  (optional)
+-- @param pi_attr3   content for ATTR3 column in TCQ-table  (optional)
+--
+-- ===========================================================================
+PROCEDURE L_sendMsg(pi_tlgId    IN gloTlg.typTlgType,
+                    pi_tlgdata  IN tc_csvBuf2.TBuffer,
+                    pi_attr1    IN VARCHAR2 := NULL,
+                    pi_attr2    IN VARCHAR2 := NULL,
+                    pi_attr3    IN VARCHAR2 := NULL,
+                    pi_Receiver IN VARCHAR2 := NULL
+) IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_sendMsgLarge';
+  vReceiver VARCHAR2(10) := NVL(pi_Receiver, vgReceiver);
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  gloTlgDispSend.dispatchClob(
+    pi_TlgId    => pi_TlgId,
+    pi_TlgData  => pi_TlgData,
+    pi_Sender   => vgSender,
+    pi_Receiver => vReceiver,
+    pi_Attr1    => pi_Attr1,
+    pi_Attr2    => pi_Attr2,
+    pi_Attr3    => pi_Attr3);
+  gloLogPrj.Detail ('Tlg ' || pi_TlgId || ' was sent', LOCATION);
+  gloLogPrj.TraceOut ('',LOCATION);
+END L_sendMsg;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendPickledCoilProdSnd
+--
+-- DESCRIPTION: .
+--
+-- HISTORY:     Generated on Tue Apr 09 14:02:31 BRT 2024
+--              vp   2025-09-15, Need to chage TP_XXX parameters for CP_XXX
+--
+-- ===========================================================================
+PROCEDURE L_sendPickledCoilProdSnd(
+  pi_msgbuf IN OUT gloIpcEMBZAPrx.typMesgBuf_GENTLG_EMBZA
+)
+IS
+  LOCATION      CONSTANT gloLog.typLocation := PACKNAME||'L_sendPickledCoilProdSnd';
+  vMesgBuf      gloIpcEMBZAPrx.typMesgBuf_GENTLG_EMBZA;
+  vTlg          tlgEMBZAPrx.TPickledCoilProdSnd;
+  vTlgData      typTlgData;
+  vTlgId        gloTlg.typTlgType;
+
+  vCurrentDate  DATE := pi_msgbuf.vSendDateTime;
+  vStartDate    DATE;
+  vEndDate      DATE;
+
+  vPKLMat       MAT%ROWTYPE;
+  vPKLFau       FAU%ROWTYPE;
+  vPjId         PRODUCTIONJOURNAL.PJID%TYPE;
+  vPjHr         PRODUCTIONJOURNAL%ROWTYPE;
+  vPjPkl        PRODUCTIONJOURNAL%ROWTYPE;
+  vHrMat        MAT%ROWTYPE;
+  vLager        LAGER%ROWTYPE;
+  vDefects      T_ARR_ActiveDefects;
+  vMatQD        XMAT_QD%ROWTYPE;
+
+  vCount        INTEGER;
+  vAux          VARCHAR2(100);
+  vPoNumber     VARCHAR2(30);
+  vPoItem       VARCHAR2(10);
+  
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  vTlgId := tlgEMBZAPrx.TLG_PickledCoilProdSnd;
+
+  -- Manage dates: behaviour obtained from Alamo SQL Code (prvo0020)
+  -- !!! Note that vCurrentDate is a LOCAL time at this point
+  IF TO_CHAR(vCurrentDate,'HH24') BETWEEN '06' AND '23' THEN
+    -- If it is between 6AM and midnight, we send all production for Production Day = Today (today 6AM to tomorrow 6AM)
+    vStartDate := TO_DATE(TO_CHAR(vCurrentDate, 'YYYY-MM-DD') || ' 06:00:00', 'YYYY-MM-DD HH24:MI:SS');
+    vEndDate := vStartDate + 1;
+  ELSE
+    -- If it is between midnight and before 6AM, we send production for Production Day = yesterday (yesterday 6AM to today 6AM)
+    vEndDate := TO_DATE(TO_CHAR(vCurrentDate, 'YYYY-MM-DD') || ' 06:00:00', 'YYYY-MM-DD HH24:MI:SS');
+    vStartDate := vEndDate - 1;
+  END IF;
+  -- Convert to UTC: both start and end date are local at this point, convert to UTC
+  -- to properly manage and compare dates in the database
+  vStartDate  := gloTimePrj.toUTCTimeZone(vStartDate);
+  vEndDate    := gloTimePrj.toUTCTimeZone(vEndDate);
+  gloLogPrj.Dbg('EMBZA PickledCoilProdSnd from ' || L_formatDateTime(vStartDate, pi_convert_to_Local => TRUE) 
+                                       || ' to ' || L_formatDateTime(vEndDate, pi_convert_to_Local => TRUE),
+                                       LOCATION);
+
+  -- Produced Pickled coils. We have to consider the dates interval when PSI MES was aware of the creation of the coil,
+  -- this is, not the Production date reported to PSI MES by L2, which might take some time even days to report the 
+  -- produced coil, but instead we need to consider the date when PSI registered the creation of the coil, which is
+  -- in MATEREIGNIS.
+  FOR vPKLMat IN ( SELECT MAT.*
+                FROM MATEREIGNIS E
+                INNER JOIN MAT ON MAT.ME_ID = E.ME_ID
+                WHERE 
+                    E.METYP = GLODEFPES.METYP_ENTSTEHUNG --'Entstehung' -- occurence/creation
+                    AND MAT.ERPMATERIALNR = gloDefPrx.PICKLED_MATERIAL
+                    AND NVL(MAT.KZSIM, 'N') = 'N'
+                    AND E.DTENDE >= vStartDate
+                    AND E.DTENDE < vEndDate)
+  LOOP
+    -- Load PKL Coil data
+    SELECT MAX(PJID)
+    INTO vPjId
+    FROM PRODUCTIONJOURNAL PJ
+    WHERE
+      PJ.PJTYPE = entPjPes.PJTYPE_TREATMENT
+      AND PJ.AGTYP = entAgStammdatenPrx.POSTEPTYPE_PL
+      AND PJ.ME_IDINPUT = vPKLMat.ME_ID;
+    IF vPjId IS NOT NULL AND vPjId > 0 THEN 
+      tabProductionJournal.sel(vPjId, vPjPkl);
+    END IF;
+    tabFau.sel(vPKLMat.FA_NR, vPKLFau, pi_RAISE => FALSE);
+    tabLager.sel(vPKLMat.ME_ID, vLager, FALSE, FALSE);
+    tabXMAT_QD.sel(vPKLMat.ME_ID, vMatQD, pi_RAISE => FALSE);
+
+    -- Load HR data
+    SELECT MAX(PJID)
+    INTO vPjId
+    FROM PRODUCTIONJOURNAL PJ
+    WHERE
+      PJ.PJTYPE = entPjPes.PJTYPE_TREATMENT
+      AND PJ.AGTYP = entAgStammdatenPrx.POSTEPTYPE_HR
+      AND PJ.ME_IDOUTPUT = vPjPkl.ME_IDINPUT;
+    IF vPjId IS NOT NULL AND vPjId > 0 THEN 
+      tabProductionJournal.sel(vPjId, vPjHr);
+    END IF;
+    tabMat.sel(vPjHr.ME_IDINPUT,  vHrMat, pi_raise => FALSE);    
+
+
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT + 1).F_DECAPADO     := L_formatDateTime(entMatPrx.getProductionDate(vPKLMat), pi_convert_to_Local => TRUE);
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).PROGRAMA           := vPjPkl.PG_ID;
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).N_Bob_Progr_       := vPjHr.MATBEZEICHNUNGINPUT;
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).BOBINA             := vPKLMat.BEZEICHNUNG;
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Peso_Entrada       := L_formatWeight(vPjHr.GEWINPUT);
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Peso_Salida        := L_formatWeight(vPjHr.GEWOUTPUT);
+    L_GetOriginalPo(vPklMat.ME_ID, vPoNumber, vPoItem);
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Pedido             := vPoNumber;
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Partida            := vPoItem;
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).CL_CAL             := vPKLMat.XCALIDAD;
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).CAL__ACB           := NVL(kmpCharAuxPrx.getPoCharCValue(vPKLMat.FA_NR, 'CP_STGRNAME'), 
+                                                                                     kmpCharAuxPrx.getPoCharCValue(vPKLMat.FA_NR, 'TP_STGRNAME'));  --MESSE-811
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Ancho              := L_FormatBigDimension(vPKLMat.BREITE);
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Espesor            := L_FormatThickness(vPKLMat.DICKE);
+    IF vPKLMat.GEW IS NOT NULL AND vPKLMat.BREITE IS NOT NULL AND vPKLMat.DICKE IS NOT NULL AND vPKLMat.DICHTE IS NOT NULL THEN
+      vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Longitud_Calculada := L_FormatBigDimension(entMatPES.calcLength(vPKLMat.GEW, vPKLMat.BREITE, vPKLMat.DICKE, vPKLMat.DICHTE));
+    ELSE
+      vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Longitud_Calculada := null;
+    END IF;
+
+    -- Defect info: get relevant defects (settled or unsettled, not removed) and set them into fields
+    -- DEFECTO_1 to DEFECTO_5. For each one, if it has been settled, set XXX in the corresponding
+    -- field MODIF_1 to MODIF_5.
+    --vDefects := L_getRelevantDefects(vPKLMat.ME_ID);
+    IF vDefects.COUNT > 0 THEN
+      vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).DEFECTO_1 := vDefects(1).FEHLERTYP;
+      IF vDefects(1).FLAG_SETTLED = glo.FLAG_YES THEN 
+        vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).MODIF_1 := 'XXXX';
+      END IF;
+    END IF;
+    IF vDefects.COUNT > 1 THEN
+      vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).DEFECTO_2 := vDefects(2).FEHLERTYP;
+      IF vDefects(2).FLAG_SETTLED = glo.FLAG_YES THEN 
+        vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).MODIF_2 := 'XXXX';
+      END IF;      
+    END IF;
+    IF vDefects.COUNT > 2 THEN
+      vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).DEFECTO_3 := vDefects(3).FEHLERTYP;
+      IF vDefects(3).FLAG_SETTLED = glo.FLAG_YES THEN 
+        vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).MODIF_3 := 'XXXX';
+      END IF;      
+    END IF;
+    IF vDefects.COUNT > 3 THEN
+      vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).DEFECTO_4 := vDefects(4).FEHLERTYP;
+      IF vDefects(4).FLAG_SETTLED = glo.FLAG_YES THEN 
+        vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).MODIF_4 := 'XXXX';
+      END IF;      
+    END IF;
+    IF vDefects.COUNT > 4 THEN
+      vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).DEFECTO_5 := vDefects(5).FEHLERTYP;
+      IF vDefects(5).FLAG_SETTLED = glo.FLAG_YES THEN 
+        vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).MODIF_5 := 'XXXX';
+      END IF;      
+    END IF;
+    
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Observaciones_Pedido          := vPKLFau.BEMERKUNG;
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Observacis_Bobina_Decapada    := vPKLMat.BEMERKUNG;
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Observaciones_Calidad         := vMatQD.REMARK;
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Observaciones_Bob_N_          := vHrMat.BEMERKUNG;
+
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Skinpasado                     := NVL(kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'CP_SKINPASSPROCESSCD').CVALUE,
+                                                                                                 kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'TP_SKINPASSPROCESSCD').CVALUE);        --MESSE-811
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Aceitado                       := kmpCharAuxPrx.getMaxPGROChar(vPjPkl.PG_ID, gloDefPrx.CHARNAME_CODE_OF_OIL).CVALUE;
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Gram_m_n_                      := NVL(kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'CP_OILQTYCHOICE1MIN').CVALUE, 
+                                                                                                 kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'TP_OILQTYCHOICE1MIN').CVALUE);         --MESSE-811
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Gram_m_x_                      := NVL(kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'CP_OILQTYCHOICE1MAX').CVALUE,          --MESSE-811
+                                                                                                 kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'TP_OILQTYCHOICE1MAX').CVALUE);
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).RUGOSIDAD                      := null; -- Null per specification MESSE-284
+
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Estado                        := vPKLMat.XCOILSTATE;
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Fecha_Acep_                   := null; -- Null per specification MESSE-284
+    kmpFauPrx.getSalesOrderNumberAndItem(vPKLFau.FA_NR, vPoNumber, vPoItem);
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Pedido_Final                  := vPoNumber;
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Partida_Final                 := vPoItem;
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Embalaje                      := NVL(kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'CP_PACKCD').CVALUE,
+                                                                                                kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'TP_PACKCD').CVALUE);          --MESSE-811
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Tipo_Certf_                   := NVL(kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'CP_MTCERTTYPE').CVALUE, 
+                                                                                                kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'TP_MTCERTTYPE').CVALUE);      --MESSE-811
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).N__Certf_                     := null; -- Null per specification MESSE-284
+
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Fecha_APA                     := L_formatDateTime(vPKLMat.XAPADATE, pi_convert_to_Local => TRUE);
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Ubicacion                     := vLager.FELDBEZ;
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Clte__Peticionario            := null; -- Null per specification MESSE-284
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Clte__Final                   := NVL(kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'CP_SHIPTOPARTYCDD').CVALUE,
+                                                                                               kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'TP_SHIPTOPARTYCDD').CVALUE); -- Ship to client code   --MESSE-811
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Consignatario                 := null; -- Null per specification MESSE-284
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Descrip__Consign_             := kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'SHIPTO').CVALUE; -- Ship to client Name
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Uso_Bobina                    := null; -- Null per specification MESSE-284
+
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Bobina_negra_1                := vPjHr.MATBEZEICHNUNGINPUT;
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Peso_Bobina_1                 := L_formatWeight(vPjHr.GEWINPUT);
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Bobina_negra_2                := null; -- Null per specification MESSE-284
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Peso_Bobina_2                 := null; -- Null per specification MESSE-284
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Bobina_negra_3                := null; -- Null per specification MESSE-284
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Peso_Bobina_3                 := null; -- Null per specification MESSE-284
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Bobina_negra_4                := null; -- Null per specification MESSE-284
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Peso_Bobina_4                 := null; -- Null per specification MESSE-284
+
+    -- Fields related to mechanical fields
+    L_getMechanicalTriesFields(vPKLMat,
+                                vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).RE,
+                                vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).RM,
+                                vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).HRB,
+                                vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).A_,
+                                vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Ensayo);
+
+
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Peso_Final_Expedido           := L_formatWeight(vPjHr.GEWOUTPUT);
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Diametro_Interior             := L_FormatBigDimension(vPKLMat.INNENDM);
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Diametro_Exterior             := L_FormatBigDimension(vPKLMat.DIAGONALE);
+
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Conductividad_agua_Etapa_1    := kmpCharAuxPrx.getMatChar(vPKLMat.ME_ID, 'INPUT_WASH_CTY').NVALUE;
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Conductividad_agua_Etapa_5    := kmpCharAuxPrx.getMatChar(vPKLMat.ME_ID, 'OUTPUT_WASH_CTY').NVALUE;
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).A_B_T__alargamiento_medio     := kmpCharAuxPrx.getMatChar(vPKLMat.ME_ID, 'AVG_SCABREAK_ELON').NVALUE;
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).A_B_T__alargamiento_m_x       := kmpCharAuxPrx.getMatChar(vPKLMat.ME_ID, 'MAX_SCABREAK_ELON').NVALUE;
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Skinpass_alargamiento_medio   := kmpCharAuxPrx.getMatChar(vPKLMat.ME_ID, 'AVG_SKAPASS_ELON').NVALUE;
+    vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Semana                        := kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'FECSEMCO').CVALUE;
+
+    -- Cause for 1A or 2A disposition: get the latest downgrade event of the current Pkl MAT
+    -- having the same quality disposition and where the primary defect is an active defect
+    -- Cause for 1A or 2A disposition: XFLAG_1ACHOICE / XFLAG_2ACHOICE from XQD_DEFECT_VD
+    IF vPKLMAT.BEWERTUNGTECHNISCH = kmpQMQDPrx.DOWNGRADE_1A THEN
+      BEGIN
+        SELECT FEHLERTYP
+        INTO vAux
+        FROM XQD_DEFECT_VD
+        WHERE
+          ME_ID = vPKLMat.ME_ID
+          AND XFLAG_1ACHOICE = glo.FLAG_YES;
+      EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+          vAux := null;
+      END;
+      vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Causa_1__No_Ajustada := vAux;
+      vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Causa_2__Calidad     := null;
+
+    ELSIF vPKLMAT.BEWERTUNGTECHNISCH = kmpQMQDPrx.DOWNGRADE_2A THEN
+      BEGIN
+        SELECT FEHLERTYP
+        INTO vAux
+        FROM XQD_DEFECT_VD
+        WHERE
+          ME_ID = vPKLMat.ME_ID
+          AND XFLAG_2ACHOICE = glo.FLAG_YES;
+      EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+          vAux := null;
+      END;
+      vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Causa_1__No_Ajustada := null;
+      vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Causa_2__Calidad     := vAux;
+
+    ELSE
+      vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Causa_1__No_Ajustada := null;
+      vTlg.PickledCoilProdSnd(vTlg.PickledCoilProdSnd.COUNT).Causa_2__Calidad     := null;
+    END IF;
+
+  END LOOP;
+
+  vTlg.CountRows := vTlg.PickledCoilProdSnd.COUNT;
+
+  vTlgData := TlgEMBZAPrx.serialize(vTlg);
+  L_sendMsg(
+    pi_tlgId   => vTlgId,
+    pi_tlgdata => vTlgData,
+    pi_ATTR1   => TO_CHAR(pi_msgbuf.vProductionDate, 'DD/MM/YYYY'),
+    pi_ATTR2   => L_formatDateTime(vCurrentDate) -- vCurrentDate is a local date at this point
+  );
+  gloLogPrj.TraceOut('', LOCATION);
+END;
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendPickledCoilFGSnd
+--
+-- DESCRIPTION: .
+--
+-- HISTORY:     Generated on Tue Apr 09 14:02:31 BRT 2024
+--
+-- ===========================================================================
+PROCEDURE L_sendPickledCoilFGSnd(
+  pi_msgbuf IN OUT gloIpcEMBZAPrx.typMesgBuf_GENTLG_EMBZA
+)
+IS
+  LOCATION      CONSTANT gloLog.typLocation := PACKNAME||'L_sendPickledCoilFGSnd';
+  vMesgBuf      gloIpcEMBZAPrx.typMesgBuf_GENTLG_EMBZA;
+  vTlg          tlgEMBZAPrx.TPickledCoilFGSnd;
+  vTlgData      typTlgData;
+  vTlgId        gloTlg.typTlgType;
+
+  vCurrentDate  DATE := pi_msgbuf.vSendDateTime; -- Note that this is a LOCAL time
+  vStartDate    DATE;
+  vEndDate      DATE;
+
+  vPKLMat       MAT%ROWTYPE;
+  vPKLFau       FAU%ROWTYPE;
+  vPjId         PRODUCTIONJOURNAL.PJID%TYPE;
+  vPjHr         PRODUCTIONJOURNAL%ROWTYPE;
+  vPjPkl        PRODUCTIONJOURNAL%ROWTYPE;
+  vHrMat        MAT%ROWTYPE;
+  vLager        LAGER%ROWTYPE;
+  vDefects      T_ARR_ActiveDefects;
+  vMatQD        XMAT_QD%ROWTYPE;
+
+  vCount        INTEGER;
+  vAux          VARCHAR2(100);
+  vAux2         VARCHAR2(100);
+  vPoNumber     VARCHAR2(30);
+  vPoItem       VARCHAR2(10);
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  vTlgId := tlgEMBZAPrx.TLG_PickledCoilFGSnd;
+
+  -- Manage dates: we recover info from the previous shift (relative to current time)
+  kmpCalendarPrx.getPreviousShiftStartEnd(vCurrentDate, vStartDate, vEndDate);
+  -- Convert to UTC: both start and end date are local at this point, convert to UTC
+  -- to properly manage and compare dates in the database
+  vStartDate  := gloTimePrj.toUTCTimeZone(vStartDate);
+  vEndDate    := gloTimePrj.toUTCTimeZone(vEndDate);
+  gloLogPrj.Dbg('EMBZA PickledCoilFGSnd from ' || L_formatDateTime(vStartDate, pi_convert_to_Local => TRUE) 
+                                     || ' to ' || L_formatDateTime(vEndDate, pi_convert_to_Local => TRUE),
+                                     LOCATION);
+
+  -- FG = Finished Goods = APA coils
+  -- Filter pickled coils that were set to APA in the given dates interval, and exclude 
+  -- virtual coil (KZSIM) 
+  FOR vPKLMat IN (SELECT MAT.*
+                  FROM MAT
+                  WHERE MAT.XAPADATE >= vStartDate
+                    AND MAT.XAPADATE <  vEndDate
+                    AND NVL(MAT.KZSIM, 'N') = 'N'
+                    AND MAT.ERPMATERIALNR = gloDefPrx.PICKLED_MATERIAL)
+  LOOP
+    -- Load PKL Coil data
+    SELECT MAX(PJID)
+    INTO vPjId
+    FROM PRODUCTIONJOURNAL PJ
+    WHERE
+      PJ.PJTYPE = entPjPes.PJTYPE_TREATMENT
+      AND PJ.AGTYP = entAgStammdatenPrx.POSTEPTYPE_PL
+      AND PJ.ME_IDINPUT = vPKLMat.ME_ID;
+    IF vPjId IS NOT NULL AND vPjId > 0 THEN 
+      tabProductionJournal.sel(vPjId, vPjPkl);
+    END IF;
+    tabFau.sel(vPKLMat.FA_NR, vPKLFau, pi_raise => FALSE);
+    tabLager.sel(vPKLMat.ME_ID, vLager, FALSE, FALSE);
+    tabXMAT_QD.sel(vPKLMat.ME_ID, vMatQD, pi_RAISE => FALSE);
+
+    -- Load HR data
+    SELECT MAX(PJID)
+    INTO vPjId
+    FROM PRODUCTIONJOURNAL PJ
+    WHERE
+      PJ.PJTYPE = entPjPes.PJTYPE_TREATMENT
+      AND PJ.AGTYP = entAgStammdatenPrx.POSTEPTYPE_HR
+      AND PJ.ME_IDOUTPUT = vPjPkl.ME_IDINPUT;
+    IF vPjId IS NOT NULL AND vPjId > 0 THEN 
+      tabProductionJournal.sel(vPjId, vPjHr);
+    END IF;
+    tabMat.sel(vPjHr.ME_IDINPUT,  vHrMat, pi_raise => FALSE);    
+
+
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT + 1).F_DECAPADO     := L_formatDateTime(entMatPrx.getProductionDate(vPKLMat), pi_convert_to_Local => TRUE);
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).PROGRAMA           := vPjPkl.PG_ID;
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).N_Bob_Progr_       := vPjHr.MATBEZEICHNUNGINPUT;
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).BOBINA             := vPKLMat.BEZEICHNUNG;
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Peso_Entrada       := L_formatWeight(vPjHr.GEWINPUT);
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Peso_Salida        := L_formatWeight(vPjHr.GEWOUTPUT);
+    L_GetOriginalPo(vPklMat.ME_ID, vPoNumber, vPoItem);
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Pedido             := vPoNumber;
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Partida            := vPoItem;
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).CL_CAL             := vPKLMat.XCALIDAD;
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).CAL__ACB           := NVL(kmpCharAuxPrx.getPoCharCValue(vPKLMat.FA_NR, 'CP_STGRNAME'),
+                                                                                 kmpCharAuxPrx.getPoCharCValue(vPKLMat.FA_NR, 'TP_STGRNAME'));  --MESSE-811
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Ancho              := L_FormatBigDimension(vPKLMat.BREITE);
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Espesor            := L_FormatThickness(vPKLMat.DICKE);
+    IF vPKLMat.GEW IS NOT NULL AND vPKLMat.BREITE IS NOT NULL AND vPKLMat.DICKE IS NOT NULL AND vPKLMat.DICHTE IS NOT NULL THEN
+      vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Longitud_Calculada := L_FormatBigDimension(entMatPES.calcLength(vPKLMat.GEW, vPKLMat.BREITE, vPKLMat.DICKE, vPKLMat.DICHTE));
+    ELSE
+      vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Longitud_Calculada := null;
+    END IF;
+
+    -- Defect info: get relevant defects (settled or unsettled, not removed) and set them into fields
+    -- DEFECTO_1 to DEFECTO_5. For each one, if it has been settled, set XXX in the corresponding
+    -- field MODIF_1 to MODIF_5.
+    vDefects := L_getRelevantDefects(vPKLMat.ME_ID);
+    IF vDefects.COUNT > 0 THEN
+      vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).DEFECTO_1 := vDefects(1).FEHLERTYP;
+      IF vDefects(1).FLAG_SETTLED = glo.FLAG_YES THEN 
+        vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).MODIF_1 := 'XXXX';
+      END IF;
+    END IF;
+    IF vDefects.COUNT > 1 THEN
+      vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).DEFECTO_2 := vDefects(2).FEHLERTYP;
+      IF vDefects(2).FLAG_SETTLED = glo.FLAG_YES THEN 
+        vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).MODIF_2 := 'XXXX';
+      END IF;      
+    END IF;
+    IF vDefects.COUNT > 2 THEN
+      vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).DEFECTO_3 := vDefects(3).FEHLERTYP;
+      IF vDefects(3).FLAG_SETTLED = glo.FLAG_YES THEN 
+        vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).MODIF_3 := 'XXXX';
+      END IF;      
+    END IF;
+    IF vDefects.COUNT > 3 THEN
+      vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).DEFECTO_4 := vDefects(4).FEHLERTYP;
+      IF vDefects(4).FLAG_SETTLED = glo.FLAG_YES THEN 
+        vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).MODIF_4 := 'XXXX';
+      END IF;      
+    END IF;
+    IF vDefects.COUNT > 4 THEN
+      vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).DEFECTO_5 := vDefects(5).FEHLERTYP;
+      IF vDefects(5).FLAG_SETTLED = glo.FLAG_YES THEN 
+        vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).MODIF_5 := 'XXXX';
+      END IF;      
+    END IF;
+    
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Observaciones_Pedido          := vPKLFau.BEMERKUNG;
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Observacis_Bobina_Decapada    := vPKLMat.BEMERKUNG;
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Observaciones_Calidad         := vMatQD.REMARK;
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Observaciones_Bob_N_          := vHrMat.BEMERKUNG;
+
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Skinpasado                     := NVL(kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'CP_SKINPASSPROCESSCD').CVALUE, 
+                                                                                             kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'TP_SKINPASSPROCESSCD').CVALUE);        --MESSE-811
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Aceitado                       := kmpCharAuxPrx.getMaxPGROChar(vPjPkl.PG_ID, gloDefPrx.CHARNAME_CODE_OF_OIL).CVALUE;
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Gram_m_n_                      := NVL(kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'CP_OILQTYCHOICE1MIN').CVALUE,
+                                                                                             kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'TP_OILQTYCHOICE1MIN').CVALUE);         --MESSE-811
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Gram_m_x_                      := NVL(kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'CP_OILQTYCHOICE1MAX').CVALUE, 
+                                                                                             kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'TP_OILQTYCHOICE1MAX').CVALUE);         --MESFE--811
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).RUGOSIDAD                      := null; -- Null per specification MESSE-284
+
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Estado                        := vPKLMat.XCOILSTATE;
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Fecha_Acep_                   := null; -- Null per specification MESSE-284
+    kmpFauPrx.getSalesOrderNumberAndItem(vPKLFau.FA_NR, vPoNumber, vPoItem);
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Pedido_Final                  := vPoNumber;
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Partida_Final                 := vPoItem;
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Embalaje                      := NVL(kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'CP_PACKCD').CVALUE,
+                                                                                            kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'TP_PACKCD').CVALUE);           --MESSE-811
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Tipo_Certf_                   := NVL(kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'CP_MTCERTTYPE').CVALUE, 
+                                                                                            kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'TP_MTCERTTYPE').CVALUE);        --MESSE-811
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).N__Certf_                     := null; -- Null per specification MESSE-284
+
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Fecha_APA                     := L_formatDateTime(vPKLMat.XAPADATE, pi_convert_to_Local => TRUE);
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Ubicacion                     := vLager.FELDBEZ;
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Clte__Peticionario            := null; -- Null per specification MESSE-284
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Clte__Final                   := NVL(kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'CP_SHIPTOPARTYCDD').CVALUE, 
+                                                                                            kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'TP_SHIPTOPARTYCDD').CVALUE); -- Ship to client code  --MESSE-811
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Consignatario                 := null; -- Null per specification MESSE-284
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Descrip__Consign_             := kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'SHIPTO').CVALUE; -- Ship to client Name
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Uso_Bobina                    := null; -- Null per specification MESSE-284
+
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Bobina_negra_1                := vPjHr.MATBEZEICHNUNGINPUT;
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Peso_Bobina_1                 := L_formatWeight(vPjHr.GEWINPUT);
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Bobina_negra_2                := null; -- Null per specification MESSE-284
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Peso_Bobina_2                 := null; -- Null per specification MESSE-284
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Bobina_negra_3                := null; -- Null per specification MESSE-284
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Peso_Bobina_3                 := null; -- Null per specification MESSE-284
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Bobina_negra_4                := null; -- Null per specification MESSE-284
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Peso_Bobina_4                 := null; -- Null per specification MESSE-284
+
+    -- Fields related to mechanical tries
+    L_getMechanicalTriesFields(vPKLMat,
+                                vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).RE,
+                                vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).RM,
+                                vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).HRB,
+                                vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).A_,
+                                vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Ensayo);
+
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Peso_Final_Expedido           := L_formatWeight(vPjHr.GEWOUTPUT);
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Diametro_Interior             := L_FormatBigDimension(vPKLMat.INNENDM);
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Diametro_Exterior             := L_FormatBigDimension(vPKLMat.DIAGONALE);
+
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Conductividad_agua_Etapa_1    := kmpCharAuxPrx.getMatChar(vPKLMat.ME_ID, 'INPUT_WASH_CTY').NVALUE;
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Conductividad_agua_Etapa_5    := kmpCharAuxPrx.getMatChar(vPKLMat.ME_ID, 'OUTPUT_WASH_CTY').NVALUE;
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).A_B_T__alargamiento_medio     := kmpCharAuxPrx.getMatChar(vPKLMat.ME_ID, 'AVG_SCABREAK_ELON').NVALUE;
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).A_B_T__alargamiento_m_x       := kmpCharAuxPrx.getMatChar(vPKLMat.ME_ID, 'MAX_SCABREAK_ELON').NVALUE;
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Skinpass_alargamiento_medio   := kmpCharAuxPrx.getMatChar(vPKLMat.ME_ID, 'AVG_SKAPASS_ELON').NVALUE;
+    vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Semana                        := kmpCharAuxPrx.getPoChar(vPKLMat.FA_NR, 'FECSEMCO').CVALUE;
+
+    -- Cause for 1A or 2A disposition: XFLAG_1ACHOICE / XFLAG_2ACHOICE from XQD_DEFECT_VD
+    IF vPKLMAT.BEWERTUNGTECHNISCH = kmpQMQDPrx.DOWNGRADE_1A THEN
+      BEGIN
+        SELECT FEHLERTYP
+        INTO vAux
+        FROM XQD_DEFECT_VD
+        WHERE
+          ME_ID = vPKLMat.ME_ID
+          AND XFLAG_1ACHOICE = glo.FLAG_YES;
+      EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+          vAux := null;
+      END;
+      vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Causa_1__No_Ajustada := vAux;
+      vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Causa_2__Calidad     := null;
+
+    ELSIF vPKLMAT.BEWERTUNGTECHNISCH = kmpQMQDPrx.DOWNGRADE_2A THEN
+      BEGIN
+        SELECT FEHLERTYP
+        INTO vAux
+        FROM XQD_DEFECT_VD
+        WHERE
+          ME_ID = vPKLMat.ME_ID
+          AND XFLAG_2ACHOICE = glo.FLAG_YES;
+      EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+          vAux := null;
+      END;
+      vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Causa_1__No_Ajustada := null;
+      vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Causa_2__Calidad     := vAux;
+
+    ELSE
+      vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Causa_1__No_Ajustada := null;
+      vTlg.PickledCoilFGSnd(vTlg.PickledCoilFGSnd.COUNT).Causa_2__Calidad     := null;
+    END IF;
+  END LOOP;
+
+  vTlg.CountRows := vTlg.PickledCoilFGSnd.COUNT;
+  vTlgData := TlgEMBZAPrx.serialize(vTlg);
+  L_sendMsg(
+    pi_tlgId   => vTlgId,
+    pi_tlgdata => vTlgData,
+    pi_ATTR1   => TO_CHAR(pi_msgbuf.vProductionDate, 'DD/MM/YYYY'),
+    pi_ATTR2   => L_formatDateTime(vCurrentDate) -- vCurrentDate is a local date at this point
+  );
+  gloLogPrj.TraceOut ('',LOCATION);
+END;
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendHRCoilReworkSnd
+--
+-- DESCRIPTION: .
+--
+-- HISTORY:     Generated on Tue Apr 09 14:02:31 BRT 2024
+--
+-- ===========================================================================
+PROCEDURE L_sendHRCoilReworkSnd(
+  pi_msgbuf IN OUT gloIpcEMBZAPrx.typMesgBuf_GENTLG_EMBZA
+)
+IS
+  LOCATION        CONSTANT gloLog.typLocation := PACKNAME||'L_sendHRCoilReworkSnd';
+  vMesgBuf        gloIpcEMBZAPrx.typMesgBuf_GENTLG_EMBZA;
+  vTlg            tlgEMBZAPrx.THRCoilReworkSnd;
+  vTlgData        typTlgData;
+  vTlgId          gloTlg.typTlgType;
+  vMatFehlerTab   tabMATFEHLER.typTabRow;
+  vCurrentDate    DATE := pi_msgbuf.vSendDateTime; -- !! This is already a local time
+  vStartDate      DATE;
+  vEndDate        DATE;
+BEGIN
+
+  gloLogPrj.TraceIn ('',LOCATION);
+  vTlgId := tlgEMBZAPrx.TLG_HRCoilReworkSnd;
+
+  -- Manage dates: behaviour obtained from Alamo SQL Code (prvo0015)
+  -- !!! Note that vCurrentDate is a LOCAL time at this point
+  IF TO_CHAR(vCurrentDate,'HH24') BETWEEN '06' AND '23' THEN
+    -- If it is between 6AM and midnight, we send all movements for Production Day = Today (today 6AM to tomorrow 6AM)
+    vStartDate := TO_DATE(TO_CHAR(vCurrentDate, 'YYYY-MM-DD') || ' 06:00:00', 'YYYY-MM-DD HH24:MI:SS');
+    vEndDate := vStartDate + 1;
+  ELSE
+    -- If it is between midnight and before 6AM, we send movements for Production Day = yesterday (yesterday 6AM to today 6AM)
+    vEndDate := TO_DATE(TO_CHAR(vCurrentDate, 'YYYY-MM-DD') || ' 06:00:00', 'YYYY-MM-DD HH24:MI:SS');
+    vStartDate := vEndDate - 1;
+  END IF;
+  -- Convert to UTC: both start and end date are local at this point, convert to UTC
+  -- to properly manage and compare dates in the database
+  vStartDate  := gloTimePrj.toUTCTimeZone(vStartDate);
+  vEndDate    := gloTimePrj.toUTCTimeZone(vEndDate);
+  gloLogPrj.Dbg('EMBZA HRCoilReworkSnd from ' || L_formatDateTime(vStartDate, pi_convert_to_Local => TRUE) 
+                                    || ' to ' || L_formatDateTime(vEndDate, pi_convert_to_Local => TRUE),
+                                    LOCATION);
+
+  -- Data to recover from Alamo SQL code(pvro0015):
+  -- HR coils repaired or flattened in the pickling line on the day. We need to take
+  -- into account the actual date where the PSI MES knows that this repair or flattening
+  -- happened, so we refer to MATEREIGNIS instead of PJ.
+  FOR viEvent IN ( 
+      SELECT E.ME_ID, E.MATBEZEICHNUNG, E.DTENDE, MAT.XPROCESSWEIGHT
+      FROM MATEREIGNIS E
+      INNER JOIN MAT ON MAT.ME_ID = E.ME_ID
+      INNER JOIN FAG ON FAG.FA_NR = E.FA_NR AND FAG.AG_ID = E.AG_ID
+      WHERE 
+      E.METYP = GLODEFPES.METYP_BEARBEITUNG AND E.SUBTYP = GLODEFPES.SUBTYP_PRODUKTION  -- 'Bearbeitung' (processing) and 'Produktion' (production)
+      AND E.DTENDE >= vStartDate
+      AND E.DTENDE <  vEndDate
+      AND NVL(MAT.KZSIM, 'N') = 'N'
+      AND MAT.ERPMATERIALNR = gloDefPrx.HR_MATERIAL
+      AND E.ANLAGE = entAnlagePrx.LINE_SE_CR_PCL1 -- Only pickling line for exluding repairs in warehouse or external lines or elsewhere
+      AND FAG.AGTYP IN (entAgStammdatenPrx.POSTEPTYPE_REP, entAgStammdatenPrx.POSTEPTYPE_TL))
+  LOOP
+
+    vTlg.HRCoilReworkSnd(vTlg.HRCoilReworkSnd.COUNT + 1).N_BOBINA         := viEvent.MATBEZEICHNUNG;
+    vTlg.HRCoilReworkSnd(vTlg.HRCoilReworkSnd.COUNT).FECHA_HORA_REPROCESO := L_formatDateTime(viEvent.DTENDE, pi_convert_to_Local => TRUE);
+    vTlg.HRCoilReworkSnd(vTlg.HRCoilReworkSnd.COUNT).PESO                 := L_formatWeight(viEvent.XPROCESSWEIGHT); -- Process weight as per specification (see tlg Excel)
+
+    SELECT *
+    BULK COLLECT INTO vMatFehlerTab
+    FROM MATFEHLER
+    WHERE 
+      ME_ID             = viEvent.ME_ID
+      AND SYS_KZ        = gloDef.SYS_KZ_AKTIV
+      AND FLAGISACTIVE  = glo.FLAG_YES
+      AND FEHLERMANDANT = GLODEFGPQSPWAMTMPL.FEHLERMANDANT_RD4PSI;
+
+    IF vMatFehlerTab.COUNT > 0 THEN
+      vTlg.HRCoilReworkSnd(vTlg.HRCoilReworkSnd.COUNT).CODDEF11 := vMatFehlerTab(1).FEHLERTYP;
+    END IF;
+
+    IF vMatFehlerTab.COUNT > 1 THEN
+      vTlg.HRCoilReworkSnd(vTlg.HRCoilReworkSnd.COUNT).CODDEF21 := vMatFehlerTab(2).FEHLERTYP;
+    END IF;
+
+    IF vMatFehlerTab.COUNT > 2 THEN
+      vTlg.HRCoilReworkSnd(vTlg.HRCoilReworkSnd.COUNT).CODDEF31 := vMatFehlerTab(3).FEHLERTYP;
+    END IF;
+
+    IF vMatFehlerTab.COUNT > 3 THEN
+      vTlg.HRCoilReworkSnd(vTlg.HRCoilReworkSnd.COUNT).CODDEF41 := vMatFehlerTab(4).FEHLERTYP;
+    END IF;
+
+    IF vMatFehlerTab.COUNT > 4 THEN
+      vTlg.HRCoilReworkSnd(vTlg.HRCoilReworkSnd.COUNT).CODDEF51 := vMatFehlerTab(5).FEHLERTYP;
+    END IF;
+
+    -- Codes 12, 22, 32, 42, 52 are not currently used as stated by AM. Keep them empty.
+    vTlg.HRCoilReworkSnd(vTlg.HRCoilReworkSnd.COUNT).CODDEF12 := null;
+    vTlg.HRCoilReworkSnd(vTlg.HRCoilReworkSnd.COUNT).CODDEF22 := null;
+    vTlg.HRCoilReworkSnd(vTlg.HRCoilReworkSnd.COUNT).CODDEF32 := null;
+    vTlg.HRCoilReworkSnd(vTlg.HRCoilReworkSnd.COUNT).CODDEF42 := null;
+    vTlg.HRCoilReworkSnd(vTlg.HRCoilReworkSnd.COUNT).CODDEF52 := null;
+
+  END LOOP;
+
+  vTlg.CountRows := vTlg.HRCoilReworkSnd.COUNT;
+
+  vTlgData := TlgEMBZAPrx.serialize(vTlg);
+  L_sendMsg(
+    pi_tlgId   => vTlgId,
+    pi_tlgdata => vTlgData,
+    pi_ATTR1   => TO_CHAR(pi_msgbuf.vProductionDate, 'DD/MM/YYYY'),
+    pi_ATTR2   => L_formatDateTime(vCurrentDate)  -- vCurrentDate is a local date at this point
+  );
+  gloLogPrj.TraceOut ('',LOCATION);
+END;
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendHRCoilProdSnd
+--
+-- DESCRIPTION: .
+--
+--  
+--
+-- HISTORY:     Generated on Tue Apr 09 14:02:31 BRT 2024
+--
+-- ===========================================================================
+PROCEDURE L_sendHRCoilProdSnd(
+  pi_msgbuf IN OUT gloIpcEMBZAPrx.typMesgBuf_GENTLG_EMBZA
+)
+IS
+  LOCATION       CONSTANT gloLog.typLocation := PACKNAME||'L_sendHRCoilProdSnd';
+  vMesgBuf       gloIpcEMBZAPrx.typMesgBuf_GENTLG_EMBZA;
+  vTlg           tlgEMBZAPrx.THRCoilProdSnd;
+  vTlgData       typTlgData;
+  vTlgId         gloTlg.typTlgType;
+  vMatFehlerTab  tabMATFEHLER.typTabRow;
+
+  vCurrentDate   DATE := pi_msgbuf.vSendDateTime; -- !! This is already a local time
+  vStartDate     DATE;
+  vEndDate       DATE;
+
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  vTlgId := tlgEMBZAPrx.TLG_HRCoilProdSnd;
+
+  -- Manage dates: we recover info from the previous shift (relative to current time)
+  -- !!! Note that vCurrentDate is a LOCAL time at this point
+  kmpCalendarPrx.getPreviousShiftStartEnd(vCurrentDate, vStartDate, vEndDate);
+  -- Convert to UTC: both start and end date are local at this point, convert to UTC
+  -- to properly manage and compare dates in the database
+  vStartDate  := gloTimePrj.toUTCTimeZone(vStartDate);
+  vEndDate    := gloTimePrj.toUTCTimeZone(vEndDate);
+  gloLogPrj.Dbg('EMBZA HRCoilProdSnd from ' || L_formatDateTime(vStartDate, pi_convert_to_Local => TRUE) 
+                                  || ' to ' || L_formatDateTime(vEndDate, pi_convert_to_Local => TRUE),
+                                  LOCATION);
+
+  -- Coils to be recovered according to Alamo SQL prvo0025:
+  -- HR coils rolled by shift/day
+  FOR vRollingInfo IN (SELECT PJ.MATBEZEICHNUNGOUTPUT, PJ.DTBEGINN, MAT.XCOMMERCIALWEIGHT, PJ.ME_IDOUTPUT
+    FROM 
+      PRODUCTIONJOURNAL PJ
+      INNER JOIN MAT ON MAT.ME_ID = PJ.ME_IDOUTPUT
+    WHERE 
+      PJ.DTBEGINN >= vStartDate
+      AND PJ.DTBEGINN < vEndDate
+      AND PJ.PJTYPE = entPjPes.PJTYPE_TREATMENT
+      AND PJ.AGTYP = entAgStammdatenPrx.POSTEPTYPE_HR) LOOP
+
+    vTlg.HRCoilProdSnd(vTlg.HRCoilProdSnd.COUNT + 1).N_BOBINA          := vRollingInfo.MATBEZEICHNUNGOUTPUT;
+    vTlg.HRCoilProdSnd(vTlg.HRCoilProdSnd.COUNT).FECHA_HORA_LAMINACION := L_formatDateTime(vRollingInfo.DTBEGINN, pi_convert_to_Local => TRUE);
+    vTlg.HRCoilProdSnd(vTlg.HRCoilProdSnd.COUNT).PESO                  := L_formatWeight(vRollingInfo.XCOMMERCIALWEIGHT);     -- Commercial Weight as per specification (tlg Excel file)
+
+    SELECT *
+    BULK COLLECT INTO vMatFehlerTab
+    FROM MATFEHLER
+    WHERE 
+      ME_ID             = vRollingInfo.ME_IDOUTPUT
+      AND SYS_KZ        = gloDef.SYS_KZ_AKTIV
+      AND FLAGISACTIVE  = glo.FLAG_YES
+      AND FEHLERMANDANT = GLODEFGPQSPWAMTMPL.FEHLERMANDANT_RD4PSI;
+
+    IF vMatFehlerTab.COUNT > 0 THEN
+      vTlg.HRCoilProdSnd(vTlg.HRCoilProdSnd.COUNT).CODDEF11 := vMatFehlerTab(1).FEHLERTYP;
+    END IF;
+
+    IF vMatFehlerTab.COUNT > 1 THEN
+      vTlg.HRCoilProdSnd(vTlg.HRCoilProdSnd.COUNT).CODDEF21 := vMatFehlerTab(2).FEHLERTYP;
+    END IF;
+
+    IF vMatFehlerTab.COUNT > 2 THEN
+      vTlg.HRCoilProdSnd(vTlg.HRCoilProdSnd.COUNT).CODDEF31 := vMatFehlerTab(3).FEHLERTYP;
+    END IF;
+
+    IF vMatFehlerTab.COUNT > 3 THEN
+      vTlg.HRCoilProdSnd(vTlg.HRCoilProdSnd.COUNT).CODDEF41 := vMatFehlerTab(4).FEHLERTYP;
+    END IF;
+
+    IF vMatFehlerTab.COUNT > 4 THEN
+      vTlg.HRCoilProdSnd(vTlg.HRCoilProdSnd.COUNT).CODDEF51 := vMatFehlerTab(5).FEHLERTYP;
+    END IF;
+
+    -- Codes 12, 22, 32, 42, 52 are not currently used as stated by AM. Keep them empty.
+    vTlg.HRCoilProdSnd(vTlg.HRCoilProdSnd.COUNT).CODDEF12 := null;
+    vTlg.HRCoilProdSnd(vTlg.HRCoilProdSnd.COUNT).CODDEF22 := null;
+    vTlg.HRCoilProdSnd(vTlg.HRCoilProdSnd.COUNT).CODDEF32 := null;
+    vTlg.HRCoilProdSnd(vTlg.HRCoilProdSnd.COUNT).CODDEF42 := null;
+    vTlg.HRCoilProdSnd(vTlg.HRCoilProdSnd.COUNT).CODDEF52 := null;
+
+  END LOOP;
+
+  vTlg.CountRows := vTlg.HRCoilProdSnd.COUNT;
+
+  vTlgData := TlgEMBZAPrx.serialize(vTlg);
+  L_sendMsg(
+    pi_tlgId   => vTlgId,
+    pi_tlgdata => vTlgData,
+    pi_ATTR1   => TO_CHAR(pi_msgbuf.vProductionDate, 'DD/MM/YYYY'),
+    pi_ATTR2   => L_formatDateTime(vCurrentDate)  -- vCurrentDate is a local date at this point
+  );
+  gloLogPrj.TraceOut ('',LOCATION);
+END;
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendHRCoilMovedSnd
+--
+-- DESCRIPTION: 
+--
+-- HISTORY:     Generated on Tue Apr 09 14:02:31 BRT 2024
+--
+-- ===========================================================================
+PROCEDURE L_sendHRCoilMovedSnd(
+  pi_msgbuf IN OUT gloIpcEMBZAPrx.typMesgBuf_GENTLG_EMBZA
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_sendHRCoilMovedSnd';
+  vMesgBuf  gloIpcEMBZAPrx.typMesgBuf_GENTLG_EMBZA;
+  vTlg      tlgEMBZAPrx.THRCoilMovedSnd;
+  vTlgData  typTlgData;
+  vTlgId    gloTlg.typTlgType;
+
+  vMovedCoils   tlgEMBZAPrx.Ttype_HRCoilMovedSndArr;
+  vCurrentDate  DATE := pi_msgbuf.vSendDateTime; -- !! This is already a local time
+  vStartDate    DATE;
+  vEndDate      DATE;  
+
+  vSourceName   FELD.FELDBEZ%TYPE;
+  vDestName     FELD.FELDBEZ%TYPE;
+  vDtMvt        DATE;
+  vPrevDtMvt    DATE;
+  vFound        BOOLEAN := FALSE;
+BEGIN
+
+  gloLogPrj.TraceIn ('',LOCATION);
+  vTlgId := tlgEMBZAPrx.TLG_HRCoilMovedSnd;
+
+  -- Manage dates: behaviour obtained from Alamo SQL Code (prvo0035)
+  -- !!! Note that vCurrentDate is a LOCAL time at this point
+  IF TO_CHAR(vCurrentDate,'HH24') BETWEEN '06' AND '23' THEN
+    -- If it is between 6AM and midnight, we send all movements for Production Day = Today (today 6AM to tomorrow 6AM)
+    vStartDate := TO_DATE(TO_CHAR(vCurrentDate, 'YYYY-MM-DD') || ' 06:00:00', 'YYYY-MM-DD HH24:MI:SS');
+    vEndDate := vStartDate + 1;
+  ELSE
+    -- If it is between midnight and before 6AM, we send movements for Production Day = yesterday (yesterday 6AM to today 6AM)
+    vEndDate := TO_DATE(TO_CHAR(vCurrentDate, 'YYYY-MM-DD') || ' 06:00:00', 'YYYY-MM-DD HH24:MI:SS');
+    vStartDate := vEndDate - 1;
+  END IF;
+  -- Convert to UTC: both start and end date are local at this point, convert to UTC
+  -- to properly manage and compare dates in the database
+  vStartDate  := gloTimePrj.toUTCTimeZone(vStartDate);
+  vEndDate    := gloTimePrj.toUTCTimeZone(vEndDate);
+  gloLogPrj.Dbg('EMBZA HRCoilMoved from ' || L_formatDateTime(vStartDate, pi_convert_to_Local => TRUE) 
+                                || ' to ' || L_formatDateTime(vEndDate, pi_convert_to_Local => TRUE),
+                                LOCATION); 
+
+
+  -- Data to be recovered from Alamo SQL Code (prvo0035): four different cases:
+  -- 1. HR coils that have been repaired in the roller (regardless of the date of 
+  -- repairing) and we move them during the considered dates interval. Also, we need to exclude the coils 
+  -- whose current location is a regular storage location that starts by L, R and S
+  -- MATEREIGNIS contains all the events regardless of the FAU where the coil was assigned
+  --
+  -- 2. Same but WILL be repaired --> FAU currently assigned.
+  --
+  -- The other two cases are on the next loop
+  --
+  -- Restriction: for more than one movement in the considered interval, only send the latest one.
+  --
+  FOR vMat IN (SELECT DISTINCT ME_ID, BEZEICHNUNG  -- Distinct for avoiding repetitions
+              FROM 
+                ( SELECT --1. Repaired in the roller
+                      MAT.ME_ID, MAT.BEZEICHNUNG
+                  FROM 
+                      MATEREIGNIS E
+                      INNER JOIN MAT ON MAT.ME_ID = E.ME_ID
+                      INNER JOIN LAGER ON LAGER.ME_ID = MAT.ME_ID
+                      INNER JOIN FELD ON FELD.FELDBEZ = LAGER.FELDBEZ
+                      INNER JOIN FAG ON FAG.FA_NR = E.FA_NR AND FAG.AG_ID = E.AG_ID
+                      INNER JOIN FAGVP ON FAG.ag_id = FAGVP.ag_id AND FAG.FA_NR = FAGVP.FA_NR AND NVL(FAG.prio, 0) = FAGVP.prio
+                      INNER JOIN ANLAGE ON FAGVP.ANLAGE = ANLAGE.ANLAGE
+                  WHERE 
+                      E.METYP = GLODEFPES.METYP_BEARBEITUNG AND E.SUBTYP = GLODEFPES.SUBTYP_PRODUKTION  -- 'Bearbeitung' (processing) and 'Produktion' (production)
+                      AND MAT.SYS_KZ = GLODEF.SYS_KZ_AKTIV  -- 'A'
+                      AND NVL(MAT.KZSIM, 'N') = 'N'
+                      AND MAT.ERPMATERIALNR = gloDefPrx.HR_MATERIAL
+                      AND FAG.AGTYP = entAgStammdatenPrx.POSTEPTYPE_REP
+                      AND ANLAGE.BEREICH IN ('SE-HR', 'SE-WH') -- TODO confirm: repaired in roller = area roller + warehose
+                      AND NOT (SUBSTR(LAGER.FELDBEZ, 1, 1) IN ('L', 'R', 'S') AND FELD.FELDKLASSE = gloDefKpi.FELDKLASSE_LAGER)
+                  
+                  UNION ALL
+
+                  SELECT -- 2. Will be repaired in the roller 
+                      MAT.ME_ID, MAT.BEZEICHNUNG
+                  FROM 
+                      MAT
+                      INNER JOIN LAGER ON LAGER.ME_ID = MAT.ME_ID
+                      INNER JOIN FELD ON FELD.FELDBEZ = LAGER.FELDBEZ
+                      INNER JOIN FAU ON MAT.FA_NR = FAU.FA_NR
+                      INNER JOIN FAG ON FAG.FA_NR = FAU.FA_NR 
+                      INNER JOIN FAGVP ON FAG.ag_id = FAGVP.ag_id AND FAG.FA_NR = FAGVP.FA_NR AND NVL(FAG.prio, 0) = FAGVP.prio
+                      INNER JOIN ANLAGE ON FAGVP.ANLAGE = ANLAGE.ANLAGE
+                  WHERE 
+                      FAU.FA_TYP = entPolDefPrj.POTYPE_REWORK_TO_ORDER  --'NP'
+                      AND MAT.SYS_KZ = GLODEF.SYS_KZ_AKTIV  -- 'A'
+                      AND NVL(MAT.KZSIM, 'N') = 'N'
+                      AND MAT.ERPMATERIALNR =  gloDefPrx.HR_MATERIAL  --'HR-BL-6'
+                      AND FAG.AGTYP = entAgStammdatenPrx.POSTEPTYPE_REP  -- 'REP'
+                      AND ANLAGE.BEREICH IN ('SE-HR', 'SE-WH')
+                      AND NOT (SUBSTR(LAGER.FELDBEZ, 1, 1) IN ('L', 'R', 'S') AND FELD.FELDKLASSE = gloDefKpi.FELDKLASSE_LAGER)
+                ) DETAILED_INFO
+  )
+  LOOP
+    -- This method takes into account the restrictions stated above
+    L_GetLatestValidMovementInInterval(pi_ME_ID       => vMat.ME_ID, 
+                                       pi_start_date  => vStartDate,
+                                       pi_end_date    => vEndDate, 
+                                       po_source_name => vSourceName, 
+                                       po_dest_name   => vDestName, 
+                                       po_dt_mvt      => vDtMvt);
+    IF vSourceName IS NOT NULL AND vDestName IS NOT NULL AND vDtMvt IS NOT NULL THEN
+      vTlg.HRCoilMovedSnd(vTlg.HRCoilMovedSnd.COUNT + 1).N_BOBINA         := vMat.BEZEICHNUNG;
+      vTlg.HRCoilMovedSnd(vTlg.HRCoilMovedSnd.COUNT).UBICACION_ORIGEN     := vSourceName;
+      vTlg.HRCoilMovedSnd(vTlg.HRCoilMovedSnd.COUNT).UBICACION_DESTINO    := vDestName;
+      vTlg.HRCoilMovedSnd(vTlg.HRCoilMovedSnd.COUNT).FECHA_HORA_UBICACION := L_formatDateTime(vDtMvt, pi_convert_to_Local => TRUE);
+    END IF;
+
+  END LOOP;
+
+  -- 3. HR coils that have been flattened on the pickling line and moved AFTER flattening.
+  -- 4. HR coils repaired on the not-planned pickling and moved AFTER reprocessing.
+  -- For both cases, the movement date is in the considered dates interval. 
+  -- Also, we need to exclude the coils whose current location is a regular storage
+  -- location that starts by L, R and S.
+  FOR vMat IN (SELECT DISTINCT ME_ID, BEZEICHNUNG, REPROCESS_DATE  -- Distinct for avoiding repetitions
+              FROM 
+                ( 
+                  SELECT   -- 3.
+                      DISTINCT MAT.ME_ID, MAT.BEZEICHNUNG, E.DTENDE REPROCESS_DATE
+                  FROM 
+                      MATEREIGNIS E
+                      INNER JOIN MAT ON MAT.ME_ID = E.ME_ID
+                      INNER JOIN LAGER ON LAGER.ME_ID = MAT.ME_ID
+                      INNER JOIN FELD ON FELD.FELDBEZ = LAGER.FELDBEZ
+                      INNER JOIN FAG ON FAG.FA_NR = E.FA_NR AND FAG.AG_ID = E.AG_ID
+                  WHERE 
+                      E.METYP = GLODEFPES.METYP_BEARBEITUNG AND E.SUBTYP = GLODEFPES.SUBTYP_PRODUKTION -- 'Bearbeitung' and 'Produktion'
+                      AND MAT.SYS_KZ = GLODEF.SYS_KZ_AKTIV  -- 'A'
+                      AND NVL(MAT.KZSIM, 'N') = 'N'
+                      AND MAT.ERPMATERIALNR = gloDefPrx.HR_MATERIAL
+                      AND FAG.AGTYP = entAgStammdatenPrx.POSTEPTYPE_TL
+                      AND E.ANLAGE = entAnlagePrx.LINE_SE_CR_PCL1
+                      AND NOT (SUBSTR(LAGER.FELDBEZ, 1, 1) IN ('L', 'R', 'S') AND FELD.FELDKLASSE = gloDefKpi.FELDKLASSE_LAGER)
+
+                  UNION ALL
+                  
+                  SELECT   -- 4.
+                      DISTINCT MAT.ME_ID, MAT.BEZEICHNUNG, E.DTENDE REPROCESS_DATE
+                  FROM 
+                      MATEREIGNIS E
+                      INNER JOIN MAT ON MAT.ME_ID = E.ME_ID
+                      INNER JOIN LAGER ON LAGER.ME_ID = MAT.ME_ID
+                      INNER JOIN FELD ON FELD.FELDBEZ = LAGER.FELDBEZ
+                      INNER JOIN FAU ON E.FA_NR = FAU.FA_NR
+                      INNER JOIN FAG ON FAG.FA_NR = E.FA_NR AND FAG.AG_ID = E.AG_ID
+                      LEFT JOIN POSTEPCHAR ON FAG.FA_NR = POSTEPCHAR.POID AND FAG.AG_ID = POSTEPCHAR.POSTEPID AND POSTEPCHAR.CHARNAME = 'REWORK_ISPROGRAM'
+                  WHERE 
+                      E.METYP = GLODEFPES.METYP_BEARBEITUNG AND E.SUBTYP = GLODEFPES.SUBTYP_PRODUKTION -- 'Bearbeitung' and 'Produktion'
+                      AND MAT.SYS_KZ = GLODEF.SYS_KZ_AKTIV  -- 'A'
+                      AND NVL(MAT.KZSIM, 'N') = 'N'
+                      AND MAT.ERPMATERIALNR = gloDefPrx.HR_MATERIAL
+                      AND FAU.FA_TYP = entPolDefPrj.POTYPE_REWORK_TO_ORDER   -- 'NP'
+                      AND FAG.AGTYP = entAgStammdatenPrx.POSTEPTYPE_REP
+                      AND E.ANLAGE = entAnlagePrx.LINE_SE_CR_PCL1
+                      AND COALESCE(POSTEPCHAR.CVALUE, glo.FLAG_NO) = glo.FLAG_NO
+                      AND NOT (SUBSTR(LAGER.FELDBEZ, 1, 1) IN ('L', 'R', 'S') AND FELD.FELDKLASSE = gloDefKpi.FELDKLASSE_LAGER)
+                ) DETAILED_INFO
+  )
+  LOOP
+      -- Only coil movements in the considered interval if they happened AFTER reprocessing.
+      -- This method takes into account the restrictions stated above (only latest movement, not from - to line.)
+      L_GetLatestValidMovementInInterval(pi_ME_ID       => vMat.ME_ID, 
+                                         pi_start_date  => GREATEST(vStartDate, vMat.REPROCESS_DATE),
+                                         pi_end_date    => vEndDate, 
+                                         po_source_name => vSourceName, 
+                                         po_dest_name   => vDestName, 
+                                         po_dt_mvt      => vDtMvt);
+
+      IF vSourceName IS NOT NULL AND vDestName IS NOT NULL AND vDtMvt IS NOT NULL THEN
+        
+        vFound := FALSE;
+        -- Check if coil already included. If that is the case, keep the most recent movement
+        FOR i IN 1..vTlg.HRCoilMovedSnd.COUNT
+        LOOP
+          IF vTlg.HRCoilMovedSnd(i).N_BOBINA = vMat.BEZEICHNUNG THEN
+            vFound := TRUE;
+            vPrevDtMvt := gloTimePrj.toUTCTimeZone(TO_DATE(vTlg.HRCoilMovedSnd(i).FECHA_HORA_UBICACION, C_DEFAULT_DATE_FORMAT));
+            IF vMat.REPROCESS_DATE > vPrevDtMvt THEN
+              vTlg.HRCoilMovedSnd(i).N_BOBINA             := vMat.BEZEICHNUNG;
+              vTlg.HRCoilMovedSnd(i).UBICACION_ORIGEN     := vSourceName;
+              vTlg.HRCoilMovedSnd(i).UBICACION_DESTINO    := vDestName;
+              vTlg.HRCoilMovedSnd(i).FECHA_HORA_UBICACION := L_formatDateTime(vDtMvt, pi_convert_to_Local => TRUE);
+            END IF;
+          END IF;
+        END LOOP;
+
+        IF NOT vFound THEN
+          vTlg.HRCoilMovedSnd(vTlg.HRCoilMovedSnd.COUNT + 1).N_BOBINA         := vMat.BEZEICHNUNG;
+          vTlg.HRCoilMovedSnd(vTlg.HRCoilMovedSnd.COUNT).UBICACION_ORIGEN     := vSourceName;
+          vTlg.HRCoilMovedSnd(vTlg.HRCoilMovedSnd.COUNT).UBICACION_DESTINO    := vDestName;
+          vTlg.HRCoilMovedSnd(vTlg.HRCoilMovedSnd.COUNT).FECHA_HORA_UBICACION := L_formatDateTime(vDtMvt, pi_convert_to_Local => TRUE);
+        END IF;
+      END IF;
+
+  END LOOP;
+
+
+  vTlg.CountRows := vTlg.HRCoilMovedSnd.COUNT;
+
+  vTlgData := TlgEMBZAPrx.serialize(vTlg);
+  L_sendMsg(
+    pi_tlgId   => vTlgId,
+    pi_tlgdata => vTlgData,
+    pi_ATTR1   => TO_CHAR(pi_msgbuf.vProductionDate, 'DD/MM/YYYY'),
+    pi_ATTR2   => L_formatDateTime(vCurrentDate)  -- vCurrentDate is a local date at this point
+  );
+  gloLogPrj.TraceOut ('',LOCATION);
+END;
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendPickledCoilMovedSnd
+--
+-- DESCRIPTION: .
+--
+-- HISTORY:     Generated on Tue Apr 09 14:02:31 BRT 2024
+--
+-- ===========================================================================
+PROCEDURE L_sendPickledCoilMovedSnd(
+  pi_msgbuf IN OUT gloIpcEMBZAPrx.typMesgBuf_GENTLG_EMBZA
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_sendPickledCoilMovedSnd';
+  vMesgBuf  gloIpcEMBZAPrx.typMesgBuf_GENTLG_EMBZA;
+  vTlg      tlgEMBZAPrx.TPickledCoilMovedSnd;
+  vTlgData  typTlgData;
+  vTlgId    gloTlg.typTlgType;
+
+  vMovedCoils   tlgEMBZAPrx.Ttype_HRCoilMovedSndArr;
+  vCurrentDate  DATE := pi_msgbuf.vSendDateTime; -- !! This is already a local time
+  vStartDate    DATE;
+  vEndDate      DATE;  
+
+  vSourceName   FELD.FELDBEZ%TYPE;
+  vDestName     FELD.FELDBEZ%TYPE;
+  vDtMvt        DATE;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  vTlgId := tlgEMBZAPrx.TLG_PickledCoilMovedSnd;
+
+  -- Manage dates: behaviour obtained from Alamo SQL Code (prvo0035), we use current production day
+  -- !!! Note that vCurrentDate is a LOCAL time at this point
+  IF TO_CHAR(vCurrentDate,'HH24') BETWEEN '06' AND '23' THEN
+    -- If it is between 6AM and midnight, we send all movements for Production Day = Today (today 6AM to tomorrow 6AM)
+    vStartDate := TO_DATE(TO_CHAR(vCurrentDate, 'YYYY-MM-DD') || ' 06:00:00', 'YYYY-MM-DD HH24:MI:SS');
+    vEndDate := vStartDate + 1;
+  ELSE
+    -- If it is between midnight and before 6AM, we send movements for Production Day = yesterday (yesterday 6AM to today 6AM)
+    vEndDate := TO_DATE(TO_CHAR(vCurrentDate, 'YYYY-MM-DD') || ' 06:00:00', 'YYYY-MM-DD HH24:MI:SS');
+    vStartDate := vEndDate - 1;
+  END IF;  
+  -- Convert to UTC: both start and end date are local at this point, convert to UTC
+  -- to properly manage and compare dates in the database
+  vStartDate  := gloTimePrj.toUTCTimeZone(vStartDate);
+  vEndDate    := gloTimePrj.toUTCTimeZone(vEndDate);
+  gloLogPrj.Dbg('EMBZA PickledCoilMoved from ' || L_formatDateTime(vStartDate, pi_convert_to_Local => TRUE) 
+                                     || ' to ' || L_formatDateTime(vEndDate, pi_convert_to_Local => TRUE),
+                                     LOCATION);
+
+  -- Data to be recovered from Alamo SQL Code (prvo0040):
+  -- Absolutely any movement done with a Pickled coil in the given interval. 
+  -- We are including Hirework coils and in-situ invoiced coils.
+  -- Only restriction: For more than one movement in the considered interval, 
+  -- only send the latest one.
+  FOR vMat IN ( SELECT * FROM MAT 
+                WHERE
+                  MAT.TYP = entMat.TYPE_COIL
+                  AND MAT.SYS_KZ = gloDef.SYS_KZ_AKTIV
+                  AND NVL(MAT.KZSIM, 'N') = 'N'
+                  AND MAT.DTBOOKEDOUT IS NULL
+                  AND ERPMATERIALNR = gloDefPrx.PICKLED_MATERIAL) 
+  LOOP
+    -- This method takes into account the restrictions stated above
+    L_GetLatestValidMovementInInterval(pi_ME_ID       => vMat.ME_ID, 
+                                       pi_start_date  => vStartDate,
+                                       pi_end_date    => vEndDate, 
+                                       po_source_name => vSourceName, 
+                                       po_dest_name   => vDestName, 
+                                       po_dt_mvt      => vDtMvt);
+
+    IF vSourceName IS NOT NULL AND vDestName IS NOT NULL AND vDtMvt IS NOT NULL THEN
+      vTlg.PickledCoilMovedSnd(vTlg.PickledCoilMovedSnd.COUNT + 1).N_BOBINA         := vMat.BEZEICHNUNG;
+      vTlg.PickledCoilMovedSnd(vTlg.PickledCoilMovedSnd.COUNT).UBICACION_ORIGEN     := vSourceName;
+      vTlg.PickledCoilMovedSnd(vTlg.PickledCoilMovedSnd.COUNT).UBICACION_DESTINO    := vDestName;
+      vTlg.PickledCoilMovedSnd(vTlg.PickledCoilMovedSnd.COUNT).FECHA_HORA_UBICACION := L_formatDateTime(vDtMvt, pi_convert_to_Local => TRUE);
+    END IF;
+
+  END LOOP;
+
+
+  vTlg.CountRows := vTlg.PickledCoilMovedSnd.COUNT;
+
+  vTlgData := TlgEMBZAPrx.serialize(vTlg);
+  L_sendMsg(
+    pi_tlgId   => vTlgId,
+    pi_tlgdata => vTlgData,
+    pi_ATTR1   => TO_CHAR(pi_msgbuf.vProductionDate, 'DD/MM/YYYY'),
+    pi_ATTR2   => L_formatDateTime(vCurrentDate)  -- vCurrentDate is a local date at this point
+  );
+  gloLogPrj.TraceOut ('',LOCATION);
+END;
+
+-- ===========================================================================
+-- PROCEDURE:   dispatch
+--
+-- DESCRIPTION: handling of message dependig on pi_Code.
+--
+-- HISTORY:     Generated on Tue Apr 09 14:02:31 BRT 2024
+--
+-- @param pi_Id         Unique number of this IPC
+-- @param pi_Code       IPC message code (name) of this IPC
+-- @param pi_Data       Data of this IPC
+-- @param pi_Sender     Name of the process which sent this IPC
+-- @param pi_Prio       Priority of the IPC
+-- @param pi_DtCreated  Date/time when the IPC was sent
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE dispatch(
+  pi_Ide IN INTEGER,
+  pi_Code IN gloIPC.typMesgCode,
+  pi_Data IN gloIPC.typMesgBuf,
+  pi_Sender IN gloIPC.typIPCName,
+  pi_Prio IN INTEGER,
+  pi_DTCreated IN DATE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'dispatch';
+  vMesgBuf  gloIpcEMBZAPrx.typMesgBuf_GENTLG_EMBZA;
+  vData     gloIPC.typMesgBuf := pi_Data;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  IF pi_Code = gloIpcEMBZAPrx.IPC_MESGCODE_GENTLG_EMBZA THEN
+    gloIpcEMBZAPrx.convMesgBuf_GENTLG_EMBZA(vData, vMesgBuf);
+    gloLogPrj.Detail ('called to generate Tlg  <' || vMesgBuf.TlgId || '>.');
+
+    IF vMesgBuf.TlgId = tlgEMBZAPrx.TLG_PickledCoilProdSnd THEN
+      L_sendPickledCoilProdSnd(vMesgBuf);
+    ELSIF vMesgBuf.TlgId = tlgEMBZAPrx.TLG_PickledCoilFGSnd THEN
+      L_sendPickledCoilFGSnd(vMesgBuf);
+    ELSIF vMesgBuf.TlgId = tlgEMBZAPrx.TLG_HRCoilReworkSnd THEN
+      L_sendHRCoilReworkSnd(vMesgBuf);
+    ELSIF vMesgBuf.TlgId = tlgEMBZAPrx.TLG_HRCoilProdSnd THEN
+      L_sendHRCoilProdSnd(vMesgBuf);
+    ELSIF vMesgBuf.TlgId = tlgEMBZAPrx.TLG_HRCoilMovedSnd THEN
+      L_sendHRCoilMovedSnd(vMesgBuf);
+    ELSIF vMesgBuf.TlgId = tlgEMBZAPrx.TLG_PickledCoilMovedSnd THEN
+      L_sendPickledCoilMovedSnd(vMesgBuf);
+    ELSE
+      gloErr4Glo.raiseTlgIdNotExist(vMesgBuf.TlgId);
+    END IF;
+  ELSE
+    gloErr4Glo.raiseUnknownMsgCode(pi_Code);
+  END IF;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   onError
+--
+-- DESCRIPTION: IPC-message error-handler for GENTLG_EMBZA.
+--
+--  %details%
+--
+-- @param pi_SQLCode    SQL-Error-Code wich occured in IPC-handling
+-- @param pi_ErrText    Error text derived from SQL-Error or exception
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE onError (
+  pi_SQLCode      IN      INTEGER,
+  pi_ErrText      IN      VARCHAR2)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'onError';
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  gloLogPrj.Err ('Error '|| pi_SQLCode ||' ' || pi_ErrText, LOCATION);
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END onError;
+
+END kmpEMBZAGenPrx;

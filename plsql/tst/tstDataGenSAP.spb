@@ -1,0 +1,398 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: apatra $ $Date:: 2023-10-24 19:43:12 +0530 #$ $Revision: 1284 $
+tstDataGenSAP AS
+-- ===========================================================================
+--
+-- Copyright (C) 2018 PSI Metals
+--
+-- PACKAGE:     tstDataGenSAP
+--
+-- DESCRIPTION: package for Data generation helper procedure.
+--
+--
+--
+-- HISTORY:     parul 2019-12-20 created
+--
+-- ===========================================================================
+-- @NOWRAP
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation  := 'tstDataGenSAP.';
+AUX_TYP             CONSTANT VARCHAR2(10)              := entMAT.TYPE_AUX;
+MATERIAL_NR         CONSTANT Mat_ST.LOCMATERIALNR%TYPE := 'Test_Mat_Master_01';
+
+-- local types
+-- -----------
+TYPE typTabElement IS TABLE OF ELEMENT%ROWTYPE INDEX BY BINARY_INTEGER;
+
+-- local variables
+-- ---------------
+FUNCTION createTestChar(
+  pi_CharName  IN VARCHAR2 := NULL,
+  pi_CValue    IN VARCHAR2 := NULL,
+  pi_NValue    IN NUMBER := NULL,
+  pi_DValue    IN DATE  := NULL,
+  pi_Unit      IN VARCHAR2 := NULL
+)
+RETURN TypChar
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||' createTestChar';
+  vRes TypChar;
+BEGIN
+  vRes.CharName  :=   pi_CharName  ;
+  vRes.CValue    :=   pi_CValue    ;
+  vRes.NValue    :=   pi_NValue    ;
+  vRes.DValue    :=   pi_DValue    ;
+  vRes.Unit      :=   pi_Unit      ;
+
+  RETURN vRes;
+END createTestChar;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   insSAPAttr
+--
+-- DESCRIPTION: insert given attribute for the given object name in the database.
+--
+-- HISTORY:     parul 2019-10-15 created
+--
+--
+-- ===========================================================================
+PROCEDURE insSAPAttr
+(
+  pi_ObjName      IN  DDSAP_ATTR.OBJNAME%TYPE
+ ,pi_AttrName     IN  DDSAP_ATTR.ATTRNAME%TYPE
+ ,pi_type         IN  DDSAP_ATTR.SAPATTRTYPE%TYPE
+ ,pi_TblName      IN  DDSAP_ATTR.DDATTROBJNAME%TYPE
+ ,pi_ColName      IN  DDSAP_ATTR.DDATTRNAME%TYPE
+ ,pi_Unit         IN  DDSAP_ATTR.DATAUNIT%TYPE := NULL
+ ,pi_RuleStorage  IN  DDSAP_ATTR.RuleStorage%TYPE := gloDDSAPTools.RULE_VALUE2COLUMN
+ ,pi_DDSystem     IN  DDSAP_ATTR.DDSystem%TYPE := gloDefERPPrj.DDSYSTEM_SAP
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'insSAPAttr';
+  vSAPAttr  DDSAP_ATTR%ROWTYPE;
+  vCnt      NUMBER := 0;
+BEGIN
+
+  SELECT COUNT(1) INTO vCnt FROM DDSAP_ATTR
+  WHERE OBJNAME = pi_ObjName
+    AND ATTRNAME = pi_AttrName
+    AND FlagIsActive = glo.FLAG_YES;
+
+  IF vCnt = 0 THEN
+    tabDDSAP_ATTR.init (vSAPAttr);
+
+    vSAPAttr.SAPNAME                    := pi_AttrName;
+    vSAPAttr.SAPATTRTYPE                := pi_type;
+    vSAPAttr.DDATTROBJNAME              := pi_TblName;
+    vSAPAttr.DDATTRNAME                 := pi_ColName;
+    vSAPAttr.RULESTORAGE                := pi_RuleStorage;
+    vSAPAttr.FLAGISACTIVE               := glo.FLAG_YES;
+    vSAPAttr.DATAUNIT                   := pi_Unit;
+    vSAPAttr.DDSYSTEM                   := pi_DDSystem;
+    vSAPAttr.OBJNAME                    := pi_ObjName;
+    vSAPAttr.ATTRNAME                   := pi_AttrName;
+
+    IF pi_type = gloDDSAPTools.ATTRTYPE_NUMBER THEN
+      vSAPAttr.DATALENNUM       := 18;
+      vSAPAttr.DATALENPRECISION := 4;
+    ELSE
+      vSAPAttr.DATALENABS       := 100;
+    END IF;
+
+    tabDDSAP_ATTR.ins (vSAPAttr, TRUE);
+  END IF;
+
+END insSAPAttr;--=============================================================
+
+
+-- =========================================================================
+--
+-- PROCEDURE:   createMatMaster
+--
+-- DESCRIPTION: creates a test mat_ST entry for the given ERPMaterialNr and type.
+--
+-- HISTORY:     wf 2020-02-26 created
+--
+-- @param pi_MatMasterId      ERP Material Nr of the mat Master
+-- @param pi_MaterialType     type of the material master  e.g. BR, S
+-- @param po_MAT_ST           created MAT_ST row type
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE createMatMaster (
+  pi_MatMasterId         IN  MAT_ST.ERPMaterialNr%TYPE
+ ,pi_MaterialType        IN  MAT_ST.TYP%TYPE
+ ,po_MAT_ST              OUT MAT_ST%ROWTYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'createMatMaster';
+  vMatSt    MAT_ST%ROWTYPE;
+BEGIN
+
+  --create a MAT_ST entry.
+  vMatSt.MAT_ST_ID      := pi_MatMasterId;
+  vMatSt.MAT_ST_VERSION := 1;
+  vMatSt.SUB_NR         := 0;
+  vMatSt.TYP            := pi_MaterialType;
+  vMatSt.ERPWERK        := '1000';
+  vMatSt.LOCMATERIALNR  := pi_MatMasterId;
+  vMatSt.ERPMATERIALNR  := pi_MatMasterId;
+  vMatSt.STATUS         := entMat_St.STATUS_ACTIVE;
+  vMatSt.SYS_KZ         := gloDef.SYS_KZ_AKTIV;
+  vMatSt.SCOPE          := gloDef.DEFAULT_SCOPE;
+
+  tabMat_st.ins(vMatSt);
+
+  po_MAT_ST := vMatSt;
+
+  tstHlp.logGiven('Material master created <'||vMatSt.MAT_ST_ID||'> type <'||vMatSt.TYP||'>');
+
+END createMatMaster; --=======================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   prepareAnalysisChar
+--
+-- DESCRIPTION: creates  ERPChar structure for Analysis based on table ELEMENT.
+--
+--              - element names used for char names of the output list are upper case
+--                e.g. input  'C;Li;Mn;Fe;' or 'C;LI;MN;FE'
+--                     output char name always  C, LI, MN, FE
+--
+--              - if pi_ListofElements IS NULL all elements from table ELEMENT are used
+--
+--              - created entries are appended to an existing pio_tAnalysisChar
+--
+--
+-- HISTORY:     wf 2022-04-04 created
+--
+-- @param pio_tAnalysisChar    list of analysis char value type ERPChar structure
+-- @param pi_ListOfElements    semicolon separated list of chemical elemnts for analysis chars
+-- @param pi_setNumValue       if TRUE (Default) num value for each element is generated
+-- @param pi_setAimValue       if TRUE a aim == num value for each element is generated  Default FALSE
+-- @param pi_setMinValue       if TRUE a min value for each element is generated  Default FALSE
+-- @param pi_setMaxValue       if TRUE a min value for each element is generated  Default FALSE
+-- @param pi_setAVGValue       if TRUE an average value for each element is generated  Default FALSE
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE prepareAnalysisChar (
+  pio_tAnalysisChar   IN OUT  entERPChar.typTabERPChar
+ ,pi_ListOfElements   IN      VARCHAR2 DEFAULT NULL
+ ,pi_setNumValue      IN      BOOLEAN  DEFAULT TRUE
+ ,pi_setAimValue      IN      BOOLEAN  DEFAULT FALSE
+ ,pi_setMinValue      IN      BOOLEAN  DEFAULT FALSE
+ ,pi_setMaxValue      IN      BOOLEAN  DEFAULT FALSE
+ ,pi_setAVGValue      IN      BOOLEAN  DEFAULT FALSE
+ )
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'prepareAnalysisChar';
+
+  vtElement  typTabElement;
+  vIdx       PLS_INTEGER := 0;
+  vRandomVal NUMBER;
+  vtListOfElements  gloList.typTabStrings;
+
+BEGIN
+  gloLogPrj.traceIn('pi_ListOfElements <'||pi_ListOfElements||'>', LOCATION);
+
+  IF pi_ListOfElements IS NOT NULL
+  THEN
+    gloList.list(pi_ListOfElements, vtListOfElements);
+    FOR vi IN 1..vtListOfElements.COUNT
+    LOOP
+      vIdx := vIdx +1;
+      vtElement(vIdx).ELEMENT := vtListOfElements(vi);
+    END LOOP;
+  ELSE
+    SELECT * BULK COLLECT INTO vtElement FROM ELEMENT ORDER BY LFDNR ASC;
+  END IF;
+
+  vIdx := NVL(pio_tAnalysisChar.LAST,0);
+
+  FOR vi IN 1..vtElement.COUNT
+  LOOP
+    vIdx := vIdx +1;
+    pio_tAnalysisChar(vIdx).CharName := UPPER(vtElement(vi).ELEMENT);
+
+
+    vRandomVal := ROUND(dbms_random.value(0, 1),4);
+
+    IF pi_setNumValue      THEN
+      pio_tAnalysisChar(vIdx).NValue    := vRandomVal;
+    END IF; -- num
+
+    IF pi_setAIMValue      THEN
+      pio_tAnalysisChar(vIdx).NValueAIM := vRandomVal;
+    END IF; -- aim
+
+    IF pi_setMinValue      THEN
+      pio_tAnalysisChar(vIdx).NValueMin := ROUND((vRandomVal - (vRandomVal/10)),4);
+    END IF; -- min
+
+    IF pi_setMaxValue      THEN
+      pio_tAnalysisChar(vIdx).NValueMax := ROUND((vRandomVal + (vRandomVal/15)),4);
+      IF pio_tAnalysisChar(vIdx).NValueMax > 1
+      THEN
+        pio_tAnalysisChar(vIdx).NValueMax := 0.9999;
+      END IF;
+    END IF; -- max
+
+    IF pi_setAVGValue      THEN
+      pio_tAnalysisChar(vIdx).NValueAvg := ROUND((pio_tAnalysisChar(vIdx).NValue
+                                                  + pio_tAnalysisChar(vIdx).NValueMin
+                                                  + pio_tAnalysisChar(vIdx).NValueMax
+                                                 )/3, 4);
+    END IF; -- avg
+
+  END LOOP; -- element
+
+
+  -- entERPChar.logERPChar(pio_tAnalysisChar);
+
+  -- gloLogPrj.traceOut(' ', LOCATION);
+END prepareAnalysisChar; --=================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   createDDSAP_ATTR4AnalysisChar
+--
+-- DESCRIPTION: creates DDSAP_ATTR entries for Analysis Chars.
+--
+--              - element names for DDSAP_ATTR.SAPNAME are created in upper case
+--                e.g. input can vary: 'C;Li;Mn;Fe;' or 'C;LI;MN;FE'
+--
+--              - if pi_ListofElements IS NULL all elements from table ELEMENT are used
+--
+-- HISTORY:     wf 2022-04-09 created
+--
+-- @param pi_ObjName           Objectname used with the DDSAP_ATTR
+-- @param pi_TargetTable       Target Analysis table name
+-- @param pi_ListOfElements    semicolon separated list of chemical elemnts for analysis chars
+--
+-- @throws  various if traget table is not properly prepared with element columns
+--
+-- =========================================================================
+PROCEDURE createDDSAP_ATTR4AnalysisChar (
+  pi_ObjName         IN  DDSAP_ATTR.ObjName%TYPE
+ ,pi_TargetTable     IN  DDSAP_ATTR.DDAttrObjName%TYPE
+ ,pi_ListOfElements  IN  VARCHAR2  DEFAULT NULL
+ ,pi_ATTRDirection   IN  VARCHAR2 DEFAULT entDDSAP_ATTR.ATTR_DOWNLOAD
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'createDDSAP_ATTR4AnalysisChar';
+  vtListOfElements  gloList.typTabStrings;
+  vRuleStorage      DDSAP_ATTR.RULESTORAGE%TYPE;
+  vElement          ELEMENT.ELEMENT%TYPE;
+
+BEGIN
+  -- gloLogPrj.traceIn('pi_ObjName <'|| pi_ObjName ||'>', LOCATION);
+
+  IF pi_ATTRDirection = entDDSAP_ATTR.ATTR_DOWNLOAD
+  THEN
+    vRuleStorage := gloDDSAPTools.RULE_VALUE2COLUMN;
+  ELSE
+    vRuleStorage := gloDDSAPTools.RULE_COLUMN2STRING;
+  END IF;
+
+
+  IF pi_ListOfElements IS NOT NULL
+  THEN
+    gloList.list(pi_ListOfElements, vtListOfElements);
+    FOR vi IN 1..vtListOfElements.COUNT
+    LOOP
+      vELEMENT := UPPER(vtListOfElements(vi));
+
+      tstDataGenSAP.insSAPAttr(pi_ObjName       => pi_ObjName
+                              ,pi_AttrName      => vELEMENT
+                              ,pi_TblName       => pi_TargetTable
+                              ,pi_ColName       => vELEMENT
+                              ,pi_Type          => gloDDSAPTools.ATTRTYPE_NUMBER
+                              ,pi_RuleStorage   => vRuleStorage
+                               );
+    END LOOP;
+
+  ELSE
+    -- create for all elements of table ELEMENT
+    entDDSAP_ATTR.insForAnalysisElement (
+                        pi_ObjName          => pi_ObjName
+                       ,pi_TgtTableName     => pi_TargetTable
+                       ,pi_DDSYSTEM         => gloDefERPPrj.DDSYSTEM_SAP
+                       ,pi_raiseOnNoElement => glo.FLAG_NO
+                       ,pi_AttrDirection    => pi_ATTRDirection
+                      );
+
+  END IF;
+
+  gloDDSAPTools.forceReloadCache();
+
+END createDDSAP_ATTR4AnalysisChar; --=======================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   genERP_WorkCenterData
+--
+-- DESCRIPTION: generates the ERP_Workcenter data and set Anlage WorkCenterId.
+--
+--
+-- =========================================================================
+PROCEDURE genERP_WorkCenterData
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'genERP_WorkCenterData';
+  vERPWC    ERP_WORKCENTER%ROWTYPE;
+BEGIN
+  -- create ERP_WorkCenter entry to Anlage
+  -- Assumption 1:1 relation for LineId to ERPWorkCenterID !)
+
+  FOR viA IN (SELECT * from ANLAGE WHERE  ERPANLAGE IS NOT NULL
+                -- AND ANLAGE like 'UT%' - not working yet as ERPAnlage <> UT
+                )
+  LOOP
+    vERPWC.ERPWERK          := NVL(viA.ERPWERK, '1000');
+    vERPWC.ERPWORKCENTERID := viA.ERPANLAGE;
+    vERPWC.WCUSAGE          := 'PO';
+    vERPWC.POName           := 'PO1';
+    vERPWC.SYSTEM           := 'SAP';
+    vERPWC.DESCRIPTION      := SUBSTR ((' Work center to '|| viA.Beschreibung),
+                                 1, glo.getLengthOfColumn('ERP_WORKCENTER', 'DESCRIPTION'));
+    vERPWC.REMARK           := viA.Anlage; --Anlage reference for update  ANLAGE
+
+    -- get Default AGTYP
+    FOR viA2A IN   (SELECT * from AGTYP2ANLAGE
+                     WHERE  ANLAGE = viA.Anlage
+                       AND (PRIO = 0  OR PRIO IS NULL))
+    LOOP
+      vERPWC.AGTYPDEFAULT := viA2A.AGTYP;
+      EXIT; -- take  the 1st one
+    END LOOP; -- AGTYP2Anlage
+
+    IF NOT tabERP_WorkCenter.exist(vERPWC.ERPWerk, vERPWC.ERPWORKCenterID)
+    THEN
+      tabERP_WorkCenter.ins(vERPWC);
+    END IF;
+
+    -- update Anlage.ERPWORKCENTERID with FK to ERP_WorkCenter
+    UPDATE ANLAGE
+       SET ERPWORKCENTERID = vERPWC.ERPWORKCENTERID
+          ,ERPWERK        =  vERPWC.ERPWERK
+    WHERE  ANLAGE = viA.Anlage;
+
+    gloLogPrj.traceOut('Anlage <'    ||viA.Anlage ||
+                         '> ERPWorkCenterID <'      ||vERPWC.ERPWORKCENTERID||
+                         '> ERPWerk <' ||vERPWC.ERPWerk||'>',LOCATION );
+
+  END  LOOP; -- create ERP_Workcenter
+
+  -- gloLogPrj.traceOut(' ', LOCATION);
+END genERP_WorkCenterData; --=================================================================
+
+
+-- ===========================================================================
+END tstDataGenSAP;
+

@@ -1,0 +1,145 @@
+CREATE OR REPLACE PACKAGE BODY
+dlgMatWeightPrx AS
+-- =========================================================================
+--
+-- Copyright (C) 2020 PSI Metals
+--
+-- PACKAGE:     dlgMatWeightPrx
+--
+-- DESCRIPTION: Handler for generic dialog actions in Material Management screen
+--
+-- HISTORY:     MAH 2023-06-08 created
+--
+-- =========================================================================
+
+-- global constants
+-- ----------------
+PACKNAME  CONSTANT gloLog.typLocation := 'dlgMatWeightPrx.';
+
+-- =========================================================================
+--
+-- PROCEDURE:     checkWeight
+--
+-- DESCRIPTION:   Generic action for action id VALIDATEWEIGHT
+--
+-- PRECONDITION:
+--
+-- SEE:
+--
+-- HISTORY:       MAH  2023-06-12 Created
+--
+-- @param pi_DlgContext        dialog context -> see comment to TypRDlgContext4Metals
+--
+-- @throws none
+-- @throws gloErr4<SYSTEM>.<ExceptionName>
+--          <edit description for exception here>
+--
+-- =========================================================================
+
+PROCEDURE checkWeight(
+ 	pi_DlgContext      IN TypRDlgContext4Metals)
+
+IS
+	LOCATION CONSTANT gloLog.typLocation := PACKNAME||'checkWeight';
+	vCount INTEGER;
+	vMatWeightVD	XMATWEIGHT_VD%ROWTYPE;
+	vMat 			MAT%ROWTYPE;
+
+BEGIN
+	gloLogPRJ.TraceIn('Check Process weight and commercial weight', LOCATION);
+	
+	if pi_DlgContext.GenericActionStep = DLGGENERICACTION4METALS.GENERICACTIONSTEP_PREPARE then
+	FOR vIdx in 1..kmpddgtomapctx.tgmat.count
+	LOOP
+		vMatWeightVD.ME_ID := kmpddgtomapctx.tgmat(vIdx).ME_ID;
+		vMatWeightVD.BEZEICHNUNG := kmpddgtomapctx.tgmat(vIdx).BEZEICHNUNG;
+	
+		IF 	tabMAT.exist(vMatWeightVD.ME_ID) THEN 
+			tabMAT.SEL(vMatWeightVD.ME_ID, vMat); 
+			vMatWeightVD.GEW := vMat.GEW;
+			vMatWeightVD.XPROCESSWEIGHT := vMat.XPROCESSWEIGHT;
+			vMatWeightVD.XCOMMERCIALWEIGHT := vMat.XCOMMERCIALWEIGHT;
+			vMatWeightVD.PROCESSWEIGHTSELECTED :=glo.FLAG_NO; 
+			vMatWeightVD.COMMERCIALWEIGHTSELECTED :=glo.FLAG_NO;
+		ELSE
+		 	vMatWeightVD.PROCESSWEIGHTSELECTED := NULL;
+		 	vMatWeightVD.COMMERCIALWEIGHTSELECTED := NULL;
+		
+		END IF; 
+
+		kmpddgtomapctx.tgxmatweight_vd(vIdx) := vMatWeightVD;
+	
+	END LOOP;
+	END IF;
+	gloLogPrj.traceOut('  ', LOCATION);
+END checkWeight;
+
+-- =========================================================================
+--
+-- PROCEDURE:     handleSettleInvalidWeight
+--
+-- DESCRIPTION:   Generic action for action id VALIDATEWEIGHT
+--
+-- HISTORY:       MAH  2023-06-08 Created
+--
+-- @param pi_DlgContext        dialog context -> see comment to TypRDlgContext4Metals
+--
+-- @throws none
+-- @throws gloErr4<SYSTEM>.<ExceptionName>
+--          <edit description for exception here>
+--
+-- =========================================================================
+
+PROCEDURE handleSettleInvalidWeight (
+  pi_DlgContext IN TypRDlgContext4Metals,
+  pio_DlgResult  IN OUT TypTDlgResult4Metals)
+
+IS
+	LOCATION CONSTANT gloLog.typLocation := PACKNAME||'handleSettleInvalidWeight';
+	vCount 		INTEGER;
+	vMat 		MAT%ROWTYPE;
+	vMatPrjRec 	gloDefPrj.typMatPrjRec;
+    vECtx gloDefPrj.typEreigniskontextPrj :=  kmpDDGtoMapCtx.vgEventContext;
+	
+
+BEGIN
+	gloLogPRJ.TraceIn('Process weight and commercial weight', LOCATION);
+
+	vCount := kmpddgtomapctx.tgxmatweight_vd.count;
+
+	FOR vIdx in 1..kmpddgtomapctx.tgxmatweight_vd.count
+	LOOP
+		gloLogPrj.trace('PROCESSWEIGHTSELECTED:  ' || kmpddgtomapctx.tgxmatweight_vd(vIdx).PROCESSWEIGHTSELECTED, LOCATION);
+		gloLogPrj.trace('COMMERCIALWEIGHTSELECTED:  ' || kmpddgtomapctx.tgxmatweight_vd(vIdx).COMMERCIALWEIGHTSELECTED, LOCATION);
+		IF kmpddgtomapctx.tgxmatweight_vd(vIdx).PROCESSWEIGHTSELECTED = glo.FLAG_YES AND 
+		   kmpddgtomapctx.tgxmatweight_vd(vIdx).COMMERCIALWEIGHTSELECTED = glo.FLAG_YES
+		THEN 
+		gloerr4dd.raiseError('Both Process Weight and Commercial weight cannot be selected');
+		END IF;
+
+		IF nvl(kmpddgtomapctx.tgxmatweight_vd(vIdx).PROCESSWEIGHTSELECTED, GLO.FLAG_NO) = GLO.FLAG_NO AND 
+		   nvl(kmpddgtomapctx.tgxmatweight_vd(vIdx).COMMERCIALWEIGHTSELECTED, GLO.FLAG_NO) = GLO.FLAG_NO
+		THEN 
+		gloerr4dd.raiseError('At least one should be selected');
+		END IF;
+		tabMat.sel(kmpddgtomapctx.tgxmatweight_vd(vIdx).ME_ID, vMatPrjRec.vMat);
+		IF kmpddgtomapctx.tgxmatweight_vd(vIdx).PROCESSWEIGHTSELECTED = glo.FLAG_YES
+		THEN
+			gloLogPrj.trace('PW IS SELCTED :  ', LOCATION);
+			entMatWeightPrx.ProcessWeightSelected (
+	 		pio_MatPrjRec   => vMatPrjRec,
+			pio_EK       	=> vECtx);
+			 
+		ELSIF kmpddgtomapctx.tgxmatweight_vd(vIdx).COMMERCIALWEIGHTSELECTED = glo.FLAG_YES
+		THEN 
+		entMatWeightPrx.CommercialWeightSelected (
+	 		pio_MatPrjRec   => vMatPrjRec,
+			pio_EK       	=> vECtx); 
+		END IF;
+	END LOOP;
+  
+	gloLogPrj.traceOut('count:  ' || vCount, LOCATION);
+END handleSettleInvalidWeight;
+-- =========================================================================
+END dlgMatWeightPrx;
+--

@@ -1,0 +1,1690 @@
+CREATE OR REPLACE PACKAGE BODY 
+-- last update $Author: zhanbo $ $Date:: 2024-05-10 19:27:48 +0530 #$ $Revision: 5477 $
+tlgSAPStoreForRcvPrj AS 
+-- =========================================================================
+--
+-- Copyright (C) 2024 PSI Metals
+--
+-- PACKAGE:     tlgSAPStoreForRcvPrj
+--
+-- DESCRIPTION: store telegram data received from SAP
+--              into database SAPT_tables.
+--
+--              NOTE: string values are trimmed
+--
+-- GENERATING INFORMATION:
+--              workbook used: TlgSAPxPSI.xls
+--              workbook.module version: 1.1 2024-04-02
+--              Project: AMSESTP
+--              generating tools location:
+--              C:\Psi_prj\AMSETP\amlumbccode\branches\dev\projects\amfe-template\src\tlg\tdlSIBB.xla (V 10.9)
+--              C:\Psi_prj\AMSETP\amlumbccode\branches\dev\projects\amsestp\src\tlg\SIBB_tools\tamgenSIBB.properties
+--
+-- HISTORY:     zxu 2024-04-02 10:40:33 generated 
+--
+-- =========================================================================
+-- @NOWRAP
+-- local constants
+
+  PACKNAME  CONSTANT gloLog.typLocation := 'tlgSAPStoreForRcvPrj.';
+
+--  fomat functions for trimming data type containing strings
+--  other data types are simply returned
+
+FUNCTION f(pi_value IN  VARCHAR2 ) RETURN VARCHAR2  IS BEGIN RETURN TRIM(pi_value); END;
+FUNCTION f(pi_value IN  DATE     ) RETURN DATE      IS BEGIN RETURN pi_value; END; 
+FUNCTION f(pi_value IN  NUMBER   ) RETURN NUMBER    IS BEGIN RETURN pi_value; END; 
+FUNCTION f(pi_value IN  BOOLEAN  ) RETURN BOOLEAN   IS BEGIN RETURN pi_value; END; 
+FUNCTION f(pi_value IN  TIMESTAMP) RETURN TIMESTAMP IS BEGIN RETURN pi_value; END; 
+
+-- =========================================================================
+-- 
+-- PROCEDURE:   storeSalesOrdRcv
+-- 
+-- DESCRIPTION: store the information from telegram SalesOrdRcv
+--              into related SAPT_tables.
+-- 
+-- HISTORY:     generated
+-- 
+-- @param pi_ControlId   ERP_CONTROL ControlId of the message
+-- @param pi_TlgMsgID    message ID as provided by TCQ for receive
+-- @param pi_TlgEnq_Date enqueue date into TCQ receive of messageSalesOrdRcv
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE storeSalesOrdRcv( 
+  pi_Tlg         IN tlgSAPxPSIPrj.TSalesOrdRcv
+ ,pi_ControlId   IN NUMBER
+ ,pi_TlgMsgID    IN VARCHAR2
+ ,pi_TlgEnq_Date IN DATE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'storeSalesOrdRcv';
+  vRowSalesOrdRcv SAPT_SalesOrdRcv%ROWTYPE;
+  vCOUNT   INT := 0 ;
+  vTlgInfo gloTlg.typTlgInfo := gloTlg.getTlgInfo;
+
+BEGIN
+  DECLARE
+  vRowHeader SAPT_Header%ROWTYPE;
+  BEGIN
+      vRowHeader.TLGNAME   :=   NVL(f(pi_Tlg.Header.TLGNAME), vTlgInfo.TlgType);
+      vRowHeader.TLGID   :=   f(pi_Tlg.Header.TLGID);
+      vRowHeader.DATESEND   :=   f(pi_Tlg.Header.DATESEND);
+      vRowHeader.TIMESEND   :=   f(pi_Tlg.Header.TIMESEND);
+      vRowHeader.SENDER   :=   f(pi_Tlg.Header.SENDER);
+      vRowHeader.RECEIVER   :=   f(pi_Tlg.Header.RECEIVER);
+      vRowHeader.TLGNAMEREF   :=   f(pi_Tlg.Header.TLGNAMEREF);
+      vRowHeader.TLGIDREF   :=   f(pi_Tlg.Header.TLGIDREF);
+      vRowHeader.STATUS   :=   f(pi_Tlg.Header.STATUS);
+      vRowHeader.ERRORID   :=   f(pi_Tlg.Header.ERRORID);
+      vRowHeader.ERRINFO   :=   f(pi_Tlg.Header.ERRINFO);
+      vRowHeader.FREEUSE1   :=   f(pi_Tlg.Header.FREEUSE1);
+      vRowHeader.FREEUSE2   :=   f(pi_Tlg.Header.FREEUSE2);
+      vRowHeader.FREEUSE3   :=   f(pi_Tlg.Header.FREEUSE3);
+      vRowHeader.FREEUSE4   :=   f(pi_Tlg.Header.FREEUSE4);
+      vRowHeader.FREEUSE5   :=   f(pi_Tlg.Header.FREEUSE5);
+      vRowHeader.XCONTROLID   :=   f(pi_Tlg.Header.XCONTROLID);
+      vRowHeader.TlgMsgId   :=  pi_TlgMsgID;
+      vRowHeader.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowHeader.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_Header VALUES vRowHeader;
+  END; 
+
+      vRowSalesOrdRcv.CountSalesOrder   :=   f(pi_Tlg.CountSalesOrder);
+  DECLARE
+  vRowZSalesOrder SAPT_ZSalesOrder%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountSalesOrder,0)
+    LOOP
+      vRowZSalesOrder.VBELN   :=   f(pi_Tlg.SalesOrder(i1).VBELN);
+      vRowZSalesOrder.VBTYP   :=   f(pi_Tlg.SalesOrder(i1).VBTYP);
+      vRowZSalesOrder.AUART   :=   f(pi_Tlg.SalesOrder(i1).AUART);
+      vRowZSalesOrder.ERNAM   :=   f(pi_Tlg.SalesOrder(i1).ERNAM);
+      vRowZSalesOrder.ERDAT   :=   f(pi_Tlg.SalesOrder(i1).ERDAT);
+      vRowZSalesOrder.AEDAT   :=   f(pi_Tlg.SalesOrder(i1).AEDAT);
+      vRowZSalesOrder.SPART   :=   f(pi_Tlg.SalesOrder(i1).SPART);
+      vRowZSalesOrder.VKBUR   :=   f(pi_Tlg.SalesOrder(i1).VKBUR);
+      vRowZSalesOrder.VSBED   :=   f(pi_Tlg.SalesOrder(i1).VSBED);
+      vRowZSalesOrder.KUNNR   :=   f(pi_Tlg.SalesOrder(i1).KUNNR);
+      vRowZSalesOrder.VDATU   :=   f(pi_Tlg.SalesOrder(i1).VDATU);
+      vRowZSalesOrder.GUEEN   :=   f(pi_Tlg.SalesOrder(i1).GUEEN);
+      vRowZSalesOrder.vFunction   :=   f(pi_Tlg.SalesOrder(i1).vFunction);
+      vRowZSalesOrder.CountSalesOrdItem   :=   f(pi_Tlg.SalesOrder(i1).CountSalesOrdItem);
+  DECLARE
+  vRowZSalesOrdItem SAPT_ZSalesOrdItem%ROWTYPE;
+  BEGIN
+    FOR i2 IN 1 .. NVL(pi_Tlg.SalesOrder(i1).CountSalesOrdItem,0)
+    LOOP
+      vRowZSalesOrdItem.VBELN   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).VBELN);
+      vRowZSalesOrdItem.POSNR   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).POSNR);
+      vRowZSalesOrdItem.ERDAT   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).ERDAT);
+      vRowZSalesOrdItem.ERZET   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).ERZET);
+      vRowZSalesOrdItem.USERNAME   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).USERNAME);
+      vRowZSalesOrdItem.UDATE   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).UDATE);
+      vRowZSalesOrdItem.UTIME   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).UTIME);
+      vRowZSalesOrdItem.MATNR   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).MATNR);
+      vRowZSalesOrdItem.CLASS   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).CLASS);
+      vRowZSalesOrdItem.MENG   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).MENG);
+      vRowZSalesOrdItem.EDATU   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).EDATU);
+      vRowZSalesOrdItem.WMENG   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).WMENG);
+      vRowZSalesOrdItem.UNTTO   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).UNTTO);
+      vRowZSalesOrdItem.UEBTO   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).UEBTO);
+      vRowZSalesOrdItem.ISOCODE   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).ISOCODE);
+      vRowZSalesOrdItem.CUOBJ   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).CUOBJ);
+      vRowZSalesOrdItem.ABGRU   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).ABGRU);
+      vRowZSalesOrdItem.PZSP   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).PZSP);
+      vRowZSalesOrdItem.ROUTE   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).ROUTE);
+      vRowZSalesOrdItem.vFunction   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).vFunction);
+      vRowZSalesOrdItem.CountSalesOrdItemChars   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).CountSalesOrdItemChars);
+  DECLARE
+  vRowZSalesOrdItemChar SAPT_ZSalesOrdItemChar%ROWTYPE;
+  BEGIN
+    FOR i3 IN 1 .. NVL(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).CountSalesOrdItemChars,0)
+    LOOP
+      vRowZSalesOrdItemChar.VBELN   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SalesOrdItemChars(i3).VBELN);
+      vRowZSalesOrdItemChar.POSNR   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SalesOrdItemChars(i3).POSNR);
+      vRowZSalesOrdItemChar.ATNAM   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SalesOrdItemChars(i3).ATNAM);
+      vRowZSalesOrdItemChar.ATWRT   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SalesOrdItemChars(i3).ATWRT);
+      vRowZSalesOrdItemChar.ATWTB   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SalesOrdItemChars(i3).ATWTB);
+      vRowZSalesOrdItemChar.ATNUM   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SalesOrdItemChars(i3).ATNUM);
+      vRowZSalesOrdItemChar.ATFLV   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SalesOrdItemChars(i3).ATFLV);
+      vRowZSalesOrdItemChar.ATFLB   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SalesOrdItemChars(i3).ATFLB);
+      vRowZSalesOrdItemChar.UNIT   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SalesOrdItemChars(i3).UNIT);
+      vRowZSalesOrdItemChar.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZSalesOrdItemChar.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZSalesOrdItemChar.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZSalesOrdItemChar VALUES vRowZSalesOrdItemChar;
+    END LOOP; 
+  END; 
+
+      vRowZSalesOrdItem.CountSOIMechanProp   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).CountSOIMechanProp);
+  DECLARE
+  vRowZSOIMechanProp SAPT_ZSOIMechanProp%ROWTYPE;
+  BEGIN
+    FOR i3 IN 1 .. NVL(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).CountSOIMechanProp,0)
+    LOOP
+      vRowZSOIMechanProp.VBELN   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIMechanProp(i3).VBELN);
+      vRowZSOIMechanProp.POSNR   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIMechanProp(i3).POSNR);
+      vRowZSOIMechanProp.TESTNAME   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIMechanProp(i3).TESTNAME);
+      vRowZSOIMechanProp.VARIANTID   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIMechanProp(i3).VARIANTID);
+      vRowZSOIMechanProp.CountSOIMechanPropChar   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIMechanProp(i3).CountSOIMechanPropChar);
+  DECLARE
+  vRowZSOIMechanPropChar SAPT_ZSOIMechanPropChar%ROWTYPE;
+  BEGIN
+    FOR i4 IN 1 .. NVL(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIMechanProp(i3).CountSOIMechanPropChar,0)
+    LOOP
+      vRowZSOIMechanPropChar.VBELN   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIMechanProp(i3).SOIMechanPropChar(i4).VBELN);
+      vRowZSOIMechanPropChar.POSNR   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIMechanProp(i3).SOIMechanPropChar(i4).POSNR);
+      vRowZSOIMechanPropChar.TESTNAME   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIMechanProp(i3).SOIMechanPropChar(i4).TESTNAME);
+      vRowZSOIMechanPropChar.VARIANTID   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIMechanProp(i3).SOIMechanPropChar(i4).VARIANTID);
+      vRowZSOIMechanPropChar.ATNAM   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIMechanProp(i3).SOIMechanPropChar(i4).ATNAM);
+      vRowZSOIMechanPropChar.ATWRT   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIMechanProp(i3).SOIMechanPropChar(i4).ATWRT);
+      vRowZSOIMechanPropChar.ATWTB   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIMechanProp(i3).SOIMechanPropChar(i4).ATWTB);
+      vRowZSOIMechanPropChar.ATNUM   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIMechanProp(i3).SOIMechanPropChar(i4).ATNUM);
+      vRowZSOIMechanPropChar.ATFLV   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIMechanProp(i3).SOIMechanPropChar(i4).ATFLV);
+      vRowZSOIMechanPropChar.ATFLB   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIMechanProp(i3).SOIMechanPropChar(i4).ATFLB);
+      vRowZSOIMechanPropChar.UNIT   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIMechanProp(i3).SOIMechanPropChar(i4).UNIT);
+      vRowZSOIMechanPropChar.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZSOIMechanPropChar.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZSOIMechanPropChar.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZSOIMechanPropChar VALUES vRowZSOIMechanPropChar;
+    END LOOP; 
+  END; 
+
+      vRowZSOIMechanProp.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZSOIMechanProp.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZSOIMechanProp.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZSOIMechanProp VALUES vRowZSOIMechanProp;
+    END LOOP; 
+  END; 
+
+      vRowZSalesOrdItem.CountSOIAnalysisElem   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).CountSOIAnalysisElem);
+  DECLARE
+  vRowZSOIAnalysisElem SAPT_ZSOIAnalysisElem%ROWTYPE;
+  BEGIN
+    FOR i3 IN 1 .. NVL(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).CountSOIAnalysisElem,0)
+    LOOP
+      vRowZSOIAnalysisElem.VBELN   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIAnalysisElem(i3).VBELN);
+      vRowZSOIAnalysisElem.POSNR   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIAnalysisElem(i3).POSNR);
+      vRowZSOIAnalysisElem.QUALIFIER   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIAnalysisElem(i3).QUALIFIER);
+      vRowZSOIAnalysisElem.vElement   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIAnalysisElem(i3).vElement);
+      vRowZSOIAnalysisElem.VALMAX   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIAnalysisElem(i3).VALMAX);
+      vRowZSOIAnalysisElem.VALAIM   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIAnalysisElem(i3).VALAIM);
+      vRowZSOIAnalysisElem.VALMIN   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIAnalysisElem(i3).VALMIN);
+      vRowZSOIAnalysisElem.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZSOIAnalysisElem.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZSOIAnalysisElem.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZSOIAnalysisElem VALUES vRowZSOIAnalysisElem;
+    END LOOP; 
+  END; 
+
+      vRowZSalesOrdItem.CountSOISchedule   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).CountSOISchedule);
+  DECLARE
+  vRowZSOISchedule SAPT_ZSOISchedule%ROWTYPE;
+  BEGIN
+    FOR i3 IN 1 .. NVL(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).CountSOISchedule,0)
+    LOOP
+      vRowZSOISchedule.VBELN   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).VBELN);
+      vRowZSOISchedule.POSNR   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).POSNR);
+      vRowZSOISchedule.UPOSNR   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).UPOSNR);
+      vRowZSOISchedule.EDATU   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).EDATU);
+      vRowZSOISchedule.WMENG   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).WMENG);
+      vRowZSOISchedule.CountSOIScheduleChar   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).CountSOIScheduleChar);
+  DECLARE
+  vRowZSOIScheduleChar SAPT_ZSOIScheduleChar%ROWTYPE;
+  BEGIN
+    FOR i4 IN 1 .. NVL(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).CountSOIScheduleChar,0)
+    LOOP
+      vRowZSOIScheduleChar.VBELN   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).SOIScheduleChar(i4).VBELN);
+      vRowZSOIScheduleChar.POSNR   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).SOIScheduleChar(i4).POSNR);
+      vRowZSOIScheduleChar.UPOSNR   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).SOIScheduleChar(i4).UPOSNR);
+      vRowZSOIScheduleChar.ATNAM   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).SOIScheduleChar(i4).ATNAM);
+      vRowZSOIScheduleChar.ATWRT   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).SOIScheduleChar(i4).ATWRT);
+      vRowZSOIScheduleChar.ATWTB   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).SOIScheduleChar(i4).ATWTB);
+      vRowZSOIScheduleChar.ATNUM   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).SOIScheduleChar(i4).ATNUM);
+      vRowZSOIScheduleChar.ATFLV   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).SOIScheduleChar(i4).ATFLV);
+      vRowZSOIScheduleChar.ATFLB   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).SOIScheduleChar(i4).ATFLB);
+      vRowZSOIScheduleChar.UNIT   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).SOIScheduleChar(i4).UNIT);
+      vRowZSOIScheduleChar.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZSOIScheduleChar.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZSOIScheduleChar.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZSOIScheduleChar VALUES vRowZSOIScheduleChar;
+    END LOOP; 
+  END; 
+
+      vRowZSOISchedule.CountSOIScheduleText   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).CountSOIScheduleText);
+  DECLARE
+  vRowZSOIScheduleText SAPT_ZSOIScheduleText%ROWTYPE;
+  BEGIN
+    FOR i4 IN 1 .. NVL(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).CountSOIScheduleText,0)
+    LOOP
+      vRowZSOIScheduleText.VBELN   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).SOIScheduleText(i4).VBELN);
+      vRowZSOIScheduleText.POSNR   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).SOIScheduleText(i4).POSNR);
+      vRowZSOIScheduleText.UPOSNR   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).SOIScheduleText(i4).UPOSNR);
+      vRowZSOIScheduleText.TEXTOBJECT   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).SOIScheduleText(i4).TEXTOBJECT);
+      vRowZSOIScheduleText.TEXTNAME   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).SOIScheduleText(i4).TEXTNAME);
+      vRowZSOIScheduleText.TEXTID   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).SOIScheduleText(i4).TEXTID);
+      vRowZSOIScheduleText.TEXTLANGUAGE   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).SOIScheduleText(i4).TEXTLANGUAGE);
+      vRowZSOIScheduleText.TEXTFORMAT   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).SOIScheduleText(i4).TEXTFORMAT);
+      vRowZSOIScheduleText.TEXTLINE   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOISchedule(i3).SOIScheduleText(i4).TEXTLINE);
+      vRowZSOIScheduleText.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZSOIScheduleText.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZSOIScheduleText.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZSOIScheduleText VALUES vRowZSOIScheduleText;
+    END LOOP; 
+  END; 
+
+      vRowZSOISchedule.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZSOISchedule.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZSOISchedule.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZSOISchedule VALUES vRowZSOISchedule;
+    END LOOP; 
+  END; 
+
+      vRowZSalesOrdItem.CountSOIText   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).CountSOIText);
+  DECLARE
+  vRowZSOIText SAPT_ZSOIText%ROWTYPE;
+  BEGIN
+    FOR i3 IN 1 .. NVL(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).CountSOIText,0)
+    LOOP
+      vRowZSOIText.VBELN   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIText(i3).VBELN);
+      vRowZSOIText.POSNR   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIText(i3).POSNR);
+      vRowZSOIText.TEXTOBJECT   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIText(i3).TEXTOBJECT);
+      vRowZSOIText.TEXTNAME   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIText(i3).TEXTNAME);
+      vRowZSOIText.TEXTID   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIText(i3).TEXTID);
+      vRowZSOIText.TEXTLANGUAGE   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIText(i3).TEXTLANGUAGE);
+      vRowZSOIText.TEXTFORMAT   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIText(i3).TEXTFORMAT);
+      vRowZSOIText.TEXTLINE   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdItem(i2).SOIText(i3).TEXTLINE);
+      vRowZSOIText.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZSOIText.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZSOIText.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZSOIText VALUES vRowZSOIText;
+    END LOOP; 
+  END; 
+
+      vRowZSalesOrdItem.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZSalesOrdItem.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZSalesOrdItem.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZSalesOrdItem VALUES vRowZSalesOrdItem;
+    END LOOP; 
+  END; 
+
+      vRowZSalesOrder.CountSalesOrdChar   :=   f(pi_Tlg.SalesOrder(i1).CountSalesOrdChar);
+  DECLARE
+  vRowZSalesOrdChar SAPT_ZSalesOrdChar%ROWTYPE;
+  BEGIN
+    FOR i2 IN 1 .. NVL(pi_Tlg.SalesOrder(i1).CountSalesOrdChar,0)
+    LOOP
+      vRowZSalesOrdChar.VBELN   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdChar(i2).VBELN);
+      vRowZSalesOrdChar.ATNAM   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdChar(i2).ATNAM);
+      vRowZSalesOrdChar.ATWRT   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdChar(i2).ATWRT);
+      vRowZSalesOrdChar.ATWTB   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdChar(i2).ATWTB);
+      vRowZSalesOrdChar.ATNUM   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdChar(i2).ATNUM);
+      vRowZSalesOrdChar.ATFLV   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdChar(i2).ATFLV);
+      vRowZSalesOrdChar.ATFLB   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdChar(i2).ATFLB);
+      vRowZSalesOrdChar.UNIT   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdChar(i2).UNIT);
+      vRowZSalesOrdChar.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZSalesOrdChar.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZSalesOrdChar.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZSalesOrdChar VALUES vRowZSalesOrdChar;
+    END LOOP; 
+  END; 
+
+      vRowZSalesOrder.CountSalesOrdText   :=   f(pi_Tlg.SalesOrder(i1).CountSalesOrdText);
+  DECLARE
+  vRowZSalesOrdText SAPT_ZSalesOrdText%ROWTYPE;
+  BEGIN
+    FOR i2 IN 1 .. NVL(pi_Tlg.SalesOrder(i1).CountSalesOrdText,0)
+    LOOP
+      vRowZSalesOrdText.VBELN   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdText(i2).VBELN);
+      vRowZSalesOrdText.TEXTOBJECT   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdText(i2).TEXTOBJECT);
+      vRowZSalesOrdText.TEXTNAME   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdText(i2).TEXTNAME);
+      vRowZSalesOrdText.TEXTID   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdText(i2).TEXTID);
+      vRowZSalesOrdText.TEXTLANGUAGE   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdText(i2).TEXTLANGUAGE);
+      vRowZSalesOrdText.TEXTFORMAT   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdText(i2).TEXTFORMAT);
+      vRowZSalesOrdText.TEXTLINE   :=   f(pi_Tlg.SalesOrder(i1).SalesOrdText(i2).TEXTLINE);
+      vRowZSalesOrdText.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZSalesOrdText.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZSalesOrdText.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZSalesOrdText VALUES vRowZSalesOrdText;
+    END LOOP; 
+  END; 
+
+      vRowZSalesOrder.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZSalesOrder.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZSalesOrder.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZSalesOrder VALUES vRowZSalesOrder;
+    END LOOP; 
+  END; 
+
+      vRowSalesOrdRcv.TlgMsgId   :=  pi_TlgMsgID;
+      vRowSalesOrdRcv.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowSalesOrdRcv.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_SalesOrdRcv VALUES vRowSalesOrdRcv;
+
+
+END storeSalesOrdRcv; -- ================================================
+
+-- =========================================================================
+-- 
+-- PROCEDURE:   storeCoilReturnRcv
+-- 
+-- DESCRIPTION: store the information from telegram CoilReturnRcv
+--              into related SAPT_tables.
+-- 
+-- HISTORY:     generated
+-- 
+-- @param pi_ControlId   ERP_CONTROL ControlId of the message
+-- @param pi_TlgMsgID    message ID as provided by TCQ for receive
+-- @param pi_TlgEnq_Date enqueue date into TCQ receive of messageCoilReturnRcv
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE storeCoilReturnRcv( 
+  pi_Tlg         IN tlgSAPxPSIPrj.TCoilReturnRcv
+ ,pi_ControlId   IN NUMBER
+ ,pi_TlgMsgID    IN VARCHAR2
+ ,pi_TlgEnq_Date IN DATE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'storeCoilReturnRcv';
+  vRowCoilReturnRcv SAPT_CoilReturnRcv%ROWTYPE;
+  vCOUNT   INT := 0 ;
+  vTlgInfo gloTlg.typTlgInfo := gloTlg.getTlgInfo;
+
+BEGIN
+  DECLARE
+  vRowHeader SAPT_Header%ROWTYPE;
+  BEGIN
+      vRowHeader.TLGNAME   :=   NVL(f(pi_Tlg.Header.TLGNAME), vTlgInfo.TlgType);
+      vRowHeader.TLGID   :=   f(pi_Tlg.Header.TLGID);
+      vRowHeader.DATESEND   :=   f(pi_Tlg.Header.DATESEND);
+      vRowHeader.TIMESEND   :=   f(pi_Tlg.Header.TIMESEND);
+      vRowHeader.SENDER   :=   f(pi_Tlg.Header.SENDER);
+      vRowHeader.RECEIVER   :=   f(pi_Tlg.Header.RECEIVER);
+      vRowHeader.TLGNAMEREF   :=   f(pi_Tlg.Header.TLGNAMEREF);
+      vRowHeader.TLGIDREF   :=   f(pi_Tlg.Header.TLGIDREF);
+      vRowHeader.STATUS   :=   f(pi_Tlg.Header.STATUS);
+      vRowHeader.ERRORID   :=   f(pi_Tlg.Header.ERRORID);
+      vRowHeader.ERRINFO   :=   f(pi_Tlg.Header.ERRINFO);
+      vRowHeader.FREEUSE1   :=   f(pi_Tlg.Header.FREEUSE1);
+      vRowHeader.FREEUSE2   :=   f(pi_Tlg.Header.FREEUSE2);
+      vRowHeader.FREEUSE3   :=   f(pi_Tlg.Header.FREEUSE3);
+      vRowHeader.FREEUSE4   :=   f(pi_Tlg.Header.FREEUSE4);
+      vRowHeader.FREEUSE5   :=   f(pi_Tlg.Header.FREEUSE5);
+      vRowHeader.XCONTROLID   :=   f(pi_Tlg.Header.XCONTROLID);
+      vRowHeader.TlgMsgId   :=  pi_TlgMsgID;
+      vRowHeader.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowHeader.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_Header VALUES vRowHeader;
+  END; 
+
+      vRowCoilReturnRcv.CountAnnounceItems   :=   f(pi_Tlg.CountAnnounceItems);
+  DECLARE
+  vRowZMatAnnounceItem SAPT_ZMatAnnounceItem%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountAnnounceItems,0)
+    LOOP
+      vRowZMatAnnounceItem.MOVE_TYPE   :=   f(pi_Tlg.AnnounceItems(i1).MOVE_TYPE);
+      vRowZMatAnnounceItem.MATERIAL   :=   f(pi_Tlg.AnnounceItems(i1).MATERIAL);
+      vRowZMatAnnounceItem.BATCH   :=   f(pi_Tlg.AnnounceItems(i1).BATCH);
+      vRowZMatAnnounceItem.PLANT   :=   f(pi_Tlg.AnnounceItems(i1).PLANT);
+      vRowZMatAnnounceItem.STGE_LOC   :=   f(pi_Tlg.AnnounceItems(i1).STGE_LOC);
+      vRowZMatAnnounceItem.STCK_TYPE   :=   f(pi_Tlg.AnnounceItems(i1).STCK_TYPE);
+      vRowZMatAnnounceItem.SPEC_STOCK   :=   f(pi_Tlg.AnnounceItems(i1).SPEC_STOCK);
+      vRowZMatAnnounceItem.MATERIAL_TYPE   :=   f(pi_Tlg.AnnounceItems(i1).MATERIAL_TYPE);
+      vRowZMatAnnounceItem.CUSTOMER   :=   f(pi_Tlg.AnnounceItems(i1).CUSTOMER);
+      vRowZMatAnnounceItem.SALES_ORDER   :=   f(pi_Tlg.AnnounceItems(i1).SALES_ORDER);
+      vRowZMatAnnounceItem.SALES_ORDER_ITEM   :=   f(pi_Tlg.AnnounceItems(i1).SALES_ORDER_ITEM);
+      vRowZMatAnnounceItem.VENDOR   :=   f(pi_Tlg.AnnounceItems(i1).VENDOR);
+      vRowZMatAnnounceItem.PURCH_ORDER_NUMBER   :=   f(pi_Tlg.AnnounceItems(i1).PURCH_ORDER_NUMBER);
+      vRowZMatAnnounceItem.PURCH_ORDER_ITEM   :=   f(pi_Tlg.AnnounceItems(i1).PURCH_ORDER_ITEM);
+      vRowZMatAnnounceItem.QUANTITY   :=   f(pi_Tlg.AnnounceItems(i1).QUANTITY);
+      vRowZMatAnnounceItem.BASE_UOM   :=   f(pi_Tlg.AnnounceItems(i1).BASE_UOM);
+      vRowZMatAnnounceItem.SHIPPING_DATE   :=   f(pi_Tlg.AnnounceItems(i1).SHIPPING_DATE);
+      vRowZMatAnnounceItem.SHIPPING_TIME   :=   f(pi_Tlg.AnnounceItems(i1).SHIPPING_TIME);
+      vRowZMatAnnounceItem.PLANNED_ARRIVAL_DATE   :=   f(pi_Tlg.AnnounceItems(i1).PLANNED_ARRIVAL_DATE);
+      vRowZMatAnnounceItem.DELIVERYNUMBER   :=   f(pi_Tlg.AnnounceItems(i1).DELIVERYNUMBER);
+      vRowZMatAnnounceItem.DELIVERYITEM   :=   f(pi_Tlg.AnnounceItems(i1).DELIVERYITEM);
+      vRowZMatAnnounceItem.ORDER_NUMBER   :=   f(pi_Tlg.AnnounceItems(i1).ORDER_NUMBER);
+      vRowZMatAnnounceItem.OPERATION_NUMBER   :=   f(pi_Tlg.AnnounceItems(i1).OPERATION_NUMBER);
+      vRowZMatAnnounceItem.MEANSOFTRANSPORT   :=   f(pi_Tlg.AnnounceItems(i1).MEANSOFTRANSPORT);
+      vRowZMatAnnounceItem.MEANSOFTRANSPTYPE   :=   f(pi_Tlg.AnnounceItems(i1).MEANSOFTRANSPTYPE);
+      vRowZMatAnnounceItem.PSIFIELD   :=   f(pi_Tlg.AnnounceItems(i1).PSIFIELD);
+      vRowZMatAnnounceItem.PSIROW   :=   f(pi_Tlg.AnnounceItems(i1).PSIROW);
+      vRowZMatAnnounceItem.PSISLOT   :=   f(pi_Tlg.AnnounceItems(i1).PSISLOT);
+      vRowZMatAnnounceItem.PSILAYERNR   :=   f(pi_Tlg.AnnounceItems(i1).PSILAYERNR);
+      vRowZMatAnnounceItem.PSILAYERFROMBOTTOM   :=   f(pi_Tlg.AnnounceItems(i1).PSILAYERFROMBOTTOM);
+      vRowZMatAnnounceItem.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZMatAnnounceItem.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZMatAnnounceItem.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZMatAnnounceItem VALUES vRowZMatAnnounceItem;
+    END LOOP; 
+  END; 
+
+      vRowCoilReturnRcv.CountMatBatchChars   :=   f(pi_Tlg.CountMatBatchChars);
+  DECLARE
+  vRowZMatBatchChar SAPT_ZMatBatchChar%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountMatBatchChars,0)
+    LOOP
+      vRowZMatBatchChar.MATERIAL   :=   f(pi_Tlg.MatBatchChars(i1).MATERIAL);
+      vRowZMatBatchChar.BATCH   :=   f(pi_Tlg.MatBatchChars(i1).BATCH);
+      vRowZMatBatchChar.DELIVERYNUMBER   :=   f(pi_Tlg.MatBatchChars(i1).DELIVERYNUMBER);
+      vRowZMatBatchChar.DELIVERYITEM   :=   f(pi_Tlg.MatBatchChars(i1).DELIVERYITEM);
+      vRowZMatBatchChar.PLANT   :=   f(pi_Tlg.MatBatchChars(i1).PLANT);
+      vRowZMatBatchChar.ATNAM   :=   f(pi_Tlg.MatBatchChars(i1).ATNAM);
+      vRowZMatBatchChar.ATWRT   :=   f(pi_Tlg.MatBatchChars(i1).ATWRT);
+      vRowZMatBatchChar.ATWTB   :=   f(pi_Tlg.MatBatchChars(i1).ATWTB);
+      vRowZMatBatchChar.ATNUM   :=   f(pi_Tlg.MatBatchChars(i1).ATNUM);
+      vRowZMatBatchChar.ATFLV   :=   f(pi_Tlg.MatBatchChars(i1).ATFLV);
+      vRowZMatBatchChar.ATFLB   :=   f(pi_Tlg.MatBatchChars(i1).ATFLB);
+      vRowZMatBatchChar.UNIT   :=   f(pi_Tlg.MatBatchChars(i1).UNIT);
+      vRowZMatBatchChar.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZMatBatchChar.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZMatBatchChar.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZMatBatchChar VALUES vRowZMatBatchChar;
+    END LOOP; 
+  END; 
+
+      vRowCoilReturnRcv.CountDefects   :=   f(pi_Tlg.CountDefects);
+  DECLARE
+  vRowZDefect SAPT_ZDefect%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountDefects,0)
+    LOOP
+      vRowZDefect.MATERIAL   :=   f(pi_Tlg.Defects(i1).MATERIAL);
+      vRowZDefect.BATCH   :=   f(pi_Tlg.Defects(i1).BATCH);
+      vRowZDefect.PLANT   :=   f(pi_Tlg.Defects(i1).PLANT);
+      vRowZDefect.COUNT_DEFECT   :=   f(pi_Tlg.Defects(i1).COUNT_DEFECT);
+      vRowZDefect.FEKAT   :=   f(pi_Tlg.Defects(i1).FEKAT);
+      vRowZDefect.FEGRP   :=   f(pi_Tlg.Defects(i1).FEGRP);
+      vRowZDefect.FECOD   :=   f(pi_Tlg.Defects(i1).FECOD);
+      vRowZDefect.DEFECTVAL   :=   f(pi_Tlg.Defects(i1).DEFECTVAL);
+      vRowZDefect.XPOS_START   :=   f(pi_Tlg.Defects(i1).XPOS_START);
+      vRowZDefect.XPOS_END   :=   f(pi_Tlg.Defects(i1).XPOS_END);
+      vRowZDefect.YPOS_START   :=   f(pi_Tlg.Defects(i1).YPOS_START);
+      vRowZDefect.YPOS_END   :=   f(pi_Tlg.Defects(i1).YPOS_END);
+      vRowZDefect.REMARK   :=   f(pi_Tlg.Defects(i1).REMARK);
+      vRowZDefect.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZDefect.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZDefect.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZDefect VALUES vRowZDefect;
+    END LOOP; 
+  END; 
+
+      vRowCoilReturnRcv.CountMatAnalysis   :=   f(pi_Tlg.CountMatAnalysis);
+  DECLARE
+  vRowZMatAnalysis SAPT_ZMatAnalysis%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountMatAnalysis,0)
+    LOOP
+      vRowZMatAnalysis.MATERIAL   :=   f(pi_Tlg.MatAnalysis(i1).MATERIAL);
+      vRowZMatAnalysis.BATCH   :=   f(pi_Tlg.MatAnalysis(i1).BATCH);
+      vRowZMatAnalysis.PLANT   :=   f(pi_Tlg.MatAnalysis(i1).PLANT);
+      vRowZMatAnalysis.vElement   :=   f(pi_Tlg.MatAnalysis(i1).vElement);
+      vRowZMatAnalysis.VALMAX   :=   f(pi_Tlg.MatAnalysis(i1).VALMAX);
+      vRowZMatAnalysis.VALAIM   :=   f(pi_Tlg.MatAnalysis(i1).VALAIM);
+      vRowZMatAnalysis.VALMIN   :=   f(pi_Tlg.MatAnalysis(i1).VALMIN);
+      vRowZMatAnalysis.VALAVG   :=   f(pi_Tlg.MatAnalysis(i1).VALAVG);
+      vRowZMatAnalysis.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZMatAnalysis.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZMatAnalysis.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZMatAnalysis VALUES vRowZMatAnalysis;
+    END LOOP; 
+  END; 
+
+      vRowCoilReturnRcv.TlgMsgId   :=  pi_TlgMsgID;
+      vRowCoilReturnRcv.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowCoilReturnRcv.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_CoilReturnRcv VALUES vRowCoilReturnRcv;
+
+
+END storeCoilReturnRcv; -- ================================================
+
+-- =========================================================================
+-- 
+-- PROCEDURE:   storeLocationChangeRcv
+-- 
+-- DESCRIPTION: store the information from telegram LocationChangeRcv
+--              into related SAPT_tables.
+-- 
+-- HISTORY:     generated
+-- 
+-- @param pi_ControlId   ERP_CONTROL ControlId of the message
+-- @param pi_TlgMsgID    message ID as provided by TCQ for receive
+-- @param pi_TlgEnq_Date enqueue date into TCQ receive of messageLocationChangeRcv
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE storeLocationChangeRcv( 
+  pi_Tlg         IN tlgSAPxPSIPrj.TLocationChangeRcv
+ ,pi_ControlId   IN NUMBER
+ ,pi_TlgMsgID    IN VARCHAR2
+ ,pi_TlgEnq_Date IN DATE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'storeLocationChangeRcv';
+  vRowLocationChangeRcv SAPT_LocationChangeRcv%ROWTYPE;
+  vCOUNT   INT := 0 ;
+  vTlgInfo gloTlg.typTlgInfo := gloTlg.getTlgInfo;
+
+BEGIN
+  DECLARE
+  vRowHeader SAPT_Header%ROWTYPE;
+  BEGIN
+      vRowHeader.TLGNAME   :=   NVL(f(pi_Tlg.Header.TLGNAME), vTlgInfo.TlgType);
+      vRowHeader.TLGID   :=   f(pi_Tlg.Header.TLGID);
+      vRowHeader.DATESEND   :=   f(pi_Tlg.Header.DATESEND);
+      vRowHeader.TIMESEND   :=   f(pi_Tlg.Header.TIMESEND);
+      vRowHeader.SENDER   :=   f(pi_Tlg.Header.SENDER);
+      vRowHeader.RECEIVER   :=   f(pi_Tlg.Header.RECEIVER);
+      vRowHeader.TLGNAMEREF   :=   f(pi_Tlg.Header.TLGNAMEREF);
+      vRowHeader.TLGIDREF   :=   f(pi_Tlg.Header.TLGIDREF);
+      vRowHeader.STATUS   :=   f(pi_Tlg.Header.STATUS);
+      vRowHeader.ERRORID   :=   f(pi_Tlg.Header.ERRORID);
+      vRowHeader.ERRINFO   :=   f(pi_Tlg.Header.ERRINFO);
+      vRowHeader.FREEUSE1   :=   f(pi_Tlg.Header.FREEUSE1);
+      vRowHeader.FREEUSE2   :=   f(pi_Tlg.Header.FREEUSE2);
+      vRowHeader.FREEUSE3   :=   f(pi_Tlg.Header.FREEUSE3);
+      vRowHeader.FREEUSE4   :=   f(pi_Tlg.Header.FREEUSE4);
+      vRowHeader.FREEUSE5   :=   f(pi_Tlg.Header.FREEUSE5);
+      vRowHeader.XCONTROLID   :=   f(pi_Tlg.Header.XCONTROLID);
+      vRowHeader.TlgMsgId   :=  pi_TlgMsgID;
+      vRowHeader.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowHeader.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_Header VALUES vRowHeader;
+  END; 
+
+      vRowLocationChangeRcv.CountGMItems   :=   f(pi_Tlg.CountGMItems);
+  DECLARE
+  vRowZGMItem SAPT_ZGMItem%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountGMItems,0)
+    LOOP
+      vRowZGMItem.MATERIAL   :=   f(pi_Tlg.GMItems(i1).MATERIAL);
+      vRowZGMItem.PLANT   :=   f(pi_Tlg.GMItems(i1).PLANT);
+      vRowZGMItem.STGE_LOC   :=   f(pi_Tlg.GMItems(i1).STGE_LOC);
+      vRowZGMItem.BATCH   :=   f(pi_Tlg.GMItems(i1).BATCH);
+      vRowZGMItem.MOVE_TYPE   :=   f(pi_Tlg.GMItems(i1).MOVE_TYPE);
+      vRowZGMItem.STCK_TYPE   :=   f(pi_Tlg.GMItems(i1).STCK_TYPE);
+      vRowZGMItem.SPEC_STOCK   :=   f(pi_Tlg.GMItems(i1).SPEC_STOCK);
+      vRowZGMItem.VENDOR   :=   f(pi_Tlg.GMItems(i1).VENDOR);
+      vRowZGMItem.CUSTOMER   :=   f(pi_Tlg.GMItems(i1).CUSTOMER);
+      vRowZGMItem.SALES_ORD   :=   f(pi_Tlg.GMItems(i1).SALES_ORD);
+      vRowZGMItem.S_ORD_ITEM   :=   f(pi_Tlg.GMItems(i1).S_ORD_ITEM);
+      vRowZGMItem.VAL_TYPE   :=   f(pi_Tlg.GMItems(i1).VAL_TYPE);
+      vRowZGMItem.PO_NUMBER   :=   f(pi_Tlg.GMItems(i1).PO_NUMBER);
+      vRowZGMItem.PO_ITEM   :=   f(pi_Tlg.GMItems(i1).PO_ITEM);
+      vRowZGMItem.NO_MORE_GR   :=   f(pi_Tlg.GMItems(i1).NO_MORE_GR);
+      vRowZGMItem.ITEM_TEXT   :=   f(pi_Tlg.GMItems(i1).ITEM_TEXT);
+      vRowZGMItem.COSTCENTER   :=   f(pi_Tlg.GMItems(i1).COSTCENTER);
+      vRowZGMItem.ORDERID   :=   f(pi_Tlg.GMItems(i1).ORDERID);
+      vRowZGMItem.RESERV_NO   :=   f(pi_Tlg.GMItems(i1).RESERV_NO);
+      vRowZGMItem.RES_ITEM   :=   f(pi_Tlg.GMItems(i1).RES_ITEM);
+      vRowZGMItem.MOVE_MAT   :=   f(pi_Tlg.GMItems(i1).MOVE_MAT);
+      vRowZGMItem.MOVE_PLANT   :=   f(pi_Tlg.GMItems(i1).MOVE_PLANT);
+      vRowZGMItem.MOVE_STLOC   :=   f(pi_Tlg.GMItems(i1).MOVE_STLOC);
+      vRowZGMItem.MOVE_BATCH   :=   f(pi_Tlg.GMItems(i1).MOVE_BATCH);
+      vRowZGMItem.MOVE_VAL_TYPE   :=   f(pi_Tlg.GMItems(i1).MOVE_VAL_TYPE);
+      vRowZGMItem.MVT_IND   :=   f(pi_Tlg.GMItems(i1).MVT_IND);
+      vRowZGMItem.MOVE_REAS   :=   f(pi_Tlg.GMItems(i1).MOVE_REAS);
+      vRowZGMItem.REF_DATE   :=   f(pi_Tlg.GMItems(i1).REF_DATE);
+      vRowZGMItem.ACTIVITY   :=   f(pi_Tlg.GMItems(i1).ACTIVITY);
+      vRowZGMItem.PROD_DATE   :=   f(pi_Tlg.GMItems(i1).PROD_DATE);
+      vRowZGMItem.DELIV_NUMB_TO_SEARCH   :=   f(pi_Tlg.GMItems(i1).DELIV_NUMB_TO_SEARCH);
+      vRowZGMItem.DELIV_ITEM_TO_SEARCH   :=   f(pi_Tlg.GMItems(i1).DELIV_ITEM_TO_SEARCH);
+      vRowZGMItem.VENDRBATCH   :=   f(pi_Tlg.GMItems(i1).VENDRBATCH);
+      vRowZGMItem.SU_PL_STCK_1   :=   f(pi_Tlg.GMItems(i1).SU_PL_STCK_1);
+      vRowZGMItem.ST_UN_QTYY_1_ISO   :=   f(pi_Tlg.GMItems(i1).ST_UN_QTYY_1_ISO);
+      vRowZGMItem.LINE_ID   :=   f(pi_Tlg.GMItems(i1).LINE_ID);
+      vRowZGMItem.QUANTITY   :=   f(pi_Tlg.GMItems(i1).QUANTITY);
+      vRowZGMItem.BASE_UOM   :=   f(pi_Tlg.GMItems(i1).BASE_UOM);
+      vRowZGMItem.BOLNR   :=   f(pi_Tlg.GMItems(i1).BOLNR);
+      vRowZGMItem.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZGMItem.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZGMItem.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZGMItem VALUES vRowZGMItem;
+    END LOOP; 
+  END; 
+
+      vRowLocationChangeRcv.CountBatchChars   :=   f(pi_Tlg.CountBatchChars);
+  DECLARE
+  vRowZBatchChar SAPT_ZBatchChar%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountBatchChars,0)
+    LOOP
+      vRowZBatchChar.MATERIAL   :=   f(pi_Tlg.BatchChars(i1).MATERIAL);
+      vRowZBatchChar.BATCH   :=   f(pi_Tlg.BatchChars(i1).BATCH);
+      vRowZBatchChar.PLANT   :=   f(pi_Tlg.BatchChars(i1).PLANT);
+      vRowZBatchChar.ATNAM   :=   f(pi_Tlg.BatchChars(i1).ATNAM);
+      vRowZBatchChar.ATWRT   :=   f(pi_Tlg.BatchChars(i1).ATWRT);
+      vRowZBatchChar.ATWTB   :=   f(pi_Tlg.BatchChars(i1).ATWTB);
+      vRowZBatchChar.ATNUM   :=   f(pi_Tlg.BatchChars(i1).ATNUM);
+      vRowZBatchChar.ATFLV   :=   f(pi_Tlg.BatchChars(i1).ATFLV);
+      vRowZBatchChar.ATFLB   :=   f(pi_Tlg.BatchChars(i1).ATFLB);
+      vRowZBatchChar.UNIT   :=   f(pi_Tlg.BatchChars(i1).UNIT);
+      vRowZBatchChar.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZBatchChar.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZBatchChar.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZBatchChar VALUES vRowZBatchChar;
+    END LOOP; 
+  END; 
+
+      vRowLocationChangeRcv.TlgMsgId   :=  pi_TlgMsgID;
+      vRowLocationChangeRcv.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowLocationChangeRcv.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_LocationChangeRcv VALUES vRowLocationChangeRcv;
+
+
+END storeLocationChangeRcv; -- ================================================
+
+-- =========================================================================
+-- 
+-- PROCEDURE:   storeSOAssignRcv
+-- 
+-- DESCRIPTION: store the information from telegram SOAssignRcv
+--              into related SAPT_tables.
+-- 
+-- HISTORY:     generated
+-- 
+-- @param pi_ControlId   ERP_CONTROL ControlId of the message
+-- @param pi_TlgMsgID    message ID as provided by TCQ for receive
+-- @param pi_TlgEnq_Date enqueue date into TCQ receive of messageSOAssignRcv
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE storeSOAssignRcv( 
+  pi_Tlg         IN tlgSAPxPSIPrj.TSOAssignRcv
+ ,pi_ControlId   IN NUMBER
+ ,pi_TlgMsgID    IN VARCHAR2
+ ,pi_TlgEnq_Date IN DATE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'storeSOAssignRcv';
+  vRowSOAssignRcv SAPT_SOAssignRcv%ROWTYPE;
+  vCOUNT   INT := 0 ;
+  vTlgInfo gloTlg.typTlgInfo := gloTlg.getTlgInfo;
+
+BEGIN
+  DECLARE
+  vRowHeader SAPT_Header%ROWTYPE;
+  BEGIN
+      vRowHeader.TLGNAME   :=   NVL(f(pi_Tlg.Header.TLGNAME), vTlgInfo.TlgType);
+      vRowHeader.TLGID   :=   f(pi_Tlg.Header.TLGID);
+      vRowHeader.DATESEND   :=   f(pi_Tlg.Header.DATESEND);
+      vRowHeader.TIMESEND   :=   f(pi_Tlg.Header.TIMESEND);
+      vRowHeader.SENDER   :=   f(pi_Tlg.Header.SENDER);
+      vRowHeader.RECEIVER   :=   f(pi_Tlg.Header.RECEIVER);
+      vRowHeader.TLGNAMEREF   :=   f(pi_Tlg.Header.TLGNAMEREF);
+      vRowHeader.TLGIDREF   :=   f(pi_Tlg.Header.TLGIDREF);
+      vRowHeader.STATUS   :=   f(pi_Tlg.Header.STATUS);
+      vRowHeader.ERRORID   :=   f(pi_Tlg.Header.ERRORID);
+      vRowHeader.ERRINFO   :=   f(pi_Tlg.Header.ERRINFO);
+      vRowHeader.FREEUSE1   :=   f(pi_Tlg.Header.FREEUSE1);
+      vRowHeader.FREEUSE2   :=   f(pi_Tlg.Header.FREEUSE2);
+      vRowHeader.FREEUSE3   :=   f(pi_Tlg.Header.FREEUSE3);
+      vRowHeader.FREEUSE4   :=   f(pi_Tlg.Header.FREEUSE4);
+      vRowHeader.FREEUSE5   :=   f(pi_Tlg.Header.FREEUSE5);
+      vRowHeader.XCONTROLID   :=   f(pi_Tlg.Header.XCONTROLID);
+      vRowHeader.TlgMsgId   :=  pi_TlgMsgID;
+      vRowHeader.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowHeader.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_Header VALUES vRowHeader;
+  END; 
+
+      vRowSOAssignRcv.CountGMItems   :=   f(pi_Tlg.CountGMItems);
+  DECLARE
+  vRowZGMItem SAPT_ZGMItem%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountGMItems,0)
+    LOOP
+      vRowZGMItem.MATERIAL   :=   f(pi_Tlg.GMItems(i1).MATERIAL);
+      vRowZGMItem.PLANT   :=   f(pi_Tlg.GMItems(i1).PLANT);
+      vRowZGMItem.STGE_LOC   :=   f(pi_Tlg.GMItems(i1).STGE_LOC);
+      vRowZGMItem.BATCH   :=   f(pi_Tlg.GMItems(i1).BATCH);
+      vRowZGMItem.MOVE_TYPE   :=   f(pi_Tlg.GMItems(i1).MOVE_TYPE);
+      vRowZGMItem.STCK_TYPE   :=   f(pi_Tlg.GMItems(i1).STCK_TYPE);
+      vRowZGMItem.SPEC_STOCK   :=   f(pi_Tlg.GMItems(i1).SPEC_STOCK);
+      vRowZGMItem.VENDOR   :=   f(pi_Tlg.GMItems(i1).VENDOR);
+      vRowZGMItem.CUSTOMER   :=   f(pi_Tlg.GMItems(i1).CUSTOMER);
+      vRowZGMItem.SALES_ORD   :=   f(pi_Tlg.GMItems(i1).SALES_ORD);
+      vRowZGMItem.S_ORD_ITEM   :=   f(pi_Tlg.GMItems(i1).S_ORD_ITEM);
+      vRowZGMItem.VAL_TYPE   :=   f(pi_Tlg.GMItems(i1).VAL_TYPE);
+      vRowZGMItem.PO_NUMBER   :=   f(pi_Tlg.GMItems(i1).PO_NUMBER);
+      vRowZGMItem.PO_ITEM   :=   f(pi_Tlg.GMItems(i1).PO_ITEM);
+      vRowZGMItem.NO_MORE_GR   :=   f(pi_Tlg.GMItems(i1).NO_MORE_GR);
+      vRowZGMItem.ITEM_TEXT   :=   f(pi_Tlg.GMItems(i1).ITEM_TEXT);
+      vRowZGMItem.COSTCENTER   :=   f(pi_Tlg.GMItems(i1).COSTCENTER);
+      vRowZGMItem.ORDERID   :=   f(pi_Tlg.GMItems(i1).ORDERID);
+      vRowZGMItem.RESERV_NO   :=   f(pi_Tlg.GMItems(i1).RESERV_NO);
+      vRowZGMItem.RES_ITEM   :=   f(pi_Tlg.GMItems(i1).RES_ITEM);
+      vRowZGMItem.MOVE_MAT   :=   f(pi_Tlg.GMItems(i1).MOVE_MAT);
+      vRowZGMItem.MOVE_PLANT   :=   f(pi_Tlg.GMItems(i1).MOVE_PLANT);
+      vRowZGMItem.MOVE_STLOC   :=   f(pi_Tlg.GMItems(i1).MOVE_STLOC);
+      vRowZGMItem.MOVE_BATCH   :=   f(pi_Tlg.GMItems(i1).MOVE_BATCH);
+      vRowZGMItem.MOVE_VAL_TYPE   :=   f(pi_Tlg.GMItems(i1).MOVE_VAL_TYPE);
+      vRowZGMItem.MVT_IND   :=   f(pi_Tlg.GMItems(i1).MVT_IND);
+      vRowZGMItem.MOVE_REAS   :=   f(pi_Tlg.GMItems(i1).MOVE_REAS);
+      vRowZGMItem.REF_DATE   :=   f(pi_Tlg.GMItems(i1).REF_DATE);
+      vRowZGMItem.ACTIVITY   :=   f(pi_Tlg.GMItems(i1).ACTIVITY);
+      vRowZGMItem.PROD_DATE   :=   f(pi_Tlg.GMItems(i1).PROD_DATE);
+      vRowZGMItem.DELIV_NUMB_TO_SEARCH   :=   f(pi_Tlg.GMItems(i1).DELIV_NUMB_TO_SEARCH);
+      vRowZGMItem.DELIV_ITEM_TO_SEARCH   :=   f(pi_Tlg.GMItems(i1).DELIV_ITEM_TO_SEARCH);
+      vRowZGMItem.VENDRBATCH   :=   f(pi_Tlg.GMItems(i1).VENDRBATCH);
+      vRowZGMItem.SU_PL_STCK_1   :=   f(pi_Tlg.GMItems(i1).SU_PL_STCK_1);
+      vRowZGMItem.ST_UN_QTYY_1_ISO   :=   f(pi_Tlg.GMItems(i1).ST_UN_QTYY_1_ISO);
+      vRowZGMItem.LINE_ID   :=   f(pi_Tlg.GMItems(i1).LINE_ID);
+      vRowZGMItem.QUANTITY   :=   f(pi_Tlg.GMItems(i1).QUANTITY);
+      vRowZGMItem.BASE_UOM   :=   f(pi_Tlg.GMItems(i1).BASE_UOM);
+      vRowZGMItem.BOLNR   :=   f(pi_Tlg.GMItems(i1).BOLNR);
+      vRowZGMItem.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZGMItem.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZGMItem.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZGMItem VALUES vRowZGMItem;
+    END LOOP; 
+  END; 
+
+      vRowSOAssignRcv.CountBatchChars   :=   f(pi_Tlg.CountBatchChars);
+  DECLARE
+  vRowZBatchChar SAPT_ZBatchChar%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountBatchChars,0)
+    LOOP
+      vRowZBatchChar.MATERIAL   :=   f(pi_Tlg.BatchChars(i1).MATERIAL);
+      vRowZBatchChar.BATCH   :=   f(pi_Tlg.BatchChars(i1).BATCH);
+      vRowZBatchChar.PLANT   :=   f(pi_Tlg.BatchChars(i1).PLANT);
+      vRowZBatchChar.ATNAM   :=   f(pi_Tlg.BatchChars(i1).ATNAM);
+      vRowZBatchChar.ATWRT   :=   f(pi_Tlg.BatchChars(i1).ATWRT);
+      vRowZBatchChar.ATWTB   :=   f(pi_Tlg.BatchChars(i1).ATWTB);
+      vRowZBatchChar.ATNUM   :=   f(pi_Tlg.BatchChars(i1).ATNUM);
+      vRowZBatchChar.ATFLV   :=   f(pi_Tlg.BatchChars(i1).ATFLV);
+      vRowZBatchChar.ATFLB   :=   f(pi_Tlg.BatchChars(i1).ATFLB);
+      vRowZBatchChar.UNIT   :=   f(pi_Tlg.BatchChars(i1).UNIT);
+      vRowZBatchChar.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZBatchChar.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZBatchChar.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZBatchChar VALUES vRowZBatchChar;
+    END LOOP; 
+  END; 
+
+      vRowSOAssignRcv.TlgMsgId   :=  pi_TlgMsgID;
+      vRowSOAssignRcv.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowSOAssignRcv.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_SOAssignRcv VALUES vRowSOAssignRcv;
+
+
+END storeSOAssignRcv; -- ================================================
+
+-- =========================================================================
+-- 
+-- PROCEDURE:   storePrintRequestRcv
+-- 
+-- DESCRIPTION: store the information from telegram PrintRequestRcv
+--              into related SAPT_tables.
+-- 
+-- HISTORY:     generated
+-- 
+-- @param pi_ControlId   ERP_CONTROL ControlId of the message
+-- @param pi_TlgMsgID    message ID as provided by TCQ for receive
+-- @param pi_TlgEnq_Date enqueue date into TCQ receive of messagePrintRequestRcv
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE storePrintRequestRcv( 
+  pi_Tlg         IN tlgSAPxPSIPrj.TPrintRequestRcv
+ ,pi_ControlId   IN NUMBER
+ ,pi_TlgMsgID    IN VARCHAR2
+ ,pi_TlgEnq_Date IN DATE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'storePrintRequestRcv';
+  vRowPrintRequestRcv SAPT_PrintRequestRcv%ROWTYPE;
+  vCOUNT   INT := 0 ;
+  vTlgInfo gloTlg.typTlgInfo := gloTlg.getTlgInfo;
+
+BEGIN
+  DECLARE
+  vRowHeader SAPT_Header%ROWTYPE;
+  BEGIN
+      vRowHeader.TLGNAME   :=   NVL(f(pi_Tlg.Header.TLGNAME), vTlgInfo.TlgType);
+      vRowHeader.TLGID   :=   f(pi_Tlg.Header.TLGID);
+      vRowHeader.DATESEND   :=   f(pi_Tlg.Header.DATESEND);
+      vRowHeader.TIMESEND   :=   f(pi_Tlg.Header.TIMESEND);
+      vRowHeader.SENDER   :=   f(pi_Tlg.Header.SENDER);
+      vRowHeader.RECEIVER   :=   f(pi_Tlg.Header.RECEIVER);
+      vRowHeader.TLGNAMEREF   :=   f(pi_Tlg.Header.TLGNAMEREF);
+      vRowHeader.TLGIDREF   :=   f(pi_Tlg.Header.TLGIDREF);
+      vRowHeader.STATUS   :=   f(pi_Tlg.Header.STATUS);
+      vRowHeader.ERRORID   :=   f(pi_Tlg.Header.ERRORID);
+      vRowHeader.ERRINFO   :=   f(pi_Tlg.Header.ERRINFO);
+      vRowHeader.FREEUSE1   :=   f(pi_Tlg.Header.FREEUSE1);
+      vRowHeader.FREEUSE2   :=   f(pi_Tlg.Header.FREEUSE2);
+      vRowHeader.FREEUSE3   :=   f(pi_Tlg.Header.FREEUSE3);
+      vRowHeader.FREEUSE4   :=   f(pi_Tlg.Header.FREEUSE4);
+      vRowHeader.FREEUSE5   :=   f(pi_Tlg.Header.FREEUSE5);
+      vRowHeader.XCONTROLID   :=   f(pi_Tlg.Header.XCONTROLID);
+      vRowHeader.TlgMsgId   :=  pi_TlgMsgID;
+      vRowHeader.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowHeader.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_Header VALUES vRowHeader;
+  END; 
+
+      vRowPrintRequestRcv.CountGMItems   :=   f(pi_Tlg.CountGMItems);
+  DECLARE
+  vRowZGMItem SAPT_ZGMItem%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountGMItems,0)
+    LOOP
+      vRowZGMItem.MATERIAL   :=   f(pi_Tlg.GMItems(i1).MATERIAL);
+      vRowZGMItem.PLANT   :=   f(pi_Tlg.GMItems(i1).PLANT);
+      vRowZGMItem.STGE_LOC   :=   f(pi_Tlg.GMItems(i1).STGE_LOC);
+      vRowZGMItem.BATCH   :=   f(pi_Tlg.GMItems(i1).BATCH);
+      vRowZGMItem.MOVE_TYPE   :=   f(pi_Tlg.GMItems(i1).MOVE_TYPE);
+      vRowZGMItem.STCK_TYPE   :=   f(pi_Tlg.GMItems(i1).STCK_TYPE);
+      vRowZGMItem.SPEC_STOCK   :=   f(pi_Tlg.GMItems(i1).SPEC_STOCK);
+      vRowZGMItem.VENDOR   :=   f(pi_Tlg.GMItems(i1).VENDOR);
+      vRowZGMItem.CUSTOMER   :=   f(pi_Tlg.GMItems(i1).CUSTOMER);
+      vRowZGMItem.SALES_ORD   :=   f(pi_Tlg.GMItems(i1).SALES_ORD);
+      vRowZGMItem.S_ORD_ITEM   :=   f(pi_Tlg.GMItems(i1).S_ORD_ITEM);
+      vRowZGMItem.VAL_TYPE   :=   f(pi_Tlg.GMItems(i1).VAL_TYPE);
+      vRowZGMItem.PO_NUMBER   :=   f(pi_Tlg.GMItems(i1).PO_NUMBER);
+      vRowZGMItem.PO_ITEM   :=   f(pi_Tlg.GMItems(i1).PO_ITEM);
+      vRowZGMItem.NO_MORE_GR   :=   f(pi_Tlg.GMItems(i1).NO_MORE_GR);
+      vRowZGMItem.ITEM_TEXT   :=   f(pi_Tlg.GMItems(i1).ITEM_TEXT);
+      vRowZGMItem.COSTCENTER   :=   f(pi_Tlg.GMItems(i1).COSTCENTER);
+      vRowZGMItem.ORDERID   :=   f(pi_Tlg.GMItems(i1).ORDERID);
+      vRowZGMItem.RESERV_NO   :=   f(pi_Tlg.GMItems(i1).RESERV_NO);
+      vRowZGMItem.RES_ITEM   :=   f(pi_Tlg.GMItems(i1).RES_ITEM);
+      vRowZGMItem.MOVE_MAT   :=   f(pi_Tlg.GMItems(i1).MOVE_MAT);
+      vRowZGMItem.MOVE_PLANT   :=   f(pi_Tlg.GMItems(i1).MOVE_PLANT);
+      vRowZGMItem.MOVE_STLOC   :=   f(pi_Tlg.GMItems(i1).MOVE_STLOC);
+      vRowZGMItem.MOVE_BATCH   :=   f(pi_Tlg.GMItems(i1).MOVE_BATCH);
+      vRowZGMItem.MOVE_VAL_TYPE   :=   f(pi_Tlg.GMItems(i1).MOVE_VAL_TYPE);
+      vRowZGMItem.MVT_IND   :=   f(pi_Tlg.GMItems(i1).MVT_IND);
+      vRowZGMItem.MOVE_REAS   :=   f(pi_Tlg.GMItems(i1).MOVE_REAS);
+      vRowZGMItem.REF_DATE   :=   f(pi_Tlg.GMItems(i1).REF_DATE);
+      vRowZGMItem.ACTIVITY   :=   f(pi_Tlg.GMItems(i1).ACTIVITY);
+      vRowZGMItem.PROD_DATE   :=   f(pi_Tlg.GMItems(i1).PROD_DATE);
+      vRowZGMItem.DELIV_NUMB_TO_SEARCH   :=   f(pi_Tlg.GMItems(i1).DELIV_NUMB_TO_SEARCH);
+      vRowZGMItem.DELIV_ITEM_TO_SEARCH   :=   f(pi_Tlg.GMItems(i1).DELIV_ITEM_TO_SEARCH);
+      vRowZGMItem.VENDRBATCH   :=   f(pi_Tlg.GMItems(i1).VENDRBATCH);
+      vRowZGMItem.SU_PL_STCK_1   :=   f(pi_Tlg.GMItems(i1).SU_PL_STCK_1);
+      vRowZGMItem.ST_UN_QTYY_1_ISO   :=   f(pi_Tlg.GMItems(i1).ST_UN_QTYY_1_ISO);
+      vRowZGMItem.LINE_ID   :=   f(pi_Tlg.GMItems(i1).LINE_ID);
+      vRowZGMItem.QUANTITY   :=   f(pi_Tlg.GMItems(i1).QUANTITY);
+      vRowZGMItem.BASE_UOM   :=   f(pi_Tlg.GMItems(i1).BASE_UOM);
+      vRowZGMItem.BOLNR   :=   f(pi_Tlg.GMItems(i1).BOLNR);
+      vRowZGMItem.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZGMItem.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZGMItem.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZGMItem VALUES vRowZGMItem;
+    END LOOP; 
+  END; 
+
+      vRowPrintRequestRcv.CountBatchChars   :=   f(pi_Tlg.CountBatchChars);
+  DECLARE
+  vRowZBatchChar SAPT_ZBatchChar%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountBatchChars,0)
+    LOOP
+      vRowZBatchChar.MATERIAL   :=   f(pi_Tlg.BatchChars(i1).MATERIAL);
+      vRowZBatchChar.BATCH   :=   f(pi_Tlg.BatchChars(i1).BATCH);
+      vRowZBatchChar.PLANT   :=   f(pi_Tlg.BatchChars(i1).PLANT);
+      vRowZBatchChar.ATNAM   :=   f(pi_Tlg.BatchChars(i1).ATNAM);
+      vRowZBatchChar.ATWRT   :=   f(pi_Tlg.BatchChars(i1).ATWRT);
+      vRowZBatchChar.ATWTB   :=   f(pi_Tlg.BatchChars(i1).ATWTB);
+      vRowZBatchChar.ATNUM   :=   f(pi_Tlg.BatchChars(i1).ATNUM);
+      vRowZBatchChar.ATFLV   :=   f(pi_Tlg.BatchChars(i1).ATFLV);
+      vRowZBatchChar.ATFLB   :=   f(pi_Tlg.BatchChars(i1).ATFLB);
+      vRowZBatchChar.UNIT   :=   f(pi_Tlg.BatchChars(i1).UNIT);
+      vRowZBatchChar.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZBatchChar.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZBatchChar.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZBatchChar VALUES vRowZBatchChar;
+    END LOOP; 
+  END; 
+
+      vRowPrintRequestRcv.TlgMsgId   :=  pi_TlgMsgID;
+      vRowPrintRequestRcv.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowPrintRequestRcv.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_PrintRequestRcv VALUES vRowPrintRequestRcv;
+
+
+END storePrintRequestRcv; -- ================================================
+
+-- =========================================================================
+-- 
+-- PROCEDURE:   storeStockOwnerChgRcv
+-- 
+-- DESCRIPTION: store the information from telegram StockOwnerChgRcv
+--              into related SAPT_tables.
+-- 
+-- HISTORY:     generated
+-- 
+-- @param pi_ControlId   ERP_CONTROL ControlId of the message
+-- @param pi_TlgMsgID    message ID as provided by TCQ for receive
+-- @param pi_TlgEnq_Date enqueue date into TCQ receive of messageStockOwnerChgRcv
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE storeStockOwnerChgRcv( 
+  pi_Tlg         IN tlgSAPxPSIPrj.TStockOwnerChgRcv
+ ,pi_ControlId   IN NUMBER
+ ,pi_TlgMsgID    IN VARCHAR2
+ ,pi_TlgEnq_Date IN DATE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'storeStockOwnerChgRcv';
+  vRowStockOwnerChgRcv SAPT_StockOwnerChgRcv%ROWTYPE;
+  vCOUNT   INT := 0 ;
+  vTlgInfo gloTlg.typTlgInfo := gloTlg.getTlgInfo;
+
+BEGIN
+  DECLARE
+  vRowHeader SAPT_Header%ROWTYPE;
+  BEGIN
+      vRowHeader.TLGNAME   :=   NVL(f(pi_Tlg.Header.TLGNAME), vTlgInfo.TlgType);
+      vRowHeader.TLGID   :=   f(pi_Tlg.Header.TLGID);
+      vRowHeader.DATESEND   :=   f(pi_Tlg.Header.DATESEND);
+      vRowHeader.TIMESEND   :=   f(pi_Tlg.Header.TIMESEND);
+      vRowHeader.SENDER   :=   f(pi_Tlg.Header.SENDER);
+      vRowHeader.RECEIVER   :=   f(pi_Tlg.Header.RECEIVER);
+      vRowHeader.TLGNAMEREF   :=   f(pi_Tlg.Header.TLGNAMEREF);
+      vRowHeader.TLGIDREF   :=   f(pi_Tlg.Header.TLGIDREF);
+      vRowHeader.STATUS   :=   f(pi_Tlg.Header.STATUS);
+      vRowHeader.ERRORID   :=   f(pi_Tlg.Header.ERRORID);
+      vRowHeader.ERRINFO   :=   f(pi_Tlg.Header.ERRINFO);
+      vRowHeader.FREEUSE1   :=   f(pi_Tlg.Header.FREEUSE1);
+      vRowHeader.FREEUSE2   :=   f(pi_Tlg.Header.FREEUSE2);
+      vRowHeader.FREEUSE3   :=   f(pi_Tlg.Header.FREEUSE3);
+      vRowHeader.FREEUSE4   :=   f(pi_Tlg.Header.FREEUSE4);
+      vRowHeader.FREEUSE5   :=   f(pi_Tlg.Header.FREEUSE5);
+      vRowHeader.XCONTROLID   :=   f(pi_Tlg.Header.XCONTROLID);
+      vRowHeader.TlgMsgId   :=  pi_TlgMsgID;
+      vRowHeader.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowHeader.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_Header VALUES vRowHeader;
+  END; 
+
+      vRowStockOwnerChgRcv.CountGMItems   :=   f(pi_Tlg.CountGMItems);
+  DECLARE
+  vRowZGMItem SAPT_ZGMItem%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountGMItems,0)
+    LOOP
+      vRowZGMItem.MATERIAL   :=   f(pi_Tlg.GMItems(i1).MATERIAL);
+      vRowZGMItem.PLANT   :=   f(pi_Tlg.GMItems(i1).PLANT);
+      vRowZGMItem.STGE_LOC   :=   f(pi_Tlg.GMItems(i1).STGE_LOC);
+      vRowZGMItem.BATCH   :=   f(pi_Tlg.GMItems(i1).BATCH);
+      vRowZGMItem.MOVE_TYPE   :=   f(pi_Tlg.GMItems(i1).MOVE_TYPE);
+      vRowZGMItem.STCK_TYPE   :=   f(pi_Tlg.GMItems(i1).STCK_TYPE);
+      vRowZGMItem.SPEC_STOCK   :=   f(pi_Tlg.GMItems(i1).SPEC_STOCK);
+      vRowZGMItem.VENDOR   :=   f(pi_Tlg.GMItems(i1).VENDOR);
+      vRowZGMItem.CUSTOMER   :=   f(pi_Tlg.GMItems(i1).CUSTOMER);
+      vRowZGMItem.SALES_ORD   :=   f(pi_Tlg.GMItems(i1).SALES_ORD);
+      vRowZGMItem.S_ORD_ITEM   :=   f(pi_Tlg.GMItems(i1).S_ORD_ITEM);
+      vRowZGMItem.VAL_TYPE   :=   f(pi_Tlg.GMItems(i1).VAL_TYPE);
+      vRowZGMItem.PO_NUMBER   :=   f(pi_Tlg.GMItems(i1).PO_NUMBER);
+      vRowZGMItem.PO_ITEM   :=   f(pi_Tlg.GMItems(i1).PO_ITEM);
+      vRowZGMItem.NO_MORE_GR   :=   f(pi_Tlg.GMItems(i1).NO_MORE_GR);
+      vRowZGMItem.ITEM_TEXT   :=   f(pi_Tlg.GMItems(i1).ITEM_TEXT);
+      vRowZGMItem.COSTCENTER   :=   f(pi_Tlg.GMItems(i1).COSTCENTER);
+      vRowZGMItem.ORDERID   :=   f(pi_Tlg.GMItems(i1).ORDERID);
+      vRowZGMItem.RESERV_NO   :=   f(pi_Tlg.GMItems(i1).RESERV_NO);
+      vRowZGMItem.RES_ITEM   :=   f(pi_Tlg.GMItems(i1).RES_ITEM);
+      vRowZGMItem.MOVE_MAT   :=   f(pi_Tlg.GMItems(i1).MOVE_MAT);
+      vRowZGMItem.MOVE_PLANT   :=   f(pi_Tlg.GMItems(i1).MOVE_PLANT);
+      vRowZGMItem.MOVE_STLOC   :=   f(pi_Tlg.GMItems(i1).MOVE_STLOC);
+      vRowZGMItem.MOVE_BATCH   :=   f(pi_Tlg.GMItems(i1).MOVE_BATCH);
+      vRowZGMItem.MOVE_VAL_TYPE   :=   f(pi_Tlg.GMItems(i1).MOVE_VAL_TYPE);
+      vRowZGMItem.MVT_IND   :=   f(pi_Tlg.GMItems(i1).MVT_IND);
+      vRowZGMItem.MOVE_REAS   :=   f(pi_Tlg.GMItems(i1).MOVE_REAS);
+      vRowZGMItem.REF_DATE   :=   f(pi_Tlg.GMItems(i1).REF_DATE);
+      vRowZGMItem.ACTIVITY   :=   f(pi_Tlg.GMItems(i1).ACTIVITY);
+      vRowZGMItem.PROD_DATE   :=   f(pi_Tlg.GMItems(i1).PROD_DATE);
+      vRowZGMItem.DELIV_NUMB_TO_SEARCH   :=   f(pi_Tlg.GMItems(i1).DELIV_NUMB_TO_SEARCH);
+      vRowZGMItem.DELIV_ITEM_TO_SEARCH   :=   f(pi_Tlg.GMItems(i1).DELIV_ITEM_TO_SEARCH);
+      vRowZGMItem.VENDRBATCH   :=   f(pi_Tlg.GMItems(i1).VENDRBATCH);
+      vRowZGMItem.SU_PL_STCK_1   :=   f(pi_Tlg.GMItems(i1).SU_PL_STCK_1);
+      vRowZGMItem.ST_UN_QTYY_1_ISO   :=   f(pi_Tlg.GMItems(i1).ST_UN_QTYY_1_ISO);
+      vRowZGMItem.LINE_ID   :=   f(pi_Tlg.GMItems(i1).LINE_ID);
+      vRowZGMItem.QUANTITY   :=   f(pi_Tlg.GMItems(i1).QUANTITY);
+      vRowZGMItem.BASE_UOM   :=   f(pi_Tlg.GMItems(i1).BASE_UOM);
+      vRowZGMItem.BOLNR   :=   f(pi_Tlg.GMItems(i1).BOLNR);
+      vRowZGMItem.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZGMItem.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZGMItem.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZGMItem VALUES vRowZGMItem;
+    END LOOP; 
+  END; 
+
+      vRowStockOwnerChgRcv.CountBatchChars   :=   f(pi_Tlg.CountBatchChars);
+  DECLARE
+  vRowZBatchChar SAPT_ZBatchChar%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountBatchChars,0)
+    LOOP
+      vRowZBatchChar.MATERIAL   :=   f(pi_Tlg.BatchChars(i1).MATERIAL);
+      vRowZBatchChar.BATCH   :=   f(pi_Tlg.BatchChars(i1).BATCH);
+      vRowZBatchChar.PLANT   :=   f(pi_Tlg.BatchChars(i1).PLANT);
+      vRowZBatchChar.ATNAM   :=   f(pi_Tlg.BatchChars(i1).ATNAM);
+      vRowZBatchChar.ATWRT   :=   f(pi_Tlg.BatchChars(i1).ATWRT);
+      vRowZBatchChar.ATWTB   :=   f(pi_Tlg.BatchChars(i1).ATWTB);
+      vRowZBatchChar.ATNUM   :=   f(pi_Tlg.BatchChars(i1).ATNUM);
+      vRowZBatchChar.ATFLV   :=   f(pi_Tlg.BatchChars(i1).ATFLV);
+      vRowZBatchChar.ATFLB   :=   f(pi_Tlg.BatchChars(i1).ATFLB);
+      vRowZBatchChar.UNIT   :=   f(pi_Tlg.BatchChars(i1).UNIT);
+      vRowZBatchChar.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZBatchChar.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZBatchChar.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZBatchChar VALUES vRowZBatchChar;
+    END LOOP; 
+  END; 
+
+      vRowStockOwnerChgRcv.TlgMsgId   :=  pi_TlgMsgID;
+      vRowStockOwnerChgRcv.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowStockOwnerChgRcv.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_StockOwnerChgRcv VALUES vRowStockOwnerChgRcv;
+
+
+END storeStockOwnerChgRcv; -- ================================================
+
+-- =========================================================================
+-- 
+-- PROCEDURE:   storeCoilLoadStatusRcv
+-- 
+-- DESCRIPTION: store the information from telegram CoilLoadStatusRcv
+--              into related SAPT_tables.
+-- 
+-- HISTORY:     generated
+-- 
+-- @param pi_ControlId   ERP_CONTROL ControlId of the message
+-- @param pi_TlgMsgID    message ID as provided by TCQ for receive
+-- @param pi_TlgEnq_Date enqueue date into TCQ receive of messageCoilLoadStatusRcv
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE storeCoilLoadStatusRcv( 
+  pi_Tlg         IN tlgSAPxPSIPrj.TCoilLoadStatusRcv
+ ,pi_ControlId   IN NUMBER
+ ,pi_TlgMsgID    IN VARCHAR2
+ ,pi_TlgEnq_Date IN DATE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'storeCoilLoadStatusRcv';
+  vRowCoilLoadStatusRcv SAPT_CoilLoadStatusRcv%ROWTYPE;
+  vCOUNT   INT := 0 ;
+  vTlgInfo gloTlg.typTlgInfo := gloTlg.getTlgInfo;
+
+BEGIN
+  DECLARE
+  vRowHeader SAPT_Header%ROWTYPE;
+  BEGIN
+      vRowHeader.TLGNAME   :=   NVL(f(pi_Tlg.Header.TLGNAME), vTlgInfo.TlgType);
+      vRowHeader.TLGID   :=   f(pi_Tlg.Header.TLGID);
+      vRowHeader.DATESEND   :=   f(pi_Tlg.Header.DATESEND);
+      vRowHeader.TIMESEND   :=   f(pi_Tlg.Header.TIMESEND);
+      vRowHeader.SENDER   :=   f(pi_Tlg.Header.SENDER);
+      vRowHeader.RECEIVER   :=   f(pi_Tlg.Header.RECEIVER);
+      vRowHeader.TLGNAMEREF   :=   f(pi_Tlg.Header.TLGNAMEREF);
+      vRowHeader.TLGIDREF   :=   f(pi_Tlg.Header.TLGIDREF);
+      vRowHeader.STATUS   :=   f(pi_Tlg.Header.STATUS);
+      vRowHeader.ERRORID   :=   f(pi_Tlg.Header.ERRORID);
+      vRowHeader.ERRINFO   :=   f(pi_Tlg.Header.ERRINFO);
+      vRowHeader.FREEUSE1   :=   f(pi_Tlg.Header.FREEUSE1);
+      vRowHeader.FREEUSE2   :=   f(pi_Tlg.Header.FREEUSE2);
+      vRowHeader.FREEUSE3   :=   f(pi_Tlg.Header.FREEUSE3);
+      vRowHeader.FREEUSE4   :=   f(pi_Tlg.Header.FREEUSE4);
+      vRowHeader.FREEUSE5   :=   f(pi_Tlg.Header.FREEUSE5);
+      vRowHeader.XCONTROLID   :=   f(pi_Tlg.Header.XCONTROLID);
+      vRowHeader.TlgMsgId   :=  pi_TlgMsgID;
+      vRowHeader.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowHeader.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_Header VALUES vRowHeader;
+  END; 
+
+      vRowCoilLoadStatusRcv.CountGMItems   :=   f(pi_Tlg.CountGMItems);
+  DECLARE
+  vRowZGMItem SAPT_ZGMItem%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountGMItems,0)
+    LOOP
+      vRowZGMItem.MATERIAL   :=   f(pi_Tlg.GMItems(i1).MATERIAL);
+      vRowZGMItem.PLANT   :=   f(pi_Tlg.GMItems(i1).PLANT);
+      vRowZGMItem.STGE_LOC   :=   f(pi_Tlg.GMItems(i1).STGE_LOC);
+      vRowZGMItem.BATCH   :=   f(pi_Tlg.GMItems(i1).BATCH);
+      vRowZGMItem.MOVE_TYPE   :=   f(pi_Tlg.GMItems(i1).MOVE_TYPE);
+      vRowZGMItem.STCK_TYPE   :=   f(pi_Tlg.GMItems(i1).STCK_TYPE);
+      vRowZGMItem.SPEC_STOCK   :=   f(pi_Tlg.GMItems(i1).SPEC_STOCK);
+      vRowZGMItem.VENDOR   :=   f(pi_Tlg.GMItems(i1).VENDOR);
+      vRowZGMItem.CUSTOMER   :=   f(pi_Tlg.GMItems(i1).CUSTOMER);
+      vRowZGMItem.SALES_ORD   :=   f(pi_Tlg.GMItems(i1).SALES_ORD);
+      vRowZGMItem.S_ORD_ITEM   :=   f(pi_Tlg.GMItems(i1).S_ORD_ITEM);
+      vRowZGMItem.VAL_TYPE   :=   f(pi_Tlg.GMItems(i1).VAL_TYPE);
+      vRowZGMItem.PO_NUMBER   :=   f(pi_Tlg.GMItems(i1).PO_NUMBER);
+      vRowZGMItem.PO_ITEM   :=   f(pi_Tlg.GMItems(i1).PO_ITEM);
+      vRowZGMItem.NO_MORE_GR   :=   f(pi_Tlg.GMItems(i1).NO_MORE_GR);
+      vRowZGMItem.ITEM_TEXT   :=   f(pi_Tlg.GMItems(i1).ITEM_TEXT);
+      vRowZGMItem.COSTCENTER   :=   f(pi_Tlg.GMItems(i1).COSTCENTER);
+      vRowZGMItem.ORDERID   :=   f(pi_Tlg.GMItems(i1).ORDERID);
+      vRowZGMItem.RESERV_NO   :=   f(pi_Tlg.GMItems(i1).RESERV_NO);
+      vRowZGMItem.RES_ITEM   :=   f(pi_Tlg.GMItems(i1).RES_ITEM);
+      vRowZGMItem.MOVE_MAT   :=   f(pi_Tlg.GMItems(i1).MOVE_MAT);
+      vRowZGMItem.MOVE_PLANT   :=   f(pi_Tlg.GMItems(i1).MOVE_PLANT);
+      vRowZGMItem.MOVE_STLOC   :=   f(pi_Tlg.GMItems(i1).MOVE_STLOC);
+      vRowZGMItem.MOVE_BATCH   :=   f(pi_Tlg.GMItems(i1).MOVE_BATCH);
+      vRowZGMItem.MOVE_VAL_TYPE   :=   f(pi_Tlg.GMItems(i1).MOVE_VAL_TYPE);
+      vRowZGMItem.MVT_IND   :=   f(pi_Tlg.GMItems(i1).MVT_IND);
+      vRowZGMItem.MOVE_REAS   :=   f(pi_Tlg.GMItems(i1).MOVE_REAS);
+      vRowZGMItem.REF_DATE   :=   f(pi_Tlg.GMItems(i1).REF_DATE);
+      vRowZGMItem.ACTIVITY   :=   f(pi_Tlg.GMItems(i1).ACTIVITY);
+      vRowZGMItem.PROD_DATE   :=   f(pi_Tlg.GMItems(i1).PROD_DATE);
+      vRowZGMItem.DELIV_NUMB_TO_SEARCH   :=   f(pi_Tlg.GMItems(i1).DELIV_NUMB_TO_SEARCH);
+      vRowZGMItem.DELIV_ITEM_TO_SEARCH   :=   f(pi_Tlg.GMItems(i1).DELIV_ITEM_TO_SEARCH);
+      vRowZGMItem.VENDRBATCH   :=   f(pi_Tlg.GMItems(i1).VENDRBATCH);
+      vRowZGMItem.SU_PL_STCK_1   :=   f(pi_Tlg.GMItems(i1).SU_PL_STCK_1);
+      vRowZGMItem.ST_UN_QTYY_1_ISO   :=   f(pi_Tlg.GMItems(i1).ST_UN_QTYY_1_ISO);
+      vRowZGMItem.LINE_ID   :=   f(pi_Tlg.GMItems(i1).LINE_ID);
+      vRowZGMItem.QUANTITY   :=   f(pi_Tlg.GMItems(i1).QUANTITY);
+      vRowZGMItem.BASE_UOM   :=   f(pi_Tlg.GMItems(i1).BASE_UOM);
+      vRowZGMItem.BOLNR   :=   f(pi_Tlg.GMItems(i1).BOLNR);
+      vRowZGMItem.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZGMItem.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZGMItem.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZGMItem VALUES vRowZGMItem;
+    END LOOP; 
+  END; 
+
+      vRowCoilLoadStatusRcv.CountBatchChars   :=   f(pi_Tlg.CountBatchChars);
+  DECLARE
+  vRowZBatchChar SAPT_ZBatchChar%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountBatchChars,0)
+    LOOP
+      vRowZBatchChar.MATERIAL   :=   f(pi_Tlg.BatchChars(i1).MATERIAL);
+      vRowZBatchChar.BATCH   :=   f(pi_Tlg.BatchChars(i1).BATCH);
+      vRowZBatchChar.PLANT   :=   f(pi_Tlg.BatchChars(i1).PLANT);
+      vRowZBatchChar.ATNAM   :=   f(pi_Tlg.BatchChars(i1).ATNAM);
+      vRowZBatchChar.ATWRT   :=   f(pi_Tlg.BatchChars(i1).ATWRT);
+      vRowZBatchChar.ATWTB   :=   f(pi_Tlg.BatchChars(i1).ATWTB);
+      vRowZBatchChar.ATNUM   :=   f(pi_Tlg.BatchChars(i1).ATNUM);
+      vRowZBatchChar.ATFLV   :=   f(pi_Tlg.BatchChars(i1).ATFLV);
+      vRowZBatchChar.ATFLB   :=   f(pi_Tlg.BatchChars(i1).ATFLB);
+      vRowZBatchChar.UNIT   :=   f(pi_Tlg.BatchChars(i1).UNIT);
+      vRowZBatchChar.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZBatchChar.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZBatchChar.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZBatchChar VALUES vRowZBatchChar;
+    END LOOP; 
+  END; 
+
+      vRowCoilLoadStatusRcv.TlgMsgId   :=  pi_TlgMsgID;
+      vRowCoilLoadStatusRcv.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowCoilLoadStatusRcv.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_CoilLoadStatusRcv VALUES vRowCoilLoadStatusRcv;
+
+
+END storeCoilLoadStatusRcv; -- ================================================
+
+-- =========================================================================
+-- 
+-- PROCEDURE:   storeCoilShipmentRcv
+-- 
+-- DESCRIPTION: store the information from telegram CoilShipmentRcv
+--              into related SAPT_tables.
+-- 
+-- HISTORY:     generated
+-- 
+-- @param pi_ControlId   ERP_CONTROL ControlId of the message
+-- @param pi_TlgMsgID    message ID as provided by TCQ for receive
+-- @param pi_TlgEnq_Date enqueue date into TCQ receive of messageCoilShipmentRcv
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE storeCoilShipmentRcv( 
+  pi_Tlg         IN tlgSAPxPSIPrj.TCoilShipmentRcv
+ ,pi_ControlId   IN NUMBER
+ ,pi_TlgMsgID    IN VARCHAR2
+ ,pi_TlgEnq_Date IN DATE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'storeCoilShipmentRcv';
+  vRowCoilShipmentRcv SAPT_CoilShipmentRcv%ROWTYPE;
+  vCOUNT   INT := 0 ;
+  vTlgInfo gloTlg.typTlgInfo := gloTlg.getTlgInfo;
+
+BEGIN
+  DECLARE
+  vRowHeader SAPT_Header%ROWTYPE;
+  BEGIN
+      vRowHeader.TLGNAME   :=   NVL(f(pi_Tlg.Header.TLGNAME), vTlgInfo.TlgType);
+      vRowHeader.TLGID   :=   f(pi_Tlg.Header.TLGID);
+      vRowHeader.DATESEND   :=   f(pi_Tlg.Header.DATESEND);
+      vRowHeader.TIMESEND   :=   f(pi_Tlg.Header.TIMESEND);
+      vRowHeader.SENDER   :=   f(pi_Tlg.Header.SENDER);
+      vRowHeader.RECEIVER   :=   f(pi_Tlg.Header.RECEIVER);
+      vRowHeader.TLGNAMEREF   :=   f(pi_Tlg.Header.TLGNAMEREF);
+      vRowHeader.TLGIDREF   :=   f(pi_Tlg.Header.TLGIDREF);
+      vRowHeader.STATUS   :=   f(pi_Tlg.Header.STATUS);
+      vRowHeader.ERRORID   :=   f(pi_Tlg.Header.ERRORID);
+      vRowHeader.ERRINFO   :=   f(pi_Tlg.Header.ERRINFO);
+      vRowHeader.FREEUSE1   :=   f(pi_Tlg.Header.FREEUSE1);
+      vRowHeader.FREEUSE2   :=   f(pi_Tlg.Header.FREEUSE2);
+      vRowHeader.FREEUSE3   :=   f(pi_Tlg.Header.FREEUSE3);
+      vRowHeader.FREEUSE4   :=   f(pi_Tlg.Header.FREEUSE4);
+      vRowHeader.FREEUSE5   :=   f(pi_Tlg.Header.FREEUSE5);
+      vRowHeader.XCONTROLID   :=   f(pi_Tlg.Header.XCONTROLID);
+      vRowHeader.TlgMsgId   :=  pi_TlgMsgID;
+      vRowHeader.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowHeader.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_Header VALUES vRowHeader;
+  END; 
+
+      vRowCoilShipmentRcv.CountGMItems   :=   f(pi_Tlg.CountGMItems);
+  DECLARE
+  vRowZGMItem SAPT_ZGMItem%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountGMItems,0)
+    LOOP
+      vRowZGMItem.MATERIAL   :=   f(pi_Tlg.GMItems(i1).MATERIAL);
+      vRowZGMItem.PLANT   :=   f(pi_Tlg.GMItems(i1).PLANT);
+      vRowZGMItem.STGE_LOC   :=   f(pi_Tlg.GMItems(i1).STGE_LOC);
+      vRowZGMItem.BATCH   :=   f(pi_Tlg.GMItems(i1).BATCH);
+      vRowZGMItem.MOVE_TYPE   :=   f(pi_Tlg.GMItems(i1).MOVE_TYPE);
+      vRowZGMItem.STCK_TYPE   :=   f(pi_Tlg.GMItems(i1).STCK_TYPE);
+      vRowZGMItem.SPEC_STOCK   :=   f(pi_Tlg.GMItems(i1).SPEC_STOCK);
+      vRowZGMItem.VENDOR   :=   f(pi_Tlg.GMItems(i1).VENDOR);
+      vRowZGMItem.CUSTOMER   :=   f(pi_Tlg.GMItems(i1).CUSTOMER);
+      vRowZGMItem.SALES_ORD   :=   f(pi_Tlg.GMItems(i1).SALES_ORD);
+      vRowZGMItem.S_ORD_ITEM   :=   f(pi_Tlg.GMItems(i1).S_ORD_ITEM);
+      vRowZGMItem.VAL_TYPE   :=   f(pi_Tlg.GMItems(i1).VAL_TYPE);
+      vRowZGMItem.PO_NUMBER   :=   f(pi_Tlg.GMItems(i1).PO_NUMBER);
+      vRowZGMItem.PO_ITEM   :=   f(pi_Tlg.GMItems(i1).PO_ITEM);
+      vRowZGMItem.NO_MORE_GR   :=   f(pi_Tlg.GMItems(i1).NO_MORE_GR);
+      vRowZGMItem.ITEM_TEXT   :=   f(pi_Tlg.GMItems(i1).ITEM_TEXT);
+      vRowZGMItem.COSTCENTER   :=   f(pi_Tlg.GMItems(i1).COSTCENTER);
+      vRowZGMItem.ORDERID   :=   f(pi_Tlg.GMItems(i1).ORDERID);
+      vRowZGMItem.RESERV_NO   :=   f(pi_Tlg.GMItems(i1).RESERV_NO);
+      vRowZGMItem.RES_ITEM   :=   f(pi_Tlg.GMItems(i1).RES_ITEM);
+      vRowZGMItem.MOVE_MAT   :=   f(pi_Tlg.GMItems(i1).MOVE_MAT);
+      vRowZGMItem.MOVE_PLANT   :=   f(pi_Tlg.GMItems(i1).MOVE_PLANT);
+      vRowZGMItem.MOVE_STLOC   :=   f(pi_Tlg.GMItems(i1).MOVE_STLOC);
+      vRowZGMItem.MOVE_BATCH   :=   f(pi_Tlg.GMItems(i1).MOVE_BATCH);
+      vRowZGMItem.MOVE_VAL_TYPE   :=   f(pi_Tlg.GMItems(i1).MOVE_VAL_TYPE);
+      vRowZGMItem.MVT_IND   :=   f(pi_Tlg.GMItems(i1).MVT_IND);
+      vRowZGMItem.MOVE_REAS   :=   f(pi_Tlg.GMItems(i1).MOVE_REAS);
+      vRowZGMItem.REF_DATE   :=   f(pi_Tlg.GMItems(i1).REF_DATE);
+      vRowZGMItem.ACTIVITY   :=   f(pi_Tlg.GMItems(i1).ACTIVITY);
+      vRowZGMItem.PROD_DATE   :=   f(pi_Tlg.GMItems(i1).PROD_DATE);
+      vRowZGMItem.DELIV_NUMB_TO_SEARCH   :=   f(pi_Tlg.GMItems(i1).DELIV_NUMB_TO_SEARCH);
+      vRowZGMItem.DELIV_ITEM_TO_SEARCH   :=   f(pi_Tlg.GMItems(i1).DELIV_ITEM_TO_SEARCH);
+      vRowZGMItem.VENDRBATCH   :=   f(pi_Tlg.GMItems(i1).VENDRBATCH);
+      vRowZGMItem.SU_PL_STCK_1   :=   f(pi_Tlg.GMItems(i1).SU_PL_STCK_1);
+      vRowZGMItem.ST_UN_QTYY_1_ISO   :=   f(pi_Tlg.GMItems(i1).ST_UN_QTYY_1_ISO);
+      vRowZGMItem.LINE_ID   :=   f(pi_Tlg.GMItems(i1).LINE_ID);
+      vRowZGMItem.QUANTITY   :=   f(pi_Tlg.GMItems(i1).QUANTITY);
+      vRowZGMItem.BASE_UOM   :=   f(pi_Tlg.GMItems(i1).BASE_UOM);
+      vRowZGMItem.BOLNR   :=   f(pi_Tlg.GMItems(i1).BOLNR);
+      vRowZGMItem.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZGMItem.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZGMItem.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZGMItem VALUES vRowZGMItem;
+    END LOOP; 
+  END; 
+
+      vRowCoilShipmentRcv.CountBatchChars   :=   f(pi_Tlg.CountBatchChars);
+  DECLARE
+  vRowZBatchChar SAPT_ZBatchChar%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountBatchChars,0)
+    LOOP
+      vRowZBatchChar.MATERIAL   :=   f(pi_Tlg.BatchChars(i1).MATERIAL);
+      vRowZBatchChar.BATCH   :=   f(pi_Tlg.BatchChars(i1).BATCH);
+      vRowZBatchChar.PLANT   :=   f(pi_Tlg.BatchChars(i1).PLANT);
+      vRowZBatchChar.ATNAM   :=   f(pi_Tlg.BatchChars(i1).ATNAM);
+      vRowZBatchChar.ATWRT   :=   f(pi_Tlg.BatchChars(i1).ATWRT);
+      vRowZBatchChar.ATWTB   :=   f(pi_Tlg.BatchChars(i1).ATWTB);
+      vRowZBatchChar.ATNUM   :=   f(pi_Tlg.BatchChars(i1).ATNUM);
+      vRowZBatchChar.ATFLV   :=   f(pi_Tlg.BatchChars(i1).ATFLV);
+      vRowZBatchChar.ATFLB   :=   f(pi_Tlg.BatchChars(i1).ATFLB);
+      vRowZBatchChar.UNIT   :=   f(pi_Tlg.BatchChars(i1).UNIT);
+      vRowZBatchChar.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZBatchChar.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZBatchChar.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZBatchChar VALUES vRowZBatchChar;
+    END LOOP; 
+  END; 
+
+      vRowCoilShipmentRcv.TlgMsgId   :=  pi_TlgMsgID;
+      vRowCoilShipmentRcv.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowCoilShipmentRcv.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_CoilShipmentRcv VALUES vRowCoilShipmentRcv;
+
+
+END storeCoilShipmentRcv; -- ================================================
+
+-- =========================================================================
+-- 
+-- PROCEDURE:   storeMatAnnounceRcv
+-- 
+-- DESCRIPTION: store the information from telegram MatAnnounceRcv
+--              into related SAPT_tables.
+-- 
+-- HISTORY:     generated
+-- 
+-- @param pi_ControlId   ERP_CONTROL ControlId of the message
+-- @param pi_TlgMsgID    message ID as provided by TCQ for receive
+-- @param pi_TlgEnq_Date enqueue date into TCQ receive of messageMatAnnounceRcv
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE storeMatAnnounceRcv( 
+  pi_Tlg         IN tlgSAPxPSIPrj.TMatAnnounceRcv
+ ,pi_ControlId   IN NUMBER
+ ,pi_TlgMsgID    IN VARCHAR2
+ ,pi_TlgEnq_Date IN DATE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'storeMatAnnounceRcv';
+  vRowMatAnnounceRcv SAPT_MatAnnounceRcv%ROWTYPE;
+  vCOUNT   INT := 0 ;
+  vTlgInfo gloTlg.typTlgInfo := gloTlg.getTlgInfo;
+
+BEGIN
+  DECLARE
+  vRowHeader SAPT_Header%ROWTYPE;
+  BEGIN
+      vRowHeader.TLGNAME   :=   NVL(f(pi_Tlg.Header.TLGNAME), vTlgInfo.TlgType);
+      vRowHeader.TLGID   :=   f(pi_Tlg.Header.TLGID);
+      vRowHeader.DATESEND   :=   f(pi_Tlg.Header.DATESEND);
+      vRowHeader.TIMESEND   :=   f(pi_Tlg.Header.TIMESEND);
+      vRowHeader.SENDER   :=   f(pi_Tlg.Header.SENDER);
+      vRowHeader.RECEIVER   :=   f(pi_Tlg.Header.RECEIVER);
+      vRowHeader.TLGNAMEREF   :=   f(pi_Tlg.Header.TLGNAMEREF);
+      vRowHeader.TLGIDREF   :=   f(pi_Tlg.Header.TLGIDREF);
+      vRowHeader.STATUS   :=   f(pi_Tlg.Header.STATUS);
+      vRowHeader.ERRORID   :=   f(pi_Tlg.Header.ERRORID);
+      vRowHeader.ERRINFO   :=   f(pi_Tlg.Header.ERRINFO);
+      vRowHeader.FREEUSE1   :=   f(pi_Tlg.Header.FREEUSE1);
+      vRowHeader.FREEUSE2   :=   f(pi_Tlg.Header.FREEUSE2);
+      vRowHeader.FREEUSE3   :=   f(pi_Tlg.Header.FREEUSE3);
+      vRowHeader.FREEUSE4   :=   f(pi_Tlg.Header.FREEUSE4);
+      vRowHeader.FREEUSE5   :=   f(pi_Tlg.Header.FREEUSE5);
+      vRowHeader.XCONTROLID   :=   f(pi_Tlg.Header.XCONTROLID);
+      vRowHeader.TlgMsgId   :=  pi_TlgMsgID;
+      vRowHeader.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowHeader.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_Header VALUES vRowHeader;
+  END; 
+
+      vRowMatAnnounceRcv.CountAnnounceItems   :=   f(pi_Tlg.CountAnnounceItems);
+  DECLARE
+  vRowZMatAnnounceItem SAPT_ZMatAnnounceItem%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountAnnounceItems,0)
+    LOOP
+      vRowZMatAnnounceItem.MOVE_TYPE   :=   f(pi_Tlg.AnnounceItems(i1).MOVE_TYPE);
+      vRowZMatAnnounceItem.MATERIAL   :=   f(pi_Tlg.AnnounceItems(i1).MATERIAL);
+      vRowZMatAnnounceItem.BATCH   :=   f(pi_Tlg.AnnounceItems(i1).BATCH);
+      vRowZMatAnnounceItem.PLANT   :=   f(pi_Tlg.AnnounceItems(i1).PLANT);
+      vRowZMatAnnounceItem.STGE_LOC   :=   f(pi_Tlg.AnnounceItems(i1).STGE_LOC);
+      vRowZMatAnnounceItem.STCK_TYPE   :=   f(pi_Tlg.AnnounceItems(i1).STCK_TYPE);
+      vRowZMatAnnounceItem.SPEC_STOCK   :=   f(pi_Tlg.AnnounceItems(i1).SPEC_STOCK);
+      vRowZMatAnnounceItem.MATERIAL_TYPE   :=   f(pi_Tlg.AnnounceItems(i1).MATERIAL_TYPE);
+      vRowZMatAnnounceItem.CUSTOMER   :=   f(pi_Tlg.AnnounceItems(i1).CUSTOMER);
+      vRowZMatAnnounceItem.SALES_ORDER   :=   f(pi_Tlg.AnnounceItems(i1).SALES_ORDER);
+      vRowZMatAnnounceItem.SALES_ORDER_ITEM   :=   f(pi_Tlg.AnnounceItems(i1).SALES_ORDER_ITEM);
+      vRowZMatAnnounceItem.VENDOR   :=   f(pi_Tlg.AnnounceItems(i1).VENDOR);
+      vRowZMatAnnounceItem.PURCH_ORDER_NUMBER   :=   f(pi_Tlg.AnnounceItems(i1).PURCH_ORDER_NUMBER);
+      vRowZMatAnnounceItem.PURCH_ORDER_ITEM   :=   f(pi_Tlg.AnnounceItems(i1).PURCH_ORDER_ITEM);
+      vRowZMatAnnounceItem.QUANTITY   :=   f(pi_Tlg.AnnounceItems(i1).QUANTITY);
+      vRowZMatAnnounceItem.BASE_UOM   :=   f(pi_Tlg.AnnounceItems(i1).BASE_UOM);
+      vRowZMatAnnounceItem.SHIPPING_DATE   :=   f(pi_Tlg.AnnounceItems(i1).SHIPPING_DATE);
+      vRowZMatAnnounceItem.SHIPPING_TIME   :=   f(pi_Tlg.AnnounceItems(i1).SHIPPING_TIME);
+      vRowZMatAnnounceItem.PLANNED_ARRIVAL_DATE   :=   f(pi_Tlg.AnnounceItems(i1).PLANNED_ARRIVAL_DATE);
+      vRowZMatAnnounceItem.DELIVERYNUMBER   :=   f(pi_Tlg.AnnounceItems(i1).DELIVERYNUMBER);
+      vRowZMatAnnounceItem.DELIVERYITEM   :=   f(pi_Tlg.AnnounceItems(i1).DELIVERYITEM);
+      vRowZMatAnnounceItem.ORDER_NUMBER   :=   f(pi_Tlg.AnnounceItems(i1).ORDER_NUMBER);
+      vRowZMatAnnounceItem.OPERATION_NUMBER   :=   f(pi_Tlg.AnnounceItems(i1).OPERATION_NUMBER);
+      vRowZMatAnnounceItem.MEANSOFTRANSPORT   :=   f(pi_Tlg.AnnounceItems(i1).MEANSOFTRANSPORT);
+      vRowZMatAnnounceItem.MEANSOFTRANSPTYPE   :=   f(pi_Tlg.AnnounceItems(i1).MEANSOFTRANSPTYPE);
+      vRowZMatAnnounceItem.PSIFIELD   :=   f(pi_Tlg.AnnounceItems(i1).PSIFIELD);
+      vRowZMatAnnounceItem.PSIROW   :=   f(pi_Tlg.AnnounceItems(i1).PSIROW);
+      vRowZMatAnnounceItem.PSISLOT   :=   f(pi_Tlg.AnnounceItems(i1).PSISLOT);
+      vRowZMatAnnounceItem.PSILAYERNR   :=   f(pi_Tlg.AnnounceItems(i1).PSILAYERNR);
+      vRowZMatAnnounceItem.PSILAYERFROMBOTTOM   :=   f(pi_Tlg.AnnounceItems(i1).PSILAYERFROMBOTTOM);
+      vRowZMatAnnounceItem.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZMatAnnounceItem.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZMatAnnounceItem.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZMatAnnounceItem VALUES vRowZMatAnnounceItem;
+    END LOOP; 
+  END; 
+
+      vRowMatAnnounceRcv.CountMatBatchChars   :=   f(pi_Tlg.CountMatBatchChars);
+  DECLARE
+  vRowZMatBatchChar SAPT_ZMatBatchChar%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountMatBatchChars,0)
+    LOOP
+      vRowZMatBatchChar.MATERIAL   :=   f(pi_Tlg.MatBatchChars(i1).MATERIAL);
+      vRowZMatBatchChar.BATCH   :=   f(pi_Tlg.MatBatchChars(i1).BATCH);
+      vRowZMatBatchChar.DELIVERYNUMBER   :=   f(pi_Tlg.MatBatchChars(i1).DELIVERYNUMBER);
+      vRowZMatBatchChar.DELIVERYITEM   :=   f(pi_Tlg.MatBatchChars(i1).DELIVERYITEM);
+      vRowZMatBatchChar.PLANT   :=   f(pi_Tlg.MatBatchChars(i1).PLANT);
+      vRowZMatBatchChar.ATNAM   :=   f(pi_Tlg.MatBatchChars(i1).ATNAM);
+      vRowZMatBatchChar.ATWRT   :=   f(pi_Tlg.MatBatchChars(i1).ATWRT);
+      vRowZMatBatchChar.ATWTB   :=   f(pi_Tlg.MatBatchChars(i1).ATWTB);
+      vRowZMatBatchChar.ATNUM   :=   f(pi_Tlg.MatBatchChars(i1).ATNUM);
+      vRowZMatBatchChar.ATFLV   :=   f(pi_Tlg.MatBatchChars(i1).ATFLV);
+      vRowZMatBatchChar.ATFLB   :=   f(pi_Tlg.MatBatchChars(i1).ATFLB);
+      vRowZMatBatchChar.UNIT   :=   f(pi_Tlg.MatBatchChars(i1).UNIT);
+      vRowZMatBatchChar.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZMatBatchChar.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZMatBatchChar.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZMatBatchChar VALUES vRowZMatBatchChar;
+    END LOOP; 
+  END; 
+
+      vRowMatAnnounceRcv.CountDefects   :=   f(pi_Tlg.CountDefects);
+  DECLARE
+  vRowZDefectRcv SAPT_ZDefectRcv%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountDefects,0)
+    LOOP
+      vRowZDefectRcv.MATERIAL   :=   f(pi_Tlg.Defects(i1).MATERIAL);
+      vRowZDefectRcv.BATCH   :=   f(pi_Tlg.Defects(i1).BATCH);
+      vRowZDefectRcv.PLANT   :=   f(pi_Tlg.Defects(i1).PLANT);
+      vRowZDefectRcv.COUNT_DEFECT   :=   f(pi_Tlg.Defects(i1).COUNT_DEFECT);
+      vRowZDefectRcv.FEKAT   :=   f(pi_Tlg.Defects(i1).FEKAT);
+      vRowZDefectRcv.FEGRP   :=   f(pi_Tlg.Defects(i1).FEGRP);
+      vRowZDefectRcv.FECOD   :=   f(pi_Tlg.Defects(i1).FECOD);
+      vRowZDefectRcv.DEFECTVAL   :=   f(pi_Tlg.Defects(i1).DEFECTVAL);
+      vRowZDefectRcv.XPOS_START   :=   f(pi_Tlg.Defects(i1).XPOS_START);
+      vRowZDefectRcv.XPOS_END   :=   f(pi_Tlg.Defects(i1).XPOS_END);
+      vRowZDefectRcv.YPOS_START   :=   f(pi_Tlg.Defects(i1).YPOS_START);
+      vRowZDefectRcv.YPOS_END   :=   f(pi_Tlg.Defects(i1).YPOS_END);
+      vRowZDefectRcv.REMARK   :=   f(pi_Tlg.Defects(i1).REMARK);
+      vRowZDefectRcv.CountDefectChars   :=   f(pi_Tlg.Defects(i1).CountDefectChars);
+  DECLARE
+  vRowZDefectChars SAPT_ZDefectChars%ROWTYPE;
+  BEGIN
+    FOR i2 IN 1 .. NVL(pi_Tlg.Defects(i1).CountDefectChars,0)
+    LOOP
+      vRowZDefectChars.MATERIAL   :=   f(pi_Tlg.Defects(i1).DefectChars(i2).MATERIAL);
+      vRowZDefectChars.BATCH   :=   f(pi_Tlg.Defects(i1).DefectChars(i2).BATCH);
+      vRowZDefectChars.PLANT   :=   f(pi_Tlg.Defects(i1).DefectChars(i2).PLANT);
+      vRowZDefectChars.COUNT_DEFECT   :=   f(pi_Tlg.Defects(i1).DefectChars(i2).COUNT_DEFECT);
+      vRowZDefectChars.FEKAT   :=   f(pi_Tlg.Defects(i1).DefectChars(i2).FEKAT);
+      vRowZDefectChars.FEGRP   :=   f(pi_Tlg.Defects(i1).DefectChars(i2).FEGRP);
+      vRowZDefectChars.FECOD   :=   f(pi_Tlg.Defects(i1).DefectChars(i2).FECOD);
+      vRowZDefectChars.DEFECTVAL   :=   f(pi_Tlg.Defects(i1).DefectChars(i2).DEFECTVAL);
+      vRowZDefectChars.XPOS_START   :=   f(pi_Tlg.Defects(i1).DefectChars(i2).XPOS_START);
+      vRowZDefectChars.XPOS_END   :=   f(pi_Tlg.Defects(i1).DefectChars(i2).XPOS_END);
+      vRowZDefectChars.YPOS_START   :=   f(pi_Tlg.Defects(i1).DefectChars(i2).YPOS_START);
+      vRowZDefectChars.YPOS_END   :=   f(pi_Tlg.Defects(i1).DefectChars(i2).YPOS_END);
+      vRowZDefectChars.ATNAM   :=   f(pi_Tlg.Defects(i1).DefectChars(i2).ATNAM);
+      vRowZDefectChars.ATWRT   :=   f(pi_Tlg.Defects(i1).DefectChars(i2).ATWRT);
+      vRowZDefectChars.ATWTB   :=   f(pi_Tlg.Defects(i1).DefectChars(i2).ATWTB);
+      vRowZDefectChars.ATNUM   :=   f(pi_Tlg.Defects(i1).DefectChars(i2).ATNUM);
+      vRowZDefectChars.ATFLV   :=   f(pi_Tlg.Defects(i1).DefectChars(i2).ATFLV);
+      vRowZDefectChars.ATFLB   :=   f(pi_Tlg.Defects(i1).DefectChars(i2).ATFLB);
+      vRowZDefectChars.REMARK   :=   f(pi_Tlg.Defects(i1).DefectChars(i2).REMARK);
+      vRowZDefectChars.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZDefectChars.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZDefectChars.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZDefectChars VALUES vRowZDefectChars;
+    END LOOP; 
+  END; 
+
+      vRowZDefectRcv.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZDefectRcv.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZDefectRcv.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZDefectRcv VALUES vRowZDefectRcv;
+    END LOOP; 
+  END; 
+
+      vRowMatAnnounceRcv.CountMatAnalysis   :=   f(pi_Tlg.CountMatAnalysis);
+  DECLARE
+  vRowZMatAnalysis SAPT_ZMatAnalysis%ROWTYPE;
+  BEGIN
+    FOR i1 IN 1 .. NVL(pi_Tlg.CountMatAnalysis,0)
+    LOOP
+      vRowZMatAnalysis.MATERIAL   :=   f(pi_Tlg.MatAnalysis(i1).MATERIAL);
+      vRowZMatAnalysis.BATCH   :=   f(pi_Tlg.MatAnalysis(i1).BATCH);
+      vRowZMatAnalysis.PLANT   :=   f(pi_Tlg.MatAnalysis(i1).PLANT);
+      vRowZMatAnalysis.vElement   :=   f(pi_Tlg.MatAnalysis(i1).vElement);
+      vRowZMatAnalysis.VALMAX   :=   f(pi_Tlg.MatAnalysis(i1).VALMAX);
+      vRowZMatAnalysis.VALAIM   :=   f(pi_Tlg.MatAnalysis(i1).VALAIM);
+      vRowZMatAnalysis.VALMIN   :=   f(pi_Tlg.MatAnalysis(i1).VALMIN);
+      vRowZMatAnalysis.VALAVG   :=   f(pi_Tlg.MatAnalysis(i1).VALAVG);
+      vRowZMatAnalysis.TlgMsgId   :=  pi_TlgMsgID;
+      vRowZMatAnalysis.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowZMatAnalysis.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_ZMatAnalysis VALUES vRowZMatAnalysis;
+    END LOOP; 
+  END; 
+
+      vRowMatAnnounceRcv.TlgMsgId   :=  pi_TlgMsgID;
+      vRowMatAnnounceRcv.TlgEnqDate :=  NVL(pi_TlgEnq_Date, SYSDATE);
+      vRowMatAnnounceRcv.ControlId  :=  pi_ControlId;
+
+      -- insert 
+      INSERT INTO SAPT_MatAnnounceRcv VALUES vRowMatAnnounceRcv;
+
+
+END storeMatAnnounceRcv; -- ================================================
+
+
+-- =========================================================================
+END tlgSAPStoreForRcvPrj;

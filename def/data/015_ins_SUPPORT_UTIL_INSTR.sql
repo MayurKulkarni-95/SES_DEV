@@ -1,0 +1,48 @@
+SET DEFINE OFF;
+
+Insert into SUPPORT_UTIL_INSTR (SUPPORT_UTIL_INSTR_ID,SUPPORT_UTIL_INSTR_SHORT_DESC,SUPPORT_UTIL_INSTR_LONG_DESC,SUPPORT_UTIL_EMAIL_ADDR_TEXT,PRE_TABLE_TEXT,POST_TABLE_TEXT,EMAIL_SUBJECT_TEXT,QUERY_TEXT,ACTV_FLG,GLO_TIMER_NAME) values (101,'EDI Processing Time Check','Check for messages in the EDI queue that have a processing time larger than 20s','MESFinishingSupport@HAMILTON.DOFASCO.CA;ed.de.groot@arcelormittal.com;mark.kita@arcelormittal.com','The following messages have long processing times.
+The daycall person should investigate and submit an incident for any correction that is required.','Some possible reasons for the long processing times are:
+- DBMQ Bridge or ARB Process error (Contact Integration)
+- Locks on the database (Contact DBA)','PSI-Warning: Large EDI Queue Processing Time','SELECT Q "Queue Name", MSGID as "Message ID", MSGTYPE as "Message Type", PROCESSING_TIME/1000 as "Processing Time(s)", TO_CHAR(ENQ_TIME, ''DD-MON-YY HH24:MI:SS'') as "Enqueue Time" FROM (
+SELECT ''TCQ_EDI_R'' Q, MSGID, MSGTYPE, PROCESSING_TIME, ENQ_TIME FROM TCQ_EDI_R WHERE PROCESSING_TIME > 20000 AND ENQ_TIME >= SYSDATE-1
+UNION ALL
+SELECT ''TCQ_EDI_S'' Q, MSGID,MSGTYPE, PROCESSING_TIME, ENQ_TIME FROM TCQ_EDI_S WHERE PROCESSING_TIME > 20000 AND ENQ_TIME >= SYSDATE-1
+UNION ALL
+SELECT ''TCQ_EDIHOLD_R'' Q, MSGID,MSGTYPE, PROCESSING_TIME, ENQ_TIME FROM TCQ_EDIHOLD_R WHERE PROCESSING_TIME > 20000 AND ENQ_TIME >= SYSDATE-1
+UNION ALL
+SELECT ''TCQ_EDIRPT_R'' Q, MSGID,MSGTYPE, PROCESSING_TIME, ENQ_TIME FROM TCQ_EDIRPT_R WHERE PROCESSING_TIME > 20000 AND ENQ_TIME >= SYSDATE-1
+ORDER BY ENQ_TIME)','N','CHECKSUPPORTUTIL');
+
+Insert into SUPPORT_UTIL_INSTR (SUPPORT_UTIL_INSTR_ID,SUPPORT_UTIL_INSTR_SHORT_DESC,SUPPORT_UTIL_INSTR_LONG_DESC,SUPPORT_UTIL_EMAIL_ADDR_TEXT,PRE_TABLE_TEXT,POST_TABLE_TEXT,EMAIL_SUBJECT_TEXT,QUERY_TEXT,ACTV_FLG,GLO_TIMER_NAME) values (102,'EDI Queue Depth Check','Check for messages in the EDI queue that have a queue depth larger than 10','MESFinishingSupport@HAMILTON.DOFASCO.CA','The following queues have a large queue depth.
+The daycall person should investigate and submit an incident for any correction that is required.',null,'PSI-Warning: EDI Queue Depth','SELECT ''TCQ_EDI_R'' as "Queue Name", COUNT(STATE) as "Queue Depth" FROM TCQ_EDI_R WHERE STATE = 1 AND ENQ_TIME < (SYSDATE - INTERVAL ''15'' MINUTE) HAVING COUNT(STATE) >= 10
+UNION ALL
+SELECT ''TCQ_EDI_S'', COUNT(STATE) FROM TCQ_EDI_S WHERE STATE = 1 AND ENQ_TIME < (SYSDATE - INTERVAL ''15'' MINUTE) HAVING COUNT(STATE) >= 10
+UNION ALL
+SELECT ''TCQ_EDIHOLD_R'', COUNT(STATE) FROM TCQ_EDIHOLD_R WHERE STATE = 1 AND ENQ_TIME < (SYSDATE - INTERVAL ''15'' MINUTE) HAVING COUNT(STATE) >= 10
+UNION ALL
+SELECT ''TCQ_EDIRPT_R'', COUNT(STATE) FROM TCQ_EDIRPT_R WHERE STATE = 1 AND ENQ_TIME < (SYSDATE - INTERVAL ''15'' MINUTE) HAVING COUNT(STATE) >= 10','N','QUEUEDEPTHCHECK');
+
+Insert into SUPPORT_UTIL_INSTR (SUPPORT_UTIL_INSTR_ID,SUPPORT_UTIL_INSTR_SHORT_DESC,SUPPORT_UTIL_INSTR_LONG_DESC,SUPPORT_UTIL_EMAIL_ADDR_TEXT,PRE_TABLE_TEXT,POST_TABLE_TEXT,EMAIL_SUBJECT_TEXT,QUERY_TEXT,ACTV_FLG,GLO_TIMER_NAME) values (103,'EDI Force Post Report 1','EDI Force Post Report 1','DOF-CentralShippingDataIntegrity@HAMILTON.DOFASCO.CA;jim.howe@arcelormittal.com;matthew.romano@arcelormittal.com;MESFinishingSupport@HAMILTON.DOFASCO.CA','Please see below EDI 870PR Force Posts for monthly reconciliation audit. ',null,'EDI Force Post Report','SELECT vROWID as "RowID"
+      ,MSGID as "MsgID"
+      ,vSTATE as "MsgState"
+      ,FORCE_POST_FLG as "ForcePostFlg"
+      ,OP_CD as "OPCode"
+      ,PCE_DISPLAY_NO as "ParentSerial"
+      ,CHILD_CNT as "ChildCount"
+      ,TO_CHAR(PROC_EST, ''dd-MON-YY HH:MI:SS PM'') as "ProcessEST"
+      ,TO_CHAR(ENQ_TIME, ''dd-MON-YY HH:MI:SS PM'') as "MSGEnqueueTime"
+      ,ERSTELLER as "UserIDCreated"
+FROM TABLE(kmpSupportUtilPrj.genEDIForcePostResults(pi_MonthlyResult=>''Y''))','N','EDIFORCEPOSTREPORT1');
+
+Insert into SUPPORT_UTIL_INSTR (SUPPORT_UTIL_INSTR_ID,SUPPORT_UTIL_INSTR_SHORT_DESC,SUPPORT_UTIL_INSTR_LONG_DESC,
+SUPPORT_UTIL_EMAIL_ADDR_TEXT,PRE_TABLE_TEXT,POST_TABLE_TEXT,EMAIL_SUBJECT_TEXT,QUERY_TEXT,ACTV_FLG,GLO_TIMER_NAME) 
+values (104,
+'Sample Email Check-1',
+'Check for email in AMDC-1',
+'mani.saxena@arcelormittal.com',
+'BELOW IS THE DATA AND DAY',
+'END OF THE MAIL/TEXT',
+'Test Email - 1',
+'SELECT SYSDATE,TO_CHAR(SYSDATE,''DAY'') DAY,TO_CHAR(SYSDATE,''DDD'')DAY_OF_YEAR FROM DUAL','Y','CHECKSUPPORTUTIL');
+
+COMMIT;

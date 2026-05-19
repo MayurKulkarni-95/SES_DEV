@@ -1,0 +1,294 @@
+CREATE OR REPLACE PACKAGE BODY
+-- (PRJ) last update $Author: mahmed $ $Date:: 2023-06-26 15:28:37 +0530 #$ $Revision: 318 $
+-- (STD) last update #Author: lkaiserova # #Date:: 2018-03-19 13:29:30 +0100 ## #Revision: 32659 #
+dlgDemandCharPrj AS
+-- =========================================================================
+--
+-- Copyright (C) 2014 PSI Metals
+--
+-- PACKAGE:     dlgDemandCharPrj
+--
+-- DESCRIPTION: routines for CHAR based structures of DM component.
+--
+-- HISTORY:     lkaiserova 08-10-2016 created
+--
+-- =========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'dlgDemandCharPrj.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ----------------
+
+-- =========================================================================
+--
+-- FUNCTION:    getDemandChars
+--
+-- DESCRIPTION: return all DEMAND related characteristics defined in DD
+--              for the specified DEMAND.
+--              To be used in Views.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+FUNCTION getDemandChars (
+  pi_orderId      IN DEMAND.ORDERID%TYPE
+ ,pi_Debug        IN INTEGER := 0
+) 
+RETURN TypTGenericChar
+IS
+  LOCATION     CONSTANT gloLog.typLocation := PACKNAME||'getDemandChars';
+  vLogDisabled BOOLEAN;
+  vCharCont    gloDefDD.typRecGenCharContainer;
+  tChar        TypTGenericChar;
+BEGIN
+
+  -- temporary disable logging, if not disabled already
+  IF pi_Debug = 0 AND gloLog.isEnabled THEN
+    vLogDisabled := TRUE;
+    gloLog.disable;
+  END IF;
+
+  kmpDemandCharPrj.getDemandChars( pi_orderId, vCharCont );
+  entDDGenericChar.getCharCollection( vCharCont, tChar );
+
+  -- enable logging again (if enabled before)
+  IF vLogDisabled THEN
+    gloLog.enable;
+  END IF;
+
+  RETURN tChar;
+
+  EXCEPTION
+    WHEN OTHERS THEN
+      -- also in case of errors: enable logging again (if enabled before)
+      IF vLogDisabled THEN
+        gloLog.enable;
+      END IF;
+      RAISE;
+END;
+
+-- =========================================================================
+--
+-- FUNCTION:    getDemandItemChars
+--
+-- DESCRIPTION: return all TAP related characteristics defined in DD
+--              for the specified TAP.
+--              To be used in Views.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+FUNCTION getDemandItemChars (
+  pi_orderId      IN TAP.AU_NR%TYPE
+ ,pi_version      IN TAP.TAPVERSION%TYPE
+ ,pi_Debug        IN INTEGER := 0
+) 
+RETURN TypTGenericChar
+IS
+  LOCATION     CONSTANT gloLog.typLocation := PACKNAME||'getDemandItemChars';
+  vLogDisabled BOOLEAN;
+  vCharCont    gloDefDD.typRecGenCharContainer;
+  tChar        TypTGenericChar;
+BEGIN
+
+  -- temporary disable logging, if not disabled already
+  IF pi_Debug = 0 AND gloLog.isEnabled THEN
+    vLogDisabled := TRUE;
+    gloLog.disable;
+  END IF;
+
+  kmpDemandCharPrj.getDemandItemChars( pi_orderId, pi_version, vCharCont );
+  entDDGenericChar.getCharCollection( vCharCont, tChar );
+
+  -- enable logging again (if enabled before)
+  IF vLogDisabled THEN
+    gloLog.enable;
+  END IF;
+
+  RETURN tChar;
+
+  EXCEPTION
+    WHEN OTHERS THEN
+      -- also in case of errors: enable logging again (if enabled before)
+      IF vLogDisabled THEN
+        gloLog.enable;
+      END IF;
+      RAISE;
+END;
+
+-- =========================================================================
+--
+-- FUNCTION:    getDemandItemPosChars
+--
+-- DESCRIPTION: return all TAUP related characteristics defined in DD
+--              for the specified TAUP.
+--              To be used in Views.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+FUNCTION getDemandItemPosChars (
+  pi_orderId      IN TAUP.AU_NR%TYPE
+ ,pi_version      IN TAUP.TAPVERSION%TYPE
+ ,pi_upos         IN TAUP.UPOS_NR%TYPE
+ ,pi_Debug        IN INTEGER := 0
+) 
+RETURN TypTGenericChar
+IS
+  LOCATION     CONSTANT gloLog.typLocation := PACKNAME||'getDemandItemPosChars';
+  vLogDisabled BOOLEAN;
+  vCharCont    gloDefDD.typRecGenCharContainer;
+  tChar        TypTGenericChar;
+BEGIN
+
+  -- temporary disable logging, if not disabled already
+  IF pi_Debug = 0 AND gloLog.isEnabled THEN
+    vLogDisabled := TRUE;
+    gloLog.disable;
+  END IF;
+
+  kmpDemandCharPrj.getDemandItemPosChars( pi_orderId, pi_version, pi_upos, vCharCont );
+  entDDGenericChar.getCharCollection( vCharCont, tChar );
+
+  -- enable logging again (if enabled before)
+  IF vLogDisabled THEN
+    gloLog.enable;
+  END IF;
+
+  RETURN tChar;
+
+  EXCEPTION
+    WHEN OTHERS THEN
+      -- also in case of errors: enable logging again (if enabled before)
+      IF vLogDisabled THEN
+        gloLog.enable;
+      END IF;
+      RAISE;
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   check4EditDemandChars
+--
+-- DESCRIPTION: Check, if it is allowed to edit DEMAND chars.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+PROCEDURE check4EditDemandChars(
+  pi_orderId         IN DEMAND.ORDERID%TYPE
+)
+IS
+BEGIN
+  -- <<< PRJ-CUSTOMIZE >>>
+  NULL;
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   check4EditDemandItemChars
+--
+-- DESCRIPTION: Check, if it is allowed to edit TAP chars.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+PROCEDURE check4EditDemandItemChars(
+  pi_orderId         IN TAP.AU_NR%TYPE
+ ,pi_version         IN TAP.TAPVERSION%TYPE
+)
+IS
+BEGIN
+  -- <<< PRJ-CUSTOMIZE >>>
+  NULL;
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   check4EditDemandItemPosChars
+--
+-- DESCRIPTION: Check, if it is allowed to edit TAUP chars.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+PROCEDURE check4EditDemandItemPosChars(
+  pi_orderId         IN TAUP.AU_NR%TYPE
+ ,pi_version         IN TAUP.TAPVERSION%TYPE
+ ,pi_upos            IN TAUP.UPOS_NR%TYPE
+)
+IS
+BEGIN
+  -- <<< PRJ-CUSTOMIZE >>>
+  NULL;
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   saveDemandChars
+--
+-- DESCRIPTION: Save the given DEMAND related characteristics.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+PROCEDURE saveDemandChars (
+  pi_orderId   IN  DEMAND.ORDERID%TYPE
+ ,pi_tChar     IN  TypTGenericChar       -- contains all CHARS, but only changed ones are saved
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'saveDemandChars';
+BEGIN
+  kmpDemandCharPrj.saveDemandChars( pi_orderId, pi_tChar );
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   saveDemandItemChars
+--
+-- DESCRIPTION: Save the given TAP related characteristics.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+PROCEDURE saveDemandItemChars (
+  pi_orderId   IN  TAP.AU_NR%TYPE
+ ,pi_version   IN  TAP.TAPVERSION%TYPE
+ ,pi_tChar     IN  TypTGenericChar       -- contains all CHARS, but only changed ones are saved
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'saveDemandItemChars';
+BEGIN
+  kmpDemandCharPrj.saveDemandItemChars( pi_orderId, pi_version, pi_tChar );
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   saveDemandItemPosChars
+--
+-- DESCRIPTION: Save the given TAUP related characteristics.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+PROCEDURE saveDemandItemPosChars (
+  pi_orderId   IN  TAUP.AU_NR%TYPE
+ ,pi_version   IN  TAUP.TAPVERSION%TYPE
+ ,pi_upos      IN  TAUP.UPOS_NR%TYPE
+ ,pi_tChar     IN  TypTGenericChar       -- contains all CHARS, but only changed ones are saved
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'saveDemandItemPosChars';
+BEGIN
+  kmpDemandCharPrj.saveDemandItemPosChars( pi_orderId, pi_version, pi_upos, pi_tChar );
+END;
+
+-- =========================================================================
+END dlgDemandCharPrj;
+/

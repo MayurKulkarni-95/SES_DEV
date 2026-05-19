@@ -1,0 +1,183 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: rsalt $ $Date:: 2023-10-09 14:25:07 +0530 #$ $Revision: 1158 $
+dlgProdPESPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     dlgProdPESPrx
+--
+-- DESCRIPTION: project specific procedures around dialog functions in the
+--              production environment
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+PACKNAME                      CONSTANT gloLog.typLocation := 'dlgProdPESPrx.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+-- =========================================================================
+--
+-- FUNCTION:    L_getPPAR
+--
+-- DESCRIPTION: Returns a PPAR from a collection.
+--
+-- =========================================================================
+FUNCTION L_getPPAR(
+  pi_Parameter  IN VARCHAR2,
+  pi_TPPar      IN TYPTPPAR := kmpDDGTOMapCtx.tgPPAR
+)
+RETURN TYPRPPAR
+IS
+  LOCATION CONSTANT gloLog.typLOCATION := PACKNAME||'L_getPPAR';
+  vPPAR TYPRPPAR;
+BEGIN
+  FOR vIdx IN 1..pi_TPPar.count()
+  LOOP
+    vPPar := pi_TPPar(vIdx);
+    IF (vPPar.Parameter = pi_Parameter) THEN
+      RETURN vPPar;
+    END IF;
+  END LOOP;
+
+  RETURN TYPRPPAR();
+END L_getPPAR;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_production
+--
+-- DESCRIPTION: Production for Hot Roll Coil and Slab
+--
+-- ===========================================================================
+PROCEDURE L_production(
+  pi_InputLocalId    IN   MAT.BEZEICHNUNG%TYPE,
+  pi_OutputLocalId   IN   MAT.BEZEICHNUNG%TYPE,
+  pi_Anlage          IN   ANLAGE.ANLAGE%TYPE,
+  pi_tPPAR           IN   TypTPPAR, 
+  pi_EC              IN   gloDefPrj.typEreigniskontextPrj
+)
+IS
+  vPParCatMask          gloDefPPAR.typPParCategoryMask;
+  vPParRefMask          gloDefPPAR.typPParReferenceMask;
+  vtPPAR                TypTPPAR := pi_tPPAR;
+  vMatOutputPrjRec_L    gloDefPrj.typMatPrjRec_L;
+  vMatDefect_L          gloDEFPES.typMatFehler_L:= kmpDDGTOMAPCtx.tgMatFehler;
+  vLO                   gloDefPES.typLagerort;  
+  vEC                   gloDefPrj.typEreigniskontextPrj := pi_EC;
+  vInputMat             gloDefPrj.typMatPrjRec;
+  vFA_NR                FAU.FA_NR%TYPE;
+BEGIN
+    entMat.selByName(pi_InputLocalId, vInputMat);
+
+    kmpDDGTOMAPCTX.tgMe_Id(1) := vInputMat.vMat.ME_ID;    
+    
+    vEC.FA_NR         := vInputMat.vMat.FA_NR;
+    vEC.AG_ID         := vInputMat.vMat.AG_ID;
+    vEC.ANLAGE        := pi_Anlage;    
+    
+    vEC.MatBezeichnungOutput := pi_OutputLocalId;
+
+    IF pi_Anlage =  entAnlagePrx.LINE_SE_ST_CCS1 THEN
+      vFA_NR := L_getPPAR('POIDTGT', kmpDDGTOMapCtx.tgPPAR).SVALUEACT;
+      FOR vPGZ IN (SELECT * FROM PGZ 
+                    WHERE FA_NR = vFA_NR
+                      AND P_STATUS = 'F'
+                      AND PGZTYP = 'M'
+                      AND ME_ID LIKE vInputMat.vMat.ME_ID || '__'
+                      ORDER BY POS)
+      LOOP
+        vEC.ME_IDOutput := vPGZ.ME_ID;
+        EXIT;
+      END LOOP;
+      GLO.ASSERT(vEC.ME_IDOutput IS NOT NULL, vInputMat.vMat.ME_ID || '__');
+
+    ELSIF pi_Anlage = entAnlagePrx.LINE_SE_HR_HRM1 THEN      
+      FOR vPGZA IN (SELECT * FROM PGZA 
+                    WHERE FA_NR_TGT = vInputMat.vMat.FA_NR
+                      AND P_STATUS = 'G'
+                      AND ME_ID LIKE vInputMat.vMat.ME_ID || 'C')
+      LOOP
+        vEC.ME_IDOutput := vPGZA.ME_ID;
+        EXIT;
+      END LOOP;
+    END IF;
+
+    kmpProdFlowPESPrj.bookProduction(      
+       pi_MEIDList          =>  kmpDDGTOMAPCtx.tgME_ID
+      ,pio_EK               =>  vEC
+      ,pio_PParCatMask      =>  vPParCatMask
+      ,pio_PParRefMask      =>  vPParRefMask
+      ,pio_TPPar            =>  vtPPAR
+      ,pi_MatFehler_L       =>  vMatDefect_L
+      ,pi_Scrap_L           =>  kmpDDGTOMAPCtx.tgMatScrap
+      ,pi_LO                =>  vLO
+      ,po_MatOutputPrjRec_L =>  vMatOutputPrjRec_L
+      );    
+
+END;
+-- ===========================================================================
+--
+-- PROCEDURE:   handleHRMProduction
+--
+-- DESCRIPTION: handles the HRMProduction action from a Line Production screen.
+--
+-- @param pi_DlgContext   dialog context
+-- @param pio_DlgResult   dialog result
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE handleHRMProduction (
+  pi_DlgContext  IN     TypRDlgContext4Metals,
+  pio_DlgResult  IN OUT TypTDlgResult4Metals
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'handleHRMProduction';
+  vHeatId               VARCHAR2(32);
+  vSlabId               VARCHAR2(32);
+  vCoilId               VARCHAR2(32);
+BEGIN
+
+  gloLogPrj.TraceIn(' ', LOCATION);
+
+  vHeatId := L_getPPAR('HEAT_ID', kmpDDGTOMapCtx.tgPPAR).SVALUEACT;
+  vSlabId := L_getPPAR('SLAB_ID', kmpDDGTOMapCtx.tgPPAR).SVALUEACT;
+  vCoilId := L_getPPAR('COIL_ID', kmpDDGTOMapCtx.tgPPAR).SVALUEACT;
+
+  kmpDDGTOMapCtx.vgEventContext.FA_NR := NULL;
+  kmpDDGTOMapCtx.vgEventContext.AG_ID := NULL;
+
+  IF NOT entMatPrx.existsByName(vHeatId) THEN
+    kmpDDGTOMapCtx.vgEventContext.ANLAGE := entAnlagePrx.LINE_SE_ST_CCS1;
+    kmpProcessStateL22PESPrx.bookHeatProcessStateL22PES;
+  END IF;
+
+  IF NOT entMatPrx.existsByName(vSlabId) THEN
+    L_production(        
+        pi_InputLocalId => vHeatId,
+        pi_OutputLocalId => vSlabId,
+        pi_Anlage => entAnlagePrx.LINE_SE_ST_CCS1,
+        pi_EC => kmpDDGTOMAPCtx.vgEventContext,
+        pi_tPPAR => kmpDDGTOMapCtx.tgPPAR
+    );
+  END IF;
+
+  L_production(        
+      pi_InputLocalId => vSlabId,
+      pi_OutputLocalId => vCoilId,
+      pi_Anlage => entAnlagePrx.LINE_SE_HR_HRM1,
+      pi_EC => kmpDDGTOMAPCtx.vgEventContext,
+      pi_tPPAR => kmpDDGTOMapCtx.tgPPAR
+  );
+  
+  gloLogPrj.TraceOut(' ', LOCATION);
+
+END handleHRMProduction;
+-- =========================================================================
+END;

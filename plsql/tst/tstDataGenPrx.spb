@@ -1,0 +1,361 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: adixit $ $Date:: 2023-08-15 06:56:26 +0530 #$ $Revision: 696 $
+tstDataGenPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     tstDataGenPrx
+--
+-- DESCRIPTION: Helper package to create test data for automatic tests.
+--
+-- HISTORY:     rs 2023-09-03 created
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+PACKNAME CONSTANT gloLog.typLocation := 'tstDataGenPrx.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+-- =========================================================================
+--
+-- FUNCTION:   createCoil
+--
+-- DESCRIPTION: Creates a production order and returns its FA_NR
+--
+-- =========================================================================
+FUNCTION createCoil
+     RETURN MAT%ROWTYPE
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'createCoil';
+  vFA_NR          FAU.FA_NR%TYPE;
+  vMat            MAT%ROWTYPE;
+  vMatLocalId     MAT.BEZEICHNUNG%TYPE;
+
+BEGIN
+  --create random mat id
+  vMatLocalId := LPAD(ROUND(DBMS_RANDOM.VALUE(1, 9999)), 10, '0');
+
+  vFA_NR := CreatePO
+  (
+    pi_PoStepType  => entAgStammdatenPrx.POSTEPTYPE_PL,
+    pi_LineType    => entAnlagePrx.LINETYPE_PL,
+    pi_Line        => entAnlagePrx.LINE_SE_CR_PCL1
+  );
+
+    vMat := tstDataGenPES.makeHotCoilData(pi_Ident   => vMatLocalId);
+    
+    tstDataGenPES.createMat(
+        pio_Mat  => vMat,
+        pi_POId     => vFA_NR,
+        pi_POStepId => '10');
+
+  RETURN vMat;
+END createCoil;
+
+-- =========================================================================
+--
+-- FUNCTION:   createPO
+--
+-- DESCRIPTION: Creates a production order and returns its FA_NR
+--
+-- =========================================================================
+FUNCTION createPO(
+  pi_PoStepType  IN  AG_STAMMDATEN.AGTYP%TYPE,
+  pi_LineType    IN  ANLAGE.ANLAGENART%TYPE,
+  pi_Line        IN  ANLAGE.ANLAGE%TYPE)
+  RETURN FAU.FA_NR%TYPE
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'createPO';
+  vtypRecPOLineTestCfg tstCommon.typRecPOLineTestCfg;
+  vtypTabPOLineTestCfg tstCommon.typTabPOLineTestCfg := new tstCommon.typTabPOLineTestCfg();
+  vFA_NR FAU.FA_NR%TYPE;
+BEGIN
+
+  vtypRecPOLineTestCfg := tstCommon.createTestConfigRec
+  (
+    pi_PoStepType  => pi_PoStepType,
+    pi_LineType    => pi_LineType,
+    pi_Line        => pi_Line
+  );
+  
+  vtypTabPOLineTestCfg.extend;
+  vtypTabPOLineTestCfg(1) := vtypRecPOLineTestCfg;
+  
+  vFA_NR := tstDataGenPOL.createPO4TestCfg
+  (
+    pi_PO_LINE_CONFIG => vtypTabPOLineTestCfg,
+    pi_PoType         => 'PR'
+  );
+  
+  RETURN vFA_NR;
+END CreatePO;
+
+-- =========================================================================
+--
+-- FUNCTION:   getDefaultProdReport1to1
+--
+-- DESCRIPTION: Creates and returns a message structure of type tlgPESxL2.TProdReportL22PES.
+--              The returned message structure can be adjusted as desired to fit specific
+--              test requirements.
+--
+-- =========================================================================
+FUNCTION getDefaultProdReport1to1 (
+  pi_InputMat           IN MAT%ROWTYPE,
+  pi_LineId             IN ANLAGE.ANLAGE%TYPE,
+  pi_OutputMatLocalId   IN MAT.BEZEICHNUNG%TYPE := NULL
+) RETURN tlgPESxL2.TProdReportL22PES
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'getDefaultProdReport1to1';
+  vTlg    tlgPESxL2.TProdReportL22PES;
+
+BEGIN
+  vTlg.LineId := pi_LineId;
+  vTlg.ProdCode := 'NORMAL';
+  vTlg.CountInputMat := 1;
+
+  vTlg.InputMat(1).MatId.LocalId := pi_InputMat.BEZEICHNUNG;
+  IF pi_InputMat.TYP = 'S' THEN
+    vTlg.InputMat(1).FlagConsumed := glo.Flag_NO;
+  ELSE
+    vTlg.InputMat(1).FlagConsumed := glo.Flag_YES;
+  END IF;
+  vTlg.InputMat(1).UsageOfInput := 'OUTPUT';
+ 
+  vTlg.CountOutputMat := 1;
+  vTlg.OutputMat(1).MatId.LocalId := NVL(pi_OutputMatLocalId, pi_InputMat.BEZEICHNUNG);
+  vTlg.OutputMat(1).KindOfOutput := 'MAIN';
+  vTlg.OutputMat(1).ParameterList(1).ParameterName := entPParPes.PARAMETER_LENGTH;
+  vTlg.OutputMat(1).ParameterList(1).ParameterValueNumber := pi_InputMat.Laenge;
+  vTlg.OutputMat(1).ParameterList(2).ParameterName := entPParPes.PARAMETER_WIDTH;
+  vTlg.OutputMat(1).ParameterList(2).ParameterValueNumber := pi_InputMat.Breite;
+  vTlg.OutputMat(1).ParameterList(3).ParameterName := entPParPes.PARAMETER_THICKNESS;
+  vTlg.OutputMat(1).ParameterList(3).ParameterValueNumber := pi_InputMat.Dicke;
+  vTlg.OutputMat(1).CountOutputParameter := vTlg.OutputMat(1).ParameterList.COUNT;
+ 
+  RETURN vTlg;
+END getDefaultProdReport1to1;
+
+-- =========================================================================
+--
+-- FUNCTION:   getDefaultSalesOrder
+--
+-- DESCRIPTION: Creates and returns a message structure of type SalesOrdRcv.
+--              The returned message structure can be adjusted as desired to fit specific
+--              test requirements.
+--
+-- =========================================================================
+FUNCTION getDefaultSalesOrder (
+  pi_OrderID            IN TAP.AU_NR%TYPE,
+  pi_Weight             IN MAT.GEW%TYPE
+
+) RETURN tlgSAPxPSIPrj.TSalesOrdRcv
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'getDefaultSalesOrder';
+  vSalesOrder    tlgSAPxPSIPrj.TSalesOrdRcv;
+
+BEGIN
+
+  vSalesOrder.CountSalesOrder := 1;
+  vSalesOrder.SalesOrder(1).VBELN := pi_OrderID;
+  vSalesOrder.SalesOrder(1).vFunction := 'I';
+  vSalesOrder.SalesOrder(1).AUART := 'MTO';
+  vSalesOrder.SalesOrder(1).KUNNR := 'Sales';
+  vSalesOrder.SalesOrder(1).CountSalesOrdItem := 1;
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).VBELN := pi_OrderID;
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).vFunction := 'I';
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).WMENG := pi_Weight;
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).POSNR := 10;
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).MATNR := 'HRC01';
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).ISOCODE := 'KG';
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).CountSalesOrdItemChars := 4;
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).SalesOrdItemChars(1).VBELN := pi_OrderID;
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).SalesOrdItemChars(1).POSNR := 10;
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).SalesOrdItemChars(1).ATWRT := 2;
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).SalesOrdItemChars(1).ATNAM := 'WIDTH';
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).SalesOrdItemChars(2).VBELN := pi_OrderID;
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).SalesOrdItemChars(2).POSNR := 10;
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).SalesOrdItemChars(2).ATWRT := 2;
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).SalesOrdItemChars(2).ATNAM := 'THICKNESS';
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).SalesOrdItemChars(3).VBELN := pi_OrderID;
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).SalesOrdItemChars(3).POSNR := 10;
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).SalesOrdItemChars(3).ATWRT := 2;
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).SalesOrdItemChars(3).ATNAM := 'POKIND';
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).SalesOrdItemChars(4).VBELN := pi_OrderID;
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).SalesOrdItemChars(4).POSNR := 10;
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).SalesOrdItemChars(4).ATWRT := 2;
+  vSalesOrder.SalesOrder(1).SalesOrdItem(1).SalesOrdItemChars(4).ATNAM := 'IQ_ID';
+
+  RETURN vSalesOrder;
+END getDefaultSalesOrder;
+
+-- =========================================================================
+--
+-- FUNCTION:   L_GetOperation
+--
+-- DESCRIPTION: Function For TPOOperation.
+--
+-- =========================================================================
+FUNCTION L_GetOperation(
+  pi_POID  IN FAU.FA_NR%TYPE,
+  pi_WorkCenter  IN VARCHAR2,
+  pi_ControlKey  IN VARCHAR2,
+  pi_POStepId    IN NUMBER,
+  pi_POStepConfNo IN NUMBER
+) RETURN TLGODXPOLPRJ.TPOOperation
+
+IS 
+LOCATION CONSTANT gloLog.typLocation := PACKNAME||'L_GetOperation';
+vLineOperation TLGODXPOLPRJ.TPOOperation;
+
+BEGIN
+
+  vLineOperation.ChangeIndicator := 'U';
+  vLineOperation.POId := pi_POID;
+  vLineOperation.POStepId := pi_POStepId;
+  vLineOperation.POStepConfNo := pi_POStepConfNo;
+  vLineOperation.ControlKey := pi_ControlKey;
+  vLineOperation.Plant := 3000;
+  vLineOperation.Workcenter := pi_WorkCenter;
+  vLineOperation.PctLoss := 0.0;
+  vLineOperation.INNoPcsTgt := 1;
+  vLineOperation.InWeightTgt := 101790.0;
+  vLineOperation.InWeightTgtUnit := 'KG';
+  vLineOperation.OUTNoPcsTgt := 10;
+  vLineOperation.OUTWeightTgt := 101790.0;
+  vLineOperation.OUTWeightTgtUnit := 'KG';
+
+RETURN vLineOperation;
+END;
+
+-- =========================================================================
+--
+-- FUNCTION:   L_GetOperation
+--
+-- DESCRIPTION: Function For TPOOperation.
+--
+-- =========================================================================
+FUNCTION L_GetLineOperation(
+
+  pi_POID  IN FAU.FA_NR%TYPE,
+  pi_WorkCenter  IN VARCHAR2,
+  pi_POStepId    IN NUMBER,
+  pi_POStepConfNo IN NUMBER
+) RETURN TLGODXPOLPRJ.TPOLineOperation
+
+IS 
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'L_GetLineOperation';
+  vLineOperation TLGODXPOLPRJ.TPOLineOperation;
+
+BEGIN
+
+  vLineOperation.ChangeIndicator := 'U';
+  vLineOperation.POId := pi_POID;
+  vLineOperation.POStepId := pi_POStepId;
+  vLineOperation.POStepConfNo := pi_POStepConfNo;
+  vLineOperation.Prio := 0;
+  vLineOperation.Line := pi_WorkCenter;
+  vLineOperation.Workcenter := pi_WorkCenter;
+  vLineOperation.Plant := 3000;
+
+  RETURN vLineOperation;
+END;
+
+
+-- =========================================================================
+--
+-- FUNCTION:   getDefaultProdOrderOD2POL
+--
+-- DESCRIPTION: Creates and returns a message structure of getDefaultProdOrderOD2POL.
+--              The returned message structure can be adjusted as desired to fit specific
+--              test requirements.
+--
+-- =========================================================================
+FUNCTION getDefaultProdOrderOD2POL (
+  pi_POID               IN FAU.FA_NR%TYPE
+
+) RETURN TLGODXPOLPRJ.TProdOrderOD2POL
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'getDefaultProdOrderOD2POL';
+  vProdOrder    TLGODXPOLPRJ.TProdOrderOD2POL;
+
+BEGIN
+
+  vProdOrder.CountPO := 1;
+  vProdOrder.POList(1).POHead.ChangeIndicator := 'U';
+  vProdOrder.POList(1).POHead.POId := pi_POID;
+  vProdOrder.POList(1).POHead.ODPOIdExternal := pi_POID;
+  vProdOrder.POList(1).POHead.ODThreadNo := 107866;
+  vProdOrder.POList(1).POHead.ODPONo := 107868;
+  vProdOrder.POList(1).POHead.PoConfNo := pi_POID;
+  vProdOrder.POList(1).POHead.Plant := 3000;
+  vProdOrder.POList(1).POHead.POType := 'PR';
+  vProdOrder.POList(1).POHead.DueDate := SYSDATE + 7;
+  vProdOrder.POList(1).POHead.DueDateMin := SYSDATE + 6;
+  vProdOrder.POList(1).POHead.DueDateMax := SYSDATE + 8;
+  vProdOrder.POList(1).POHead.NoPcsTgt := 10;
+  vProdOrder.POList(1).POHead.WeightTgt := 101790.0;
+  vProdOrder.POList(1).POHead.WeightTgtUnit := 'KG';
+  vProdOrder.POList(1).POHead.OrderingUnit := 'KG';
+  vProdOrder.POList(1).POHead.MaterialNo := 'HR-BL-6';
+  vProdOrder.POList(1).POHead.SOId := 'MC001';
+  vProdOrder.POList(1).POHead.SOIId := 1;
+  vProdOrder.POList(1).POHead.MaterialNo := 'HR-BL-6';
+  vProdOrder.POList(1).CountPOHeadChar := 1;
+  vProdOrder.POList(1).POHeadCharList(1).POId := pi_POID;
+  vProdOrder.POList(1).POHeadCharList(1).vName := 'WIDTHAIM';
+  vProdOrder.POList(1).POHeadCharList(1).vValue := 1500;
+  vProdOrder.POList(1).CountPOComp := 0;
+  vProdOrder.POList(1).CountPOCompChar := 0;
+  vProdOrder.POList(1).CountPOOper := 6;
+  vProdOrder.POList(1).POOperList(1) := L_GetOperation(pi_POID, 'SE-ST-CCS1', 'CC', 107806, 7);
+  vProdOrder.POList(1).POOperList(2) := L_GetOperation(pi_POID, 'SE-HR-HRM1', 'HR', 107816, 8);
+  vProdOrder.POList(1).POOperList(3) := L_GetOperation(pi_POID, 'SE-CR-PCL1', 'PL', 107819, 9);
+  vProdOrder.POList(1).POOperList(4) := L_GetOperation(pi_POID, 'QC', 'FQC', 107823, 10);
+  vProdOrder.POList(1).POOperList(5) := L_GetOperation(pi_POID, 'SE-RP-PAL', 'PAC', 107828, 11);
+  vProdOrder.POList(1).POOperList(6) := L_GetOperation(pi_POID, 'SE-SH-SHP', 'RTS', 107833, 12);
+  vProdOrder.POList(1).CountPOOperChar := 0;
+  vProdOrder.POList(1).CountPOLineOper := 6;
+  vProdOrder.POList(1).POLineOperList(1) := L_GetLineOperation(pi_POID, 'SE-ST-CCS1', 107806, 7);
+  vProdOrder.POList(1).POLineOperList(2) := L_GetLineOperation(pi_POID, 'SE-HR-HRM1', 107816, 8);
+  vProdOrder.POList(1).POLineOperList(3) := L_GetLineOperation(pi_POID, 'SE-CR-PCL1', 107819, 9);
+  vProdOrder.POList(1).POLineOperList(4) := L_GetLineOperation(pi_POID, 'QC', 107823, 10);
+  vProdOrder.POList(1).POLineOperList(5) := L_GetLineOperation(pi_POID, 'SE-RP-PAL', 107828, 11);
+  vProdOrder.POList(1).POLineOperList(6) := L_GetLineOperation(pi_POID, 'SE-SH-SHP', 107833, 12);
+
+  RETURN vProdOrder;
+END getDefaultProdOrderOD2POL;
+
+
+-- =========================================================================
+--
+-- FUNCTION:   getDefaultProcessStateL22PES
+--
+-- DESCRIPTION: Creates and returns a message structure of type tlgPESxL2.TProdReportL22PES.
+--              The returned message structure can be adjusted as desired to fit specific
+--              test requirements.
+--
+-- =========================================================================
+FUNCTION getDefaultProcessStateL22PES (
+  
+  pi_LineId             IN ANLAGE.ANLAGE%TYPE
+  
+) RETURN tlgPESxL2.TProcessStateL22PES
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'getDefaultProcessStateL22PES';
+  vTlg    tlgPESxL2.TProcessStateL22PES;
+
+BEGIN
+  vTlg.LineId := pi_LineId;
+    
+  RETURN vTlg;
+END getDefaultProcessStateL22PES;
+-- =============================================================================
+
+END tstDataGenPrx;
+/

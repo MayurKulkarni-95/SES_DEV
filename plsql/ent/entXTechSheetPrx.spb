@@ -1,0 +1,148 @@
+CREATE OR REPLACE PACKAGE BODY
+entXTechSheetPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2024 PSI Metals
+--
+-- PACKAGE:     entXTechSheetPrx
+--
+-- DESCRIPTION: Project Specific PPAR API
+--
+-- HISTORY:     aperez 2024-06-18 generated via VisualCode
+--
+-- last update $Author: vishal.panwar $ $Date:: 2025-10-16 14:23:10 +0530 #$ $Revision: 29193 $
+--
+-- ===========================================================================
+
+-- global constants
+-- ----------------
+PACKNAME  CONSTANT gloLog.typLocation := 'entXTechSheetPrx.';
+
+-- global types
+-- ------------
+
+-- global variables
+-- ----------------
+
+
+-- ==========================================================================
+--
+-- FUNCTION:   getOrderRemarks
+--
+-- DESCRIPTION: Gets the Order remark for a given PO number and a heat grade.
+-- If more than one suitable technical sheets are found, we concatenate all the
+-- order remarks using '.' as separator.
+--
+-- @param pi_POID PO ID for recoviring additional information on the PO.
+-- @param pi_heat_grade Heat grade for filtering
+--
+-- @return The obtained remark.
+--
+-- @throws none
+--
+-- HISTORY:     aperez 2024-06-18 generated via VisualCode
+--
+-- ===========================================================================
+FUNCTION getOrderRemarks(
+  pi_POID       IN FAU.FA_NR%TYPE,
+  pi_heat_grade IN XHEAT.HEATGRADE%TYPE
+)
+RETURN XTECHSHEETMAINT.ORDERREMARK%TYPE
+IS
+  LOCATION        CONSTANT    gloLog.typLocation := PACKNAME||'getOrderRemarks';
+  vFAU            FAU%ROWTYPE;
+  vSoldToCode     POCHAR.CVALUE%TYPE := kmpCharAuxPrx.getPoChar( pi_POID, 'CP_SOLDTOPARTYCDD').CVALUE;
+  vClaseCalidad   POCHAR.CVALUE%TYPE := kmpCharAuxPrx.getPoChar( pi_POID, 'CLASE_CALIDAD').CVALUE;
+  vEndUser        POCHAR.CVALUE%TYPE := kmpCharAuxPrx.getPoChar( pi_POID, 'CP_ENDUSERIDCDD').CVALUE;
+  vOrderRemark    XTECHSHEETMAINT.ORDERREMARK%TYPE;
+
+BEGIN
+	gloLogPrj.traceIn('Trying to get technical sheet(s) for POID [' || pi_POID || '] and Heat Grade [' || pi_heat_grade || ']', LOCATION);
+
+  -- Get whole FAU
+  tabFAU.sel(pi_POID, vFAU);
+
+  FOR vTechSheet IN (SELECT *
+                      FROM XTECHSHEETMAINT
+                      WHERE (SOLDTO IS NULL OR SOLDTO = 'ALL' OR (vSoldToCode IS NOT NULL AND SOLDTO LIKE '%' || vSoldToCode ||'%'))
+                        AND (SHIPTO IS NULL OR SHIPTO = 'ALL' OR (vFau.SHIPDESTCODE IS NOT NULL AND SHIPTO LIKE '%' || vFau.SHIPDESTCODE ||'%'))
+                        AND (ENDUSER IS NULL OR ENDUSER = 'ALL' OR (vEndUser IS NOT NULL AND ENDUSER LIKE '%' || vEndUser ||'%'))
+                        AND (CLASECALIDAD IS NULL OR CLASECALIDAD = 'ALL' OR (vClaseCalidad IS NOT NULL AND CLASECALIDAD LIKE '%' || vClaseCalidad ||'%'))
+                        AND (GRADE IS NULL OR GRADE = 'ALL' OR (pi_heat_grade IS NOT NULL AND GRADE LIKE '%' || pi_heat_grade ||'%'))
+                        AND THICKFROM <= vFau.OUTTHICKNESSTGTGEO
+                        AND THICKTO >= vFau.OUTTHICKNESSTGTGEO
+                        AND WIDTHFROM <= vFau.OUTWIDTHTGTGEO
+                        AND WIDTHTO >= vFau.OUTWIDTHTGTGEO)
+  LOOP
+    IF vTechSheet.ORDERREMARK IS NOT NULL THEN
+      IF vOrderRemark IS NULL THEN
+        -- Initialization of remark to be returned
+        vOrderRemark := vTechSheet.ORDERREMARK;
+      ELSE
+        -- Concatenation if several found
+        vOrderRemark := vOrderRemark || '. ' || vTechSheet.ORDERREMARK;
+      END IF;
+    END IF;
+  END LOOP;
+
+	gloLogPrj.traceOut('Calculated order remark from technical sheet: ' || vOrderRemark, LOCATION);
+  
+  RETURN vOrderRemark;
+
+END getOrderRemarks;
+
+
+-- =========================================================================
+--
+-- FUNCTION:    getTechSheetDefect
+--
+-- DESCRIPTION:  Gets the defect in a technical sheet that can be associated to 
+-- the MAT in the input parameter.
+--
+-- @param     pi_MatPrjRec MAT container.
+--
+-- @return    defect code if any found. Else, null.
+--
+-- @throws    none
+--
+-- HISTORY:      calvarez   16.11.2023 created
+--             vp       2025-10-16, Need to chage TP_XXX parameters for CP_XXX
+--
+--==========================================================================
+FUNCTION getTechSheetDefect(
+  pi_MatPrjRec     IN   gloDefPrj.TypMatprjRec) 
+RETURN MATFEHLER.FEHLERTYP%TYPE
+IS 
+  LOCATION  CONSTANT    gloLog.typLocation := PACKNAME||'getTechSheetDefect';
+  vDefectType           MATFEHLER.FEHLERTYP%TYPE;
+  vShipToCode           FAU.SHIPDESTCODE%TYPE;
+  vSoldToCode           POCHAR.CVALUE%TYPE := NVL(kmpCharAuxPrx.getPoChar( pi_MatPrjRec.vMat.FA_NR, 'CP_SOLDTOPARTYCDD').CVALUE,  --MESSE-811
+                                                  kmpCharAuxPrx.getPoChar( pi_MatPrjRec.vMat.FA_NR, 'TP_SOLDTOPARTYCDD').CVALUE);
+  vClaseCalidad         POCHAR.CVALUE%TYPE := kmpCharAuxPrx.getPoChar( pi_MatPrjRec.vMat.FA_NR, 'CLASE_CALIDAD').CVALUE;
+  vEndUser              POCHAR.CVALUE%TYPE := NVL(kmpCharAuxPrx.getPoChar( pi_MatPrjRec.vMat.FA_NR, 'CP_ENDUSERIDCDD').CVALUE,   --MESSE-811
+                                                  kmpCharAuxPrx.getPoChar( pi_MatPrjRec.vMat.FA_NR, 'TP_ENDUSERIDCDD').CVALUE);
+BEGIN
+	gloLogPrj.traceIn('', LOCATION);
+   
+  SELECT MAX(SHIPDESTCODE) INTO vShipToCode FROM FAU WHERE FA_NR = pi_MatPrjRec.vMAT.FA_NR;
+
+  SELECT MAX(DEFECT)
+   INTO vDefectType 
+  FROM XTECHSHEETMAINT
+  WHERE (SOLDTO IS NULL OR SOLDTO = 'ALL' OR (vSoldToCode IS NOT NULL AND SOLDTO LIKE '%' || vSoldToCode ||'%'))
+    AND (SHIPTO IS NULL OR SHIPTO = 'ALL' OR (vShipToCode IS NOT NULL AND SHIPTO LIKE '%' || vShipToCode ||'%'))
+    AND (ENDUSER IS NULL OR ENDUSER = 'ALL' OR (vEndUser IS NOT NULL AND ENDUSER LIKE '%' || vEndUser ||'%'))
+    AND (CLASECALIDAD IS NULL OR CLASECALIDAD = 'ALL' OR (vClaseCalidad IS NOT NULL AND CLASECALIDAD LIKE '%' || vClaseCalidad ||'%'))
+    AND (GRADE IS NULL OR GRADE = 'ALL' OR (pi_MatPrjRec.vMAT.GRADE IS NOT NULL AND GRADE LIKE '%' || pi_MatPrjRec.vMAT.GRADE ||'%'))
+    AND THICKFROM <= pi_MatPrjRec.vMAT.DICKE
+    AND THICKTO >= pi_MatPrjRec.vMAT.DICKE
+    AND WIDTHFROM <= pi_MatPrjRec.vMAT.BREITE
+    AND WIDTHTO >= pi_MatPrjRec.vMAT.BREITE;
+
+  gloLogPrj.traceOut('' , LOCATION);  
+  RETURN vDefectType;
+END getTechSheetDefect;
+
+
+-- ===========================================================================
+END entXTechSheetPrx;

@@ -1,0 +1,964 @@
+CREATE OR REPLACE PACKAGE BODY
+-- (PRJ) last update $Author: rsalt $ $Date:: 2023-09-11 19:35:25 +0530 #$ $Revision: 901 $
+-- (STD) last update #Author: Kayali # #Date:: 2019-06-28 14:57:28 +0200 ## #Revision: 159410 #
+kmpERPPOTemplatePrj AS
+-- =========================================================================
+--
+-- Copyright (C) 2013 PSI Metals
+--
+-- PACKAGE:     kmpERPPOTemplatePrj
+--
+-- DESCRIPTION: ERP PO handling based on PO Templates
+--              (FAU_ST, FAG_ST, FAGVP_ST)
+--
+--  necessary functions for Production order generation based on Templates
+--
+-- HISTORY:     moer 2014-01-24 created
+--
+-- =========================================================================
+-- @NOWRAP
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'kmpERPPOTemplatePrj.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ----------------
+
+-- =========================================================================
+--
+-- FUNCTION:    L_getLastTemplateVersion
+--
+-- DESCRIPTION: search and return the latest active Version of Template
+--              for given FAU_ST_ID
+--
+-- HISTORY:     moer 2019-06-05 created
+--
+-- @param pi_FAU_ST_ID   Key of template
+-- @return               lates active version of template
+--
+-- @throws none
+--
+-- =========================================================================
+FUNCTION L_getLastTemplateVersion (
+  pi_FAU_ST_ID   IN   FAU_ST.FAU_ST_ID%TYPE)
+RETURN FAU_ST.FAU_ST_VERSION%TYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_getLastTemplateVersion';
+
+  vFAU_ST_VERSION   FAU_ST.FAU_ST_VERSION%TYPE;
+BEGIN
+  SELECT  MAX(FAU_ST_VERSION) INTO  vFAU_ST_VERSION
+    FROM  FAU_ST
+    WHERE FAU_ST_ID = pi_FAU_ST_ID
+      AND SYS_KZ    = gloDef.SYS_KZ_AKTIV;
+
+  RETURN vFAU_ST_VERSION;
+END L_getLastTemplateVersion; -- ===========================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   setFAGFromFAG_ST
+--
+-- DESCRIPTION: set FAG to the template from FAG_ST depending
+--              on given FAU_ST_ID
+--
+-- PRECONDITION:
+--
+-- SEE:
+--
+-- HISTORY:     moer 2014-01-24 created
+--
+-- @param pi_FAU_ST_ID  given FAU_ST_ID for searching FAG_ST
+-- @param pi_FA_NR      FA_NR for set FAG record structure pio_tFAG
+-- @param pio_tFAG      set FAG record structure based on FAG_ST
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE setFAGFromFAG_ST (
+  pi_FAU_ST_ID  IN     FAU_ST.FAU_ST_ID%TYPE,
+  pi_FA_NR      IN     FAU.FA_NR%TYPE,
+  pio_tFAG      IN OUT tabFAG.typTabRow)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'setFAGFromFAG_ST';
+
+  vCntFAG           INTEGER;
+  vFAU_ST_VERSION   FAU_ST.FAU_ST_VERSION%TYPE;
+  vtFAG_ST          tabFAG_ST.typTabRow;
+BEGIN
+  gloLogPrj.traceIn('FAU_ST_ID=<'||pi_FAU_ST_ID||'> '||
+                    'FA_NR=<'    ||pi_FA_NR    ||'>', LOCATION);
+
+  -- get last version of the template
+  vFAU_ST_VERSION := L_getLastTemplateVersion(pi_FAU_ST_ID => pi_FAU_ST_ID);
+
+  -- get the template
+  SELECT  * BULK COLLECT INTO vtFAG_ST
+    FROM  FAG_ST
+    WHERE FAU_ST_ID       = pi_FAU_ST_ID
+      AND FAU_ST_VERSION  = vFAU_ST_VERSION
+    ORDER BY AG_LFDNR ASC;
+
+  -- merge the template into FAG
+  FOR vi IN 1 .. vtFAG_ST.COUNT
+  LOOP
+    vCntFAG := pio_tFAG.COUNT + 1;
+    tabFAG.init( pio_tFAG(vCntFAG) );
+
+    pio_tFAG(vCntFAG).FA_NR             := pi_FA_NR;
+    pio_tFAG(vCntFAG).ERPFA_NR          := pi_FA_NR;
+    pio_tFAG(vCntFAG).AG_ID             := vtFAG_ST(vi).AG_ID;
+    pio_tFAG(vCntFAG).AG_LFDNR          := vtFAG_ST(vi).AG_LFDNR;
+    pio_tFAG(vCntFAG).AGTYP             := vtFAG_ST(vi).AGTYP;
+    pio_tFAG(vCntFAG).ERPVorgangsNR     := vtFAG_ST(vi).AGTYP;
+    pio_tFAG(vCntFAG).PLAN_KZ           := vtFAG_ST(vi).PLAN_KZ;
+    pio_tFAG(vCntFAG).OPTIONAL          := vtFAG_ST(vi).OPTIONAL;
+    -- gloLogPrj.trace('FA_NR=<'  ||pio_tFAG(vCntFAG).FA_NR   ||'> '||
+    --                 'AG_ID=<'  ||pio_tFAG(vCntFAG).AG_ID   ||'> '||
+    --                 'AGTYP<'   ||pio_tFAG(vCntFAG).AGTYP   ||'> '||
+    --                 'AG_LFDNR<'||pio_tFAG(vCntFAG).AG_LFDNR||'>'
+    --                 ,LOCATION);
+  END LOOP;
+
+  gloLogPrj.traceOut('po_tFAG.COUNT=<'||pio_tFAG.COUNT||'>', LOCATION);
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   setFAGFromFAG_ST
+--
+-- DESCRIPTION: set FAG to the template from FAG_ST depending
+--              on given FAU_ST_ID  (overloaded procedure)
+--
+-- PRECONDITION:
+--
+-- SEE:
+--
+-- HISTORY:     moer 2014-01-24 created
+--
+-- @param pi_FAU_ST_ID  given FAU_ST_ID for searching FAG_ST
+-- @param pi_FA_NR      FA_NR for set FAG record structure pio_tFAG
+-- @param pio_FAGPrj_L  set FAG record structure based on FAG_ST for POL
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE setFAGFromFAG_ST (
+  pi_FAU_ST_ID  IN     FAU_ST.FAU_ST_ID%TYPE,
+  pi_FA_NR      IN     FAU.FA_NR%TYPE,
+  pio_FAGPrj_L  IN OUT gloDefPrj.typFagPrjRec_L)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'setFAGFromFAG_ST';
+
+  vCntFAG           INTEGER;
+  vtFAG             tabFAG.typTabRow;
+BEGIN
+  gloLogPrj.traceIn('FAU_ST_ID=<'||pi_FAU_ST_ID||'> '||
+                    'FA_NR=<'    ||pi_FA_NR    ||'>', LOCATION);
+
+    -- prepare POL structure
+    setFAGFromFAG_ST (pi_FAU_ST_ID => pi_FAU_ST_ID,
+                      pi_FA_NR     => pi_FA_NR,
+                      pio_tFAG     => vtFAG);
+  gloLogPrj.trace('vtFAG.COUNT=<'||vtFAG.COUNT||'>', LOCATION);
+
+  -- set POL structure pio_FAGPrj_L
+  FOR vi IN 1 .. vtFAG.COUNT
+  LOOP
+    vCntFAG := pio_FAGPrj_L.COUNT + 1;
+    pio_FAGPrj_L(vCntFAG).vFag := vtFAG(vi);
+  END LOOP;
+
+  gloLogPrj.traceOut('pio_FAGPrj_L.COUNT=<'||pio_FAGPrj_L.COUNT||'>', LOCATION);
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   setFAGVPFromFAGVP_ST
+--
+-- DESCRIPTION: set FAGVP to the template from FAGVP_ST depending
+--              on given FAU_ST_ID
+--
+-- PRECONDITION:
+--
+-- SEE:
+--
+-- HISTORY:     moer 2014-01-24 created
+--
+-- @param pi_FAU_ST_ID  given FAU_ST_ID for searching FAG_ST
+-- @param pi_FA_NR      FA_NR for set FAG record structure pio_tFAG
+-- @param pio_tFAGVP    set FAGVP record structure based on FAGVP_ST
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE setFAGVPFromFAGVP_ST (
+  pi_FAU_ST_ID  IN     FAU_ST.FAU_ST_ID%TYPE,
+  pi_FA_NR      IN     FAU.FA_NR%TYPE,
+  pio_tFAGVP    IN OUT tabFAGVP.typTabRow)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'setFAGVPFromFAGVP_ST';
+
+  vCntFAGVP         INTEGER;
+  vFAU_ST_VERSION   FAU_ST.FAU_ST_VERSION%TYPE;
+  vtFAGVP_ST        tabFAGVP_ST.typTabRow;
+BEGIN
+  gloLogPrj.traceIn('FAU_ST_ID=<'||pi_FAU_ST_ID||'> '||
+                    'FA_NR=<'    ||pi_FA_NR    ||'>', LOCATION);
+
+  -- get last version of the template
+  vFAU_ST_VERSION := L_getLastTemplateVersion(pi_FAU_ST_ID => pi_FAU_ST_ID);
+
+  -- get the template
+  SELECT  * BULK COLLECT INTO vtFAGVP_ST
+    FROM  FAGVP_ST
+    WHERE FAU_ST_ID      = pi_FAU_ST_ID
+      AND FAU_ST_VERSION = vFAU_ST_VERSION
+      AND SYS_KZ         = gloDef.SYS_KZ_AKTIV
+    ORDER BY AG_ID ASC, PRIO ASC;
+
+  -- merge the template into FAG
+  FOR vi IN 1 .. vtFAGVP_ST.COUNT
+  LOOP
+    vCntFAGVP := pio_tFAGVP.COUNT + 1;
+
+    tabFAGVP.init( pio_tFAGVP(vCntFAGVP) );
+
+    pio_tFAGVP(vCntFAGVP).FA_NR        := pi_FA_NR;
+    pio_tFAGVP(vCntFAGVP).AG_ID        := vtFAGVP_ST(vi).AG_ID;
+    pio_tFAGVP(vCntFAGVP).PRIO         := vtFAGVP_ST(vi).PRIO;
+    pio_tFAGVP(vCntFAGVP).TYP          := vtFAGVP_ST(vi).TYP;
+    pio_tFAGVP(vCntFAGVP).ANLAGE       := vtFAGVP_ST(vi).ANLAGE;
+    pio_tFAGVP(vCntFAGVP).PZB          := vtFAGVP_ST(vi).PZB;
+    pio_tFAGVP(vCntFAGVP).PZB_ART      := vtFAGVP_ST(vi).PZB_ART;
+    pio_tFAGVP(vCntFAGVP).LZB          := vtFAGVP_ST(vi).LZB;
+    pio_tFAGVP(vCntFAGVP).LZB_ART      := vtFAGVP_ST(vi).LZB_ART;
+    pio_tFAGVP(vCntFAGVP).KAMPAGNENTYP := vtFAGVP_ST(vi).KAMPAGNENTYP;
+    pio_tFAGVP(vCntFAGVP).SORTENTYP    := vtFAGVP_ST(vi).SORTENTYP;
+    pio_tFAGVP(vCntFAGVP).AUSBRINGEN   := vtFAGVP_ST(vi).AUSBRINGEN;
+
+    -- gloLogPrj.trace('FA_NR=<'||pio_tFAGVP(vCntFAGVP).FA_NR ||'> '||
+    --                 'AG_ID=<'||pio_tFAGVP(vCntFAGVP).AG_ID ||'> '||
+    --                 'PRIO<'  ||pio_tFAGVP(vCntFAGVP).PRIO  ||'> '||
+    --                 'ANLAGE<'||pio_tFAGVP(vCntFAGVP).ANLAGE||'>'
+    --                 ,LOCATION);
+  END LOOP;
+
+  gloLogPrj.traceOut('po_tFAGVP.COUNT=<'||pio_tFAGVP.COUNT||'>', LOCATION);
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   setFAGVPFromFAGVP_ST
+--
+-- DESCRIPTION: set FAGVP to the template from FAGVP_ST depending
+--              on given FAU_ST_ID  (overloaded procedure)
+--
+-- PRECONDITION:
+--
+-- SEE:
+--
+-- HISTORY:     moer 2014-01-24 created
+--
+-- @param pi_FAU_ST_ID  given FAU_ST_ID for searching FAG_ST
+-- @param pi_FA_NR      FA_NR for set FAG record structure pio_tFAG
+-- @param pio_tFAGVP    set FAGVP record structure based on FAGVP_ST for POL
+--
+-- @throws none
+--
+--
+-- =========================================================================
+PROCEDURE setFAGVPFromFAGVP_ST (
+  pi_FAU_ST_ID    IN     FAU_ST.FAU_ST_ID%TYPE,
+  pi_FA_NR        IN     FAU.FA_NR%TYPE,
+  pio_FAGVPPrj_L  IN OUT gloDefPrj.typFagVpPrjRec_L)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'setFAGVPFromFAGVP_ST';
+
+  vCntFAGVP         INTEGER;
+  vtFAGVP           tabFAGVP.typTabRow;
+BEGIN
+  gloLogPrj.traceIn('FAU_ST_ID=<'||pi_FAU_ST_ID||'> '||
+                    'FA_NR=<'    ||pi_FA_NR    ||'>', LOCATION);
+
+  -- prepare POL structure
+  setFAGVPFromFAGVP_ST (pi_FAU_ST_ID => pi_FAU_ST_ID,
+                        pi_FA_NR     => pi_FA_NR,
+                        pio_tFAGVP   => vtFAGVP);
+  gloLogPrj.trace('vtFAGVP.COUNT=<'||vtFAGVP.COUNT||'>', LOCATION);
+
+  -- set POL structure pio_FAGVPPrj_L
+  FOR vi IN 1 .. vtFAGVP.COUNT
+  LOOP
+    vCntFAGVP := pio_FAGVPPrj_L.COUNT + 1;
+    pio_FAGVPPrj_L(vCntFAGVP).vFagVp := vtFAGVP(vi);
+  END LOOP;
+
+  gloLogPrj.traceOut('pio_FAGVPPrj_L.COUNT=<'||pio_FAGVPPrj_L.COUNT||'>', LOCATION);
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   copyFAU2FauPrjRec_L
+--
+-- DESCRIPTION: copy given pi_tFAU into pol structure typFauPrjRec_L
+--
+-- PRECONDITION:
+--
+-- SEE:
+--
+-- HISTORY:     moer 2014-01-24 created
+--
+-- @param pi_tFAU        given FAU record (tabFAU.typTabRow)
+-- @param pio_FAUPrj_L   output structure for FAU (used in POL)
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE copyFAU2FauPrjRec_L (
+  pi_tFAU       IN     tabFAU.typTabRow,
+  pio_FAUPrj_L  IN OUT gloDefPrj.typFauPrjRec_L)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'copyFAU2FauPrjRec_L';
+
+  vCntFAU         INTEGER;
+BEGIN
+  gloLogPrj.traceIn('pi_tFAU.COUNT=<'||pi_tFAU.COUNT||'>', LOCATION);
+
+  -- set POL structure pio_FAUPrj_L
+  FOR vi IN 1 .. pi_tFAU.COUNT
+  LOOP
+    vCntFAU := pio_FAUPrj_L.COUNT + 1;
+    pio_FAUPrj_L(vCntFAU).vFAU := pi_tFAU(vi);
+  END LOOP;
+
+  gloLogPrj.traceOut('pio_FAUPrj_L.COUNT=<'||pio_FAUPrj_L.COUNT||'>', LOCATION);
+END;
+
+-- =========================================================================
+--
+-- FUNCTION:    getFAU_ST_ID
+--
+-- DESCRIPTION: Search for the FAU_ST_ID of the Template which should be used
+--
+-- PRECONDITION:
+--
+-- SEE:
+--
+-- HISTORY:     moer 2014-01-24 created
+--
+-- @param pi_Product   target Product
+-- @return             FAU_ST_ID of the Template which should be used
+--
+-- @throws none
+--
+-- =========================================================================
+FUNCTION getFAU_ST_ID (
+  pi_Product      IN      VARCHAR2
+)
+RETURN FAU_ST.FAU_ST_ID%TYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getFAU_ST_ID';
+
+  vFAU_ST_ID   FAU_ST.FAU_ST_ID%TYPE;
+BEGIN
+
+  gloLogPrj.traceIn('Product=<'||pi_Product||'>', LOCATION);
+
+  --  -- <<< SIBB-CUSTOMIZE >>> project specific adaption needed
+  -- e.g.
+  -- vFAU_ST_ID := 'FLEX_TEMPLATE'
+  -- IF SUBSTR(pi_Product,1,1) = '3' OR SUBSTR(pi_Product,1,2) = '03' THEN
+  --   vFAU_ST_ID := 'CAN_TEMPLATE';
+  -- END IF;
+  --
+
+  gloLogPrj.traceOut('FAU_ST_ID=<'||vFAU_ST_ID||'>', LOCATION);
+  RETURN vFAU_ST_ID;
+END;
+
+
+-- =========================================================================
+--
+-- PROCEDURE:   createDefaultLineERPSHIP
+--
+-- DESCRIPTION: this procedure provides a default configuration for a line name 'ERPSHIP'.
+--              It can be run MANUALLY if the project doesn't have a shipping PO
+--
+-- HISTORY:     fkayali 2016-11-30 created
+--
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE createDefaultLineERPSHIP
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'createDefaultLineERPSHIP';
+BEGIN
+
+  -- master data to create a shipping FAU
+
+  -- ----------------------------------------------------------------------------
+  -- VLAnlagenArt
+  -- ----------------------------------------------------------------------------
+  INSERT INTO VLANLAGENART /* AnlagenArt ERPSHIP */
+  ( ANLAGENART, SYSTEM) VALUES( 'ERPSHIP', 'ERPMD');
+
+  INSERT INTO VLANLAGENARTTEXT /* AnlagenArtText de  ERPSHIP */
+  ( ANLAGENART, LNGCODE, BESCHREIBUNG, DISPLAYTEXT, SYSTEM)
+  VALUES( 'ERPSHIP', 'de', UNISTR('Anlagenart f\00fcr (virtuelle) Linien zu ERP Verlade- und Lieferauftr\00e4gen'), 'ERP Lieferung', 'ERPMD');
+
+  INSERT INTO VLANLAGENARTTEXT /* AnlagenArtText en  ERPSHIP */
+  ( ANLAGENART, LNGCODE, BESCHREIBUNG, DISPLAYTEXT, SYSTEM)
+  VALUES( 'ERPSHIP', 'en', 'Line type for (virtual) shipping lines of ERP shipping orders', 'ERP Shipping', 'ERPMD');
+  COMMIT;
+
+  -- ----------------------------------------------------------------------------
+  -- Anlage
+  -- ----------------------------------------------------------------------------
+  INSERT INTO ANLAGE /* Anlage ERPSHIP */
+  ( ANLAGE, ANLAGENART, BEREICH, BESCHREIBUNG, ERPWERK, ERPWORKCENTERID,
+  ERPANLAGE, KURZBEZ, PERFORMANCE_RATE, PRODUCTIONFACTOR, SYSTEM)
+  VALUES( 'ERPSHIP', 'ERPSHIP', NULL, 'ERP Shipping Line', NULL, NULL, NULL,
+  'ERP Shipping Line', 100, 1, 'ERPMD');
+
+  INSERT INTO ANLAGETEXT  /* AnlageText de  ERPSHIP */
+  ( ANLAGE, LNGCODE, BESCHREIBUNG, DISPLAYTEXT, SYSTEM)
+  VALUES( 'ERPSHIP', 'de', UNISTR('ERP Anlage f\00fcr  Verladung und Lieferung (virtuelle)'), 'ERP Shipping (virtual)', 'ERPMD');
+
+  INSERT INTO ANLAGETEXT /* AnlageText en  ERPSHIP */
+  ( ANLAGE, LNGCODE, BESCHREIBUNG, DISPLAYTEXT, SYSTEM)
+  VALUES( 'ERPSHIP', 'en', 'ERP shipping line (virtual', 'ERP Shipping (virtual)', 'ERPMD');
+
+
+  -- ----------------------------------------------------------------------------
+  -- VLMGMESTAG
+  -- ----------------------------------------------------------------------------
+  INSERT INTO VLMGMESTAG /* VLMGMESTAG ERPSHIP */
+  ( MGMESTAG, FLAGINTERNAL, SYSTEM)
+  VALUES( 'ERPSHIP', 'N', 'ERPMD');
+
+  INSERT INTO VLMGMESTAGTEXT /* VLMGMESTAGTEXT en ERPSHIP */
+  ( MGMESTAG, LNGCODE, BESCHREIBUNG, DISPLAYTEXT, SYSTEM)
+  VALUES( 'ERPSHIP', 'en', 'ERP Shipping', 'ERPSHIP', 'ERPMD');
+
+  INSERT INTO VLMGMESTAGTEXT /* VLMGMESTAGTEXT en ERPSHIP */
+  ( MGMESTAG, LNGCODE, BESCHREIBUNG, DISPLAYTEXT, SYSTEM)
+  VALUES( 'ERPSHIP', 'de', 'ERP Verladung und Lieferung', 'ERPSHIP', 'ERPMD');
+
+  -- ----------------------------------------------------------------------------
+  -- AG_Stammdaten
+  -- ----------------------------------------------------------------------------
+  INSERT INTO AG_STAMMDATEN /* AG_STAMMDATEN  ERPSHIP */
+  ( AGTYP, BESCHREIBUNG, BEREICH, ANLAGENART, PRIMAERANLAGE,
+  ERPVORLAGESCHLUESSEL, KZLOADING, ALLOWEDFORREWORK, MGMESTAG, SYSTEM)
+  VALUES( 'ERPSHIP', 'ERP Shipping order step', NULL, 'ERPSHIP', 'ERPSHIP',
+  NULL, 'Y', 'N', 'ERPSHIP', 'ERPMD');
+
+  INSERT INTO AG_STAMMDATENTEXT /* AG_STAMMDATENTEXT de  ERPSHIP */
+  ( AGTYP, LNGCODE, BESCHREIBUNG, DISPLAYTEXT, SYSTEM)
+  VALUES( 'ERPSHIP', 'de', 'ERP Verladung und Lieferung', 'ERP Lieferung', 'ERPMD');
+
+  INSERT INTO AG_STAMMDATENTEXT/* AG_STAMMDATENTEXT en ERPSHIP */
+  ( AGTYP, LNGCODE, BESCHREIBUNG, DISPLAYTEXT, SYSTEM)
+  VALUES( 'ERPSHIP', 'en', 'ERP Shipping', 'ERP Shipping', 'ERPMD');
+
+  -- ----------------------------------------------------------------------------
+  -- AGTYP2ANLAGE
+  -- ----------------------------------------------------------------------------
+  INSERT INTO AGTYP2ANLAGE/* AGTYP2ANLAGE/  ERPSHIP */
+  ( ANLAGE, AGTYP, PRIO, KZAUTOSETTLE, SYSTEM)
+  VALUES( 'ERPSHIP', 'ERPSHIP', 0, 'N', 'ERPMD');
+
+  -- ----------------------------------------------------------------------------
+  -- GLO_CLASSIFICATION
+  -- ----------------------------------------------------------------------------
+  IF tabGLO_CATEGORY.exist('ShipPOStepType')
+  THEN
+    INSERT INTO GLO_CLASSIFICATION /* GLO_CLASSIFICATION /ShipPOStepType */
+    ( CATEGORYNAME, KEY, POS, SYSTEM)
+    VALUES( 'ShipPOStepType', 'AG_STAMMDATEN@ERPSHIP', 4, 'ERPMD');
+  END IF;
+
+END createDefaultLineERPSHIP;
+
+-- =========================================================================
+--
+-- PROCEDURE:   createPOTemplateFromPO
+--
+-- DESCRIPTION: create PO Template using existing PO
+--
+--   The PO Template creation is initiated by SAP message ProdOrdRcv.
+--   Main criteria for POTemplate handling is that the message includes
+--   the POHeader Characteristic FLAGCREATEPOTEMPLATE (Constant is defined in
+--   kmpERPPOTemplate.Prj.CHAR_FLAGCREPOTEMPLATE).
+--   The PO given by ProdOrdRcv message is booked via POL as a standard PO.
+--   This PO lives temporary in the database until the PO Template creation
+--   is finished.
+--
+-- Preconditions:
+--   - The POId of the received Order (FAU.FA_NR) is the Article
+--     ERPMatMasterId (ERPMaterialNr) of the target product the template
+--     is defined for
+--   - The inserted PO for PO Template have a special PO-Type (e.g.'TP')
+--
+--  USAGE:
+--    Glo_HandlerList entry:
+--         ContextName = 'ERP'
+--         HandlerType = 'postTlgReceive'
+--         HandlerName = kmpERPPOTemplatePrj.createPOTemplateFromPO
+--         Condition   = {pio_EC.Action}='PO4TemplateSAP'
+--
+-- HISTORY:     moer 2017-08-16 created
+--
+-- @param pio_EC   ERP_CONTROL rowtype
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE createPOTemplateFromPO (
+  pio_EC   IN  OUT ERP_CONTROL%ROWTYPE)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'createPOTemplateFromPO';
+BEGIN
+  gloLogPrj.traceIN('CtrlId=<'||pio_EC.ControlId ||'> '||
+                    'FA_NR=<' ||pio_EC.FA_NR     ||'>', LOCATION);
+
+  -- ------------------------------------
+  -- create PO Template using existing PO
+  -- ------------------------------------
+  kmpERPPOTemplate.createPOTemplateFromPO (pio_EC => pio_EC);
+
+  gloLogPrj.traceOut('', LOCATION);
+END createPOTemplateFromPO; -- =============================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   createMasterPoFromTemplate
+--
+-- DESCRIPTION: generate Master PO from Template for SOI Position (TAUP)
+--
+--   Call POL API (kmpPOL.creaOrUpdPO4DemandItemPos) to create a Master PO
+--   from Template for involved SalesOrderItems (TAUPs) which belongs to the
+--   Sales Order (TAP) with Flag TAP.FLAGCREATEPOFROMTEMPLATE=Y.
+--   The involved TAUPs should be active and have STATUSODTASK='new'.
+--   After creating the PO(s) the TAUP.STATUSODTASK is set to 'NONE'
+--
+--   Before creating the PO from Template it is checked that the MasterPO
+--   Template exists.
+--
+--   POs which were created with previous SalesOrderItems (TAPVersion-1) and
+--   no longer belongs to the actual SalesOrder will be deleted.
+--
+--   The event context for the API is filled from pio_EC.
+--
+--  USAGE:
+--    Glo_HandlerList entry:
+--         ContextName = 'ERP'
+--         HandlerType = 'postTlgReceive'
+--         HandlerName = kmpERPPOTemplatePrj.createMasterPoFromTemplate
+--         SeqNo       = 2
+--         !!! SeqNo should be less than SeqNo of
+--         !!! handler 'kmpERPInterfacePOLPrj.sendForSOItemBooked' and
+--         !!! 'kmpERPInterfaceODPrj.sendForSalesOrderPOL2OD'
+--         Condition   = pio_EC.MessageType='SalesOrdRcv' AND
+--                       kmpERPPOTemplate.isSalesOrder4POTemplate(pio_EC)
+--                          = GLO.FALG_YES
+--
+-- HISTORY:     moer 2017-08-24 created
+--
+-- @param pio_EC   ERP_CONTROL rowtype
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE createMasterPoFromTemplate (
+  pio_EC   IN OUT ERP_CONTROL%ROWTYPE)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'createMasterPoFromTemplate';
+BEGIN
+  gloLogPrj.traceIN('CtrlId=<' ||pio_EC.ControlId||'> '||
+                    'OrderId=<'||pio_EC.OrderId  ||'>', LOCATION);
+
+  -- --------------------------------------------------------
+  -- generate Master PO from Template for SOI Position (TAUP)
+  -- --------------------------------------------------------
+  kmpERPPOTemplate.createMasterPoFromTemplate (pio_EC    => pio_EC
+                                              ,pi_PoId   => NULL); -- option to give a POID
+
+  gloLogPrj.traceOut('', LOCATION);
+END createMasterPoFromTemplate; -- =========================================
+
+-- =========================================================================
+--
+-- FUNCTION:    isSalesOrder4POTemplate
+--
+-- DESCRIPTION: check if the sales order item(s) (TAUPs) is(are) marked
+--              to generate Master PO
+--
+--              Search for active TAPs with FLAGCREATEPOFROMTEMPLATE=Y
+--              and dependent TAUPs with StatusODTask='new'.
+--              The TAUP.StatusODTask is changed with GLO_Handler
+--              ERP/postTlgReceive/998/kmpERPInterfacePOLPrj.sendForSOItemBooked
+--
+--              SalesOrderRcv HandleType I/U creates new TAUPs with
+--              StatusODTask=new. SalesOrderRcv with HandleType D will not
+--              create new entries in TAUP.
+--
+--  USAGE:
+--     GLO_HANDLERLIST configuration:
+--       ContextName = 'ERP'
+--       HandlerType = 'postTlgReceive'
+--       SeqNo       = 2
+--       !!! SeqNo should be less then SeqNo of
+--       !!! handler 'kmpERPInterfacePOLPrj.sendForSOItemBooked'
+--       Condition   = pio_EC.MessageType='SalesOrdRcv' AND
+--                     kmpERPPOTemplatePrj.isSalesOrder4POTemplate(pio_EC)
+--                        = GLO.FALG_YES
+--
+-- HISTORY:     moer 2017-08-25 create
+--
+-- @param pi_EC     ERP_CONTROL record
+--
+-- @return string   'Y' in case of SOI is marked for generate Master PO
+--                  else 'N'
+--
+-- @throws none
+--
+-- =========================================================================
+FUNCTION isSalesOrder4POTemplate(
+  pio_EC IN OUT ERP_CONTROL%ROWTYPE)
+RETURN  VARCHAR2
+IS
+  LOCATION   CONSTANT gloLog.typLocation := PACKNAME || 'isSalesOrder4POTemplate';
+
+  vIsSOI4POTemplate    VARCHAR2(1) := glo.FLAG_YES;
+BEGIN
+  gloLogPrj.traceIn('pio_EC.ControlId <'||pio_EC.ControlId|| '> '||
+                    'pio_EC.OrderId <'  ||pio_EC.OrderId  || '>', LOCATION);
+
+  -- --------------------------------------------------------------------------
+  -- checks mainly for GLO_HandlerList firing
+  -- --------------------------------------------------------------------------
+  -- put separate checks for performance and easy adapting
+
+
+  -- -------------------------------------------------------
+  -- check if the sales order item(s) (TAUPs) is(are) marked
+  -- to generate Master PO
+  -- -------------------------------------------------------
+  vIsSOI4POTemplate := kmpERPPOTemplate.isSalesOrder4POTemplate
+                                           (pio_EC => pio_EC);
+  -- --------------------------------------------------------------------------
+  -- RETURN all checks passed
+  -- --------------------------------------------------------------------------
+  gloLogPrj.traceOut('vIsSOI4POTemplate <'|| vIsSOI4POTemplate|| '>', LOCATION);
+
+  RETURN (vIsSOI4POTemplate);
+END isSalesOrder4POTemplate; -- ============================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   initPurchaseOrder
+--
+-- DESCRIPTION: initial the purchase order structur from the template or load
+--              it form db if it is exists
+--
+--   Check if purchase Order exists
+--     => get data from DB and set pio_tFAU/pio_tFAG/pio_tFAGVP structure
+--   In case purchase Order does not exist
+--     => set new Purchase Order based on FAU_ST/FAG_ST/FAGVP_ST
+--
+--   In any case following FAU data are set:
+--      FAU.FA_NR     = pi_OrderID
+--      FAU.ERPFA_NR  = pi_OrderID
+--      FAU.ERSTELLER = INSERT (purchase PO does not exist in DB)
+--                      UPDATE (purchase PO does exist in DB)
+--      FAU.* is filled in case purchase PO exist in DB (Update case)
+--
+-- HISTORY:     Fkayali 2017-11-27 created
+--
+-- @param pi_PurchaseOrdNr     Purchase document number
+-- @param pi_PurchaseOrItemdNr Item number of purchasing document
+-- @param pio_tFAU             Purchase PO list (select based on DB table FAU
+--                             just in update case)
+-- @param pio_tFAG             Purchase PO Step list (select based on DB table FAG
+--                             or using purchase Order Step template (FAG_ST)
+-- @param pio_tFAGVP           Purchase PO Line Step list (select based on DB
+--                             table FAGVP or using purchase Order Step
+--                             template (FAGVP_ST)
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE initPurchaseOrder (
+  pi_PurchaseOrdNr     IN      VARCHAR2,
+  pi_PurchaseOrItemdNr IN      VARCHAR2,
+  pio_tFAU             IN OUT  tabFAU.typTabRow,
+  pio_tFAG             IN OUT  tabFAG.typTabRow,
+  pio_tFAGVP           IN OUT  tabFAGVP.typTabRow)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'initPurchaseOrder';
+BEGIN
+  gloLogPrj.traceIn(' ', LOCATION);
+  kmpERPPOTemplate.initPurchaseOrder (pi_Template          => entERPPurchaseOrder.PURCHASEORDERTEMPLATE,
+                                      pi_PurchaseOrdNr     => pi_PurchaseOrdNr,
+                                      pi_PurchaseOrItemdNr => pi_PurchaseOrItemdNr,
+                                      pio_tFAU             => pio_tFAU,
+                                      pio_tFAG             => pio_tFAG,
+                                      pio_tFAGVP           => pio_tFAGVP);
+gloLogPrj.traceOut(' ', LOCATION);
+END initPurchaseOrder;
+
+-- =========================================================================
+--
+-- FUNCTION:    getPOTemplateID
+--
+-- DESCRIPTION: returns a POTemplateID determined from TAP/TAUP data
+--
+-- USAGE:       search in FAU_ST with FAU_ST_ID=POTemplateID the Template
+--
+-- HISTORY:     moer 2018-11-28 created
+--
+-- @param pi_TAUP  Sales Order Item position
+-- @param pi_Raise Flag raise exception or not (Default: TRUE)
+-- @return         Key for POTemplate based on TAUP (for FAU_ST_ID)
+--                 Standard  returns pi_TAUP.ERPMaterialNr
+--
+-- @throws gloERR4ERP.raiseERPMsgError
+--           in case no POTemplate exists
+--
+-- =========================================================================
+FUNCTION getPOTemplateID (
+  pi_TAUP   IN  TAUP%ROWTYPE
+ ,pi_Raise IN  BOOLEAN DEFAULT FALSE)
+RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getPOTemplateID';
+  vPOTemplateID   VARCHAR2(256);
+  vCntFAU_ST      NUMBER;
+BEGIN
+
+  -- <<< SIBB-CUSTOMIZE >>>
+  -- This function is overloaded.
+  -- Both functions needs to be return the POTemplateID build
+  -- to the same pattern, although the attributes came from diffent tables.
+  FOR vTAP IN (SELECT * FROM TAP
+                 WHERE TAP.AU_NR      = pi_TAUP.AU_NR
+                   AND TAP.TAPVERSION = pi_TAUP.TAPVERSION)
+  LOOP
+    --<PRJ_AMSESTPUB-285 - START>
+    --vPOTemplateID := vTAP.ERPMaterialNr;
+    vPOTemplateID := vTAP.OrderId;  
+    --<PRJ_AMSESTPUB-285 - END>
+    EXIT;
+  END LOOP;
+
+  -- check if an ACTIVE Po Template exist
+  IF pi_Raise
+  THEN
+    IF NOT entERPPPPrj.existPOTemplate(pi_POTemplateId => vPOTemplateId)
+    THEN
+      gloERR4ERP.raiseERPMsgError (
+         pi_Text => gloMSG4ERP.packPOMasterTemplNotExist
+                                         (pi_SOId       => pi_TAUP.AU_NR,
+                                          pi_POMasterId => vPOTemplateId));
+    END IF;
+  END IF;
+  RETURN vPOTemplateID;
+END getPOTemplateID; -- ====================================================
+
+-- =========================================================================
+--
+-- FUNCTION:    getPOTemplateID
+--
+-- DESCRIPTION: returns a POTemplateID determined from FAU data
+--
+-- USAGE:       create a Template in FAU_ST with FAU_ST_ID=POTemplateID
+--
+-- HISTORY:     moer 2018-11-28 created
+--
+-- @param pi_FAU   production order
+-- @return         Key for POTemplate based on FAU (for FAU_ST_ID)
+--                 Standard  returns pi_FAU.ERPMaterialNr
+--
+-- @throws none
+--
+-- =========================================================================
+FUNCTION getPOTemplateID (
+  pi_FAU   IN  FAU%ROWTYPE)
+RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getPOTemplateID';
+  vPOTemplateID   VARCHAR2(256);
+BEGIN
+
+  -- <<< SIBB-CUSTOMIZE >>>
+  -- This function is overloaded.
+  -- Both functions needs to be return the POTemplateID build
+  -- to the same pattern, although the attributes came from diffent tables.
+
+  --<PRJ_AMSESTPUB-285 - START>
+  --vPOTemplateID := pi_FAU.ERPMaterialNr;
+  vPOTemplateID := entERPOrder.getOrderId(pi_internalOrderId => pi_FAU.AU_NR);
+  --<PRJ_AMSESTPUB-285 - END>
+
+  RETURN vPOTemplateID;
+END getPOTemplateID; -- ====================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   createOrderIssue4MisTemplate
+--
+-- DESCRIPTION: create OrderIssue for Sales order item position in case of
+--              missing PO template
+--
+-- HISTORY:     fkayali  2019-01-24 created
+--
+-- @param pi_OrderItemPos         Demand item position record
+-- @param pio_EC                  record of message control table ERP_CONTROL
+-- @param pi_POTemplateId         POTemplateId
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE createOrderIssue4MisTemplate (
+  pi_OrderItemPos       IN     TAUP%ROWTYPE
+ ,pi_EC                 IN     ERP_CONTROL%ROWTYPE
+ ,pi_POTemplateId       IN     FAU_ST.FAU_ST_ID%TYPE)
+IS
+  LOCATION            CONSTANT gloLog.typLocation := PACKNAME||'createOrderIssue4MisTemplate';
+  vMsgText            ORDERISSUE.IssueReason%TYPE;
+  vRemark             OrderIssue.Remark%TYPE;
+BEGIN
+  gloLogPrj.TraceIn('Create order issue for OrderIdInt/'        ||
+                    'OrderItemVersionERPFA_NR/OrderItemPosNr <' ||
+                     pi_OrderItemPos.AU_NR                      || '/' ||
+                     pi_OrderItemPos.TAPVERSION                 || '/' ||
+                     pi_OrderItemPos.UPOS_NR                    || '/' ||
+                     '>',LOCATION);
+
+  vRemark := SUBSTR( 'CtrlId<'            ||pi_EC.ControlID           ||'> '||
+                     'MsgId<'             ||pi_EC.MsgId               ||'> '||
+                     'OrderIdInt <'       ||pi_OrderItemPos.AU_NR      ||'> '||
+                     'OrderItemVersion <' ||pi_OrderItemPos.TAPVERSION ||'> '||
+                     'OrderItemPosNr <'   ||pi_OrderItemPos.UPOS_NR    ||'>',
+                     1, glo.getLengthOfColumn('ORDERISSUE','REMARK'));
+
+  vMsgText := gloMSG4ERP.packPOMasterTemplNotExist
+                                     (pi_SOId       => pi_OrderItemPos.AU_NR,
+                                      pi_POMasterId => pi_POTemplateId);
+  kmpPOLIssue.createIssue4OrderItem  (
+                pi_AU_NR             => pi_OrderItemPos.AU_NR,
+                pi_TAPVersion        => pi_OrderItemPos.TAPVERSION,
+                pi_UPOS_NR           => pi_OrderItemPos.UPOS_NR,
+                pi_OrderIssueType    => kmpERPPOL.ISSUE_ERPPOTmplMissing,
+                pi_FlagIsBlocking    => glo.FLAG_YES,
+                pi_Severity          => kmpPOLIssue.SEVERITY_WARNING,  -- 'warning'
+                pi_IssueReason       => vMsgText,
+                pi_Remark            => vRemark,
+                pi_System            => pi_EC.System);
+
+  gloLogPrj.TraceOut('' ,LOCATION);
+
+END createOrderIssue4MisTemplate; -- =======================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   createMasterPoForWaitingSO
+--
+-- DESCRIPTION: generate Master PO from Template for SOI Position (TAUP)
+--
+--   Call POL API (kmpPOL.creaOrUpdPO4DemandItemPos) to create a Master PO
+--   from Template for involved SalesOrderItemPos (TAUPs) which belongs to the
+--   Sales Order item (TAP) with Flag TAP.FLAGCREATEPOFROMTEMPLATE=Y.
+--   The involved TAUPs should be active and have STATUSODTASK in ('new', 'pending')
+--   AND have order issue type "ERPPOTmplMissing"
+--   After creating the PO(s) the TAUP.STATUSODTASK is set to 'NONE' and
+--   The order issue is deleted
+--
+--
+--   The event context for the API is filled from pio_EC.
+--
+--  USAGE:
+--    Glo_HandlerList entry:
+--         ContextName = 'ERP'
+--         HandlerType = 'postTlgReceive'
+--         HandlerName = kmpERPPOTemplatePrj.createMasterPoForWaitingSO
+--         SeqNo       = 3
+--         !!! SeqNo should be higher than SeqNo of
+--         !!! handler 'kmpODPOTemplatePrj.createPOTemplateFromPO'
+--         Condition   = {pio_EC.MESSAGETYPE}='ProdOrderOD2POL' AND
+--                       {pio_EC.Action}='PO4TemplateOD'
+--     OR  Condition   = {pio_EC.MESSAGETYPE}='ProdOrdRcv' AND
+--                       {pio_EC.Action}='PO4TemplateSAP'
+
+--
+-- HISTORY:     fkayali 2019-01-30 created
+--
+-- @param pio_EC   ERP_CONTROL rowtype
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE createMasterPoForWaitingSO (
+  pio_EC   IN OUT ERP_CONTROL%ROWTYPE)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'createMasterPoForWaitingSO';
+BEGIN
+  gloLogPrj.traceIN('CtrlId=<' ||pio_EC.ControlId||'> '||
+                    'POId=<'   ||pio_EC.ERPFA_NR  ||'>', LOCATION);
+
+  -- --------------------------------------------------------
+  -- generate Master PO from Template for SOI Position (TAUP)
+  -- --------------------------------------------------------
+  kmpERPPOTemplate.createMasterPoForWaitingSO (pio_EC    => pio_EC);
+
+  gloLogPrj.traceOut('', LOCATION);
+END createMasterPoForWaitingSO; -- =========================================
+
+-- =========================================================================
+--
+-- FUNCTION:    getPOId4MasterPO2TAUP
+--
+-- DESCRIPTION: User exit to customize Master POID for each TAUP that has
+--              STATUSODTASK in ('new', 'pending'). If NULL then standard
+--              sequence will be used to create FA_NR on FAU
+--
+-- HISTORY:     fgrajeda 2019-06-06 created
+--
+-- @param pi_TAP   TAP record
+-- @param pi_TAUP  TAUP record
+-- @param pio_EC   ERP Control row
+--
+-- @return         POId of the master PO
+--
+-- @throws none
+--
+-- =========================================================================
+FUNCTION getPOId4MasterPO2TAUP(
+  pi_TAP   IN     TAP%ROWTYPE
+ ,pi_TAUP  IN     TAUP%ROWTYPE
+ ,pio_EC   IN OUT ERP_CONTROL%ROWTYPE
+)
+RETURN FAU.FA_NR%TYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getPOId4MasterPO2TAUP';
+  vPOId     FAU.FA_NR%TYPE := NULL;
+  vVersion  TAP.TAPVERSION%TYPE;
+BEGIN
+  gloLogPrj.traceIN('CtrlId=<' ||pio_EC.ControlId||'>', LOCATION);
+  --  -- <<< SIBB-CUSTOMIZE >>> cutomized POId of the master PO created from temaplate
+  ---   vPOId := pi_TAP.orderid||'/'||lpad(ltrim(pi_TAP.orderitemid,'0'),3,'0')||'/';
+
+  RETURN vPOId;
+END getPOId4MasterPO2TAUP; -- ==============================================
+
+-- =========================================================================
+END kmpERPPOTemplatePrj;
+

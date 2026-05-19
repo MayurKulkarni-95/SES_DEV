@@ -1,0 +1,79 @@
+-- =========================================================================
+--
+-- Copyright (C) 2012 PSI Metals
+--
+-- VIEW:        XSEQHRM_VD
+--
+-- DESCRIPTION: This view shows sequences related to the HRM line.
+--                 It is used at the GUI by multiple reports.
+--
+-- HISTORY:     -
+--
+-- =========================================================================
+ CREATE OR REPLACE FORCE EDITIONABLE VIEW "AMSESTP"."XSEQHRM_VD" ("PG_ID", "CONTAINS_TRIAL_ORDER", "TUNDISHSEQID", "CREATED_DATE", "ATTACHMENT") AS 
+  SELECT PG.PG_ID,   
+    CASE
+        WHEN EXISTS (
+            SELECT 1
+            FROM PGZ 
+            JOIN POCHAR ON PGZ.FA_NR = POCHAR.POID AND POCHAR.CHARNAME = 'TIPEDCLI' AND POCHAR.CVALUE = '02'
+            WHERE PGZ.PG_ID = PG.PG_ID
+        ) THEN 'Y'
+        ELSE 'N'
+    END AS CONTAINS_TRIAL_ORDER ,(SELECT MAX(TUNDISHSEQID) FROM XHEAT WHERE XHEAT.PG_ID = PG.PG_ID) AS TUNDISHSEQID,
+        PG.ERSTELLDATUM AS CREATED_DATE,
+     CASE
+        WHEN EXISTS (
+            SELECT 1
+            FROM SEM_PGATTACHMENT_EDIT_VD Attachment         
+            WHERE PG.PG_ID = Attachment.PG_ID (+)
+            AND (Attachment.ROWNO = 1 OR Attachment.ROWNO IS NULL)
+        ) THEN 'Y'
+        ELSE 'N' END AS ATTACHMENT
+    FROM PG
+    WHERE ANLAGE = 'SE-HR-HRM1';
+
+   COMMENT ON COLUMN "AMSESTP"."XSEQHRM_VD"."PG_ID" IS 'PG: Identification (PK) of the line schedule header; created from 10-digit sequence (0-left-paded).';
+   COMMENT ON COLUMN "AMSESTP"."XSEQHRM_VD"."TUNDISHSEQID" IS 'PG-ATTACHMENT';
+
+
+  GRANT READ ON "AMSESTP"."XSEQHRM_VD" TO "R_AMSESTP_RO";
+  GRANT DELETE ON "AMSESTP"."XSEQHRM_VD" TO "R_AMSESTP_RW";
+  GRANT INSERT ON "AMSESTP"."XSEQHRM_VD" TO "R_AMSESTP_RW";
+  GRANT SELECT ON "AMSESTP"."XSEQHRM_VD" TO "R_AMSESTP_RW";
+  GRANT UPDATE ON "AMSESTP"."XSEQHRM_VD" TO "R_AMSESTP_RW";
+  GRANT READ ON "AMSESTP"."XSEQHRM_VD" TO "R_AMSESTP_RW";
+  GRANT ON COMMIT REFRESH ON "AMSESTP"."XSEQHRM_VD" TO "R_AMSESTP_RW";
+  GRANT QUERY REWRITE ON "AMSESTP"."XSEQHRM_VD" TO "R_AMSESTP_RW";
+  GRANT DEBUG ON "AMSESTP"."XSEQHRM_VD" TO "R_AMSESTP_RW";
+  GRANT FLASHBACK ON "AMSESTP"."XSEQHRM_VD" TO "R_AMSESTP_RW";
+  GRANT MERGE VIEW ON "AMSESTP"."XSEQHRM_VD" TO "R_AMSESTP_RW";
+  GRANT SELECT ON "AMSESTP"."XSEQHRM_VD" TO "R_AMSESTP_RO";
+
+
+BEGIN
+  kmpDDToolsPrj.postViewCreation(
+    pi_ViewName     => 'XSEQHRM_VD',
+    pi_tabNameList  => 'PG',
+    pi_ddsystem     => 'PRJ-GUI',
+    pi_PKList       => 'PG_ID');
+
+UPDATE DD_ATTR SET DISPLAYFORMAT ='fmtDisplay=dtShort' where OBJNAME ='XSEQHRM_VD' and ATTRNAME in ('CREATED_DATE');
+
+UPDATE DD_ATTRTEXT SET DISPLAYNAMESHORT = 'Trial Order',DISPLAYNAMELONG = 'Trial Order' WHERE OBJNAME = 'XSEQHRM_VD' AND ATTRNAME = 'CONTAINS_TRIAL_ORDER';
+UPDATE DD_ATTRTEXT SET DISPLAYNAMESHORT = 'TundishSeqId',DISPLAYNAMELONG = 'TundishSeqId' WHERE OBJNAME = 'XSEQHRM_VD' AND ATTRNAME = 'TUNDISHSEQID';
+UPDATE DD_ATTRTEXT SET DISPLAYNAMESHORT ='Created date',DISPLAYNAMELONG ='Created date' where OBJNAME ='XSEQHRM_VD' and ATTRNAME in ('CREATED_DATE');
+UPDATE DD_ATTRTEXT SET DISPLAYNAMESHORT ='Attachment',DISPLAYNAMELONG ='Attachment' where OBJNAME ='XSEQHRM_VD' and ATTRNAME in ('ATTACHMENT');
+
+
+	kmpddgenonl.fillDDOnlTabs('XSEQHRM_VD');
+	COMMIT;
+
+	glogen.genPackV2Db (
+    pi_ViewName      =>  'XSEQHRM_VD',
+    pi_TableNames   =>  'PG',
+    pi_ProcName     => null
+    );
+END;
+/
+	

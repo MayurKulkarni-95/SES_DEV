@@ -1,0 +1,667 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: HBrieger $ $Date:: 2018-03-20 15:16:15 +0100 #$ $Revision: 1880 $
+kmpESMGenPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2018 PSI Metals
+--
+-- PACKAGE:     kmpESMGenPrx
+--
+-- DESCRIPTION: sending of telegramms for interface ESM.
+--
+-- HISTORY:     Generated with version 5.24.1-metals Mon Jul 31 09:40:41 BST 2023
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+PACKNAME     CONSTANT gloLog.typLocation := 'kmpESMGenPrx.';
+
+-- local types
+-- ---------------
+--SUBTYPE typTlgData IS gloTlg.typTlgData;      -- force short payload (string)
+--SUBTYPE typTlgData IS tc_csvBuf2.TBuffer;     -- force large payload (CLOB)
+SUBTYPE typTlgData IS tlgESMPrx.vgBuf_%TYPE; -- dynamic detection via tlg-Pkg
+TYPE TGradesArr IS TABLE OF VARCHAR(4) INDEX BY BINARY_INTEGER;
+
+-- local variables
+-- ---------------
+vgSender CONSTANT gloTlg.typSender := 'PSI_ESM_GEN';
+vgReceiver CONSTANT VARCHAR2(10) := SUBSTR('ESM', 1, 10);
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendMsg
+--
+-- DESCRIPTION: enqueue a message in the target queue (short payload version)
+--
+-- HISTORY:     Generated on Mon Jul 31 09:40:41 BST 2023
+--
+-- @param pi_tlgId   ID of the message
+-- @param pi_tlgdata content of the message
+-- @param pi_attr1   content for ATTR1 column in TCQ-table  (optional)
+-- @param pi_attr2   content for ATTR2 column in TCQ-table  (optional)
+-- @param pi_attr3   content for ATTR3 column in TCQ-table  (optional)
+--
+-- ===========================================================================
+PROCEDURE L_sendMsg(pi_tlgId    IN gloTlg.typTlgType,
+                    pi_tlgdata  IN gloTlg.typTlgData,
+                    pi_attr1    IN VARCHAR2 := NULL,
+                    pi_attr2    IN VARCHAR2 := NULL,
+                    pi_attr3    IN VARCHAR2 := NULL,
+                    pi_Receiver IN VARCHAR2 := NULL
+) IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_sendMsgShort';
+
+  vReceiver VARCHAR2(10) := NVL(pi_Receiver, vgReceiver);
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  gloTlgDispSend.dispatch(pi_TlgId
+                         ,pi_TlgData
+                         ,vgSender
+                         ,vReceiver
+                         ,pi_Attr1
+                         ,pi_Attr2
+                         ,pi_Attr3
+                         );
+  gloLogPrj.Detail ('Tlg ' || pi_TlgId || ' was sent', LOCATION);
+  gloLogPrj.TraceOut ('',LOCATION);
+END L_sendMsg;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendMsg
+--
+-- DESCRIPTION: enqueue a message in the target queue (large payload version)
+--
+-- HISTORY:     Generated on Mon Jul 31 09:40:41 BST 2023
+--
+-- @param pi_tlgId   ID of the message
+-- @param pi_tlgdata content of the message
+-- @param pi_attr1   content for ATTR1 column in TCQ-table  (optional)
+-- @param pi_attr2   content for ATTR2 column in TCQ-table  (optional)
+-- @param pi_attr3   content for ATTR3 column in TCQ-table  (optional)
+--
+-- ===========================================================================
+PROCEDURE L_sendMsg(pi_tlgId    IN gloTlg.typTlgType,
+                    pi_tlgdata  IN tc_csvBuf2.TBuffer,
+                    pi_attr1    IN VARCHAR2 := NULL,
+                    pi_attr2    IN VARCHAR2 := NULL,
+                    pi_attr3    IN VARCHAR2 := NULL,
+                    pi_Receiver IN VARCHAR2 := NULL
+) IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_sendMsgLarge';
+
+  vReceiver VARCHAR2(10) := NVL(pi_Receiver, vgReceiver);
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  gloTlgDispSend.dispatchClob(pi_TlgId
+                             ,pi_TlgData
+                             ,vgSender
+                             ,vReceiver
+                             ,SUBSTR(pi_Attr1
+                             ,pi_Attr2
+                             ,pi_Attr3)
+                             );
+  gloLogPrj.Detail ('Tlg ' || pi_TlgId || ' was sent', LOCATION);
+  gloLogPrj.TraceOut ('',LOCATION);
+END L_sendMsg;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getPoCharC
+--
+-- DESCRIPTION: return PO related characteristics defined in DD
+--              for the specified FA_NR and CHARNAME if string .
+--
+--  %details%
+--
+-- @param pi_FA_NR     Production order
+-- @param pi_Charname  characteristic to be read
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE L_getPoCharC (
+  pi_FA_NR      IN   POCHAR.POID%TYPE,
+  pi_Charname   IN   POCHAR.CHARNAME%TYPE, 
+  po_value      OUT  POCHAR.CVALUE%TYPE)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_getPoCharC';
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  BEGIN
+    SELECT CVALUE INTO po_value 
+    FROM POCHAR 
+    WHERE POID     = pi_FA_NR 
+    AND UPPER(CHARNAME) = UPPER(pi_Charname);
+    EXCEPTION WHEN NO_DATA_FOUND THEN NULL;
+  END;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END L_getPoCharC;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getPoCharN
+--
+-- DESCRIPTION: return PO related characteristics defined in DD
+--              for the specified FA_NR and CHARNAME if number.
+--
+--
+-- @param pi_FA_NR     Production order
+-- @param pi_Charname  characteristic to be read
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE L_getPoCharN (
+  pi_FA_NR      IN   POCHAR.POID%TYPE,
+  pi_Charname   IN   POCHAR.CHARNAME%TYPE, 
+  po_value      OUT  POCHAR.NVALUE%TYPE)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_getPoCharN';
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  BEGIN
+    SELECT NVALUE INTO po_value 
+    FROM POCHAR 
+    WHERE POID     = pi_FA_NR 
+      AND CHARNAME = pi_Charname;
+    EXCEPTION WHEN NO_DATA_FOUND THEN NULL;
+  END;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END L_getPoCharN;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getPoStepLineCharC
+--
+-- DESCRIPTION: return PO Step Line related characteristics defined in DD
+--              for the specified FA_NR and CHARNAME if string .
+--
+--  %details%
+--
+-- @param pi_FA_NR     Production order
+-- @param pi_Charname  characteristic to be read
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE L_getPoStepLineCharC (
+  pi_FA_NR      IN   POSTEPLINECHAR.POID%TYPE,
+  pi_Charname   IN   POSTEPLINECHAR.CHARNAME%TYPE, 
+  po_value      OUT  POSTEPLINECHAR.CVALUE%TYPE)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_getPoStepLineCharC';
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  BEGIN
+    SELECT CVALUE INTO po_value 
+    FROM POSTEPLINECHAR 
+    WHERE POID     = pi_FA_NR 
+    AND UPPER(CHARNAME) = UPPER(pi_Charname);
+    EXCEPTION WHEN NO_DATA_FOUND THEN NULL;
+  END;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END L_getPoStepLineCharC;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getInProgress
+--
+-- DESCRIPTION: return the work in progress quantity in KG for the 
+--              specified FA_NR
+--
+-- @param pi_FA_NR     Production order
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION L_getInProgress (pi_FA_NR IN POCHAR.POID%TYPE) RETURN NUMBER
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_getInProgress';
+  vWeight   NUMBER;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  BEGIN
+     SELECT SUM(GEW) INTO vWeight
+     FROM MAT
+     WHERE FA_NR = pi_FA_NR
+     AND TYP = 'RG'
+     AND (KZGESPERRT IS NULL OR KZGESPERRT <> 'Y')
+     AND (SPERRGRUND IS NULL OR SPERRGRUND <> 'wait4QD');
+
+  EXCEPTION 
+     WHEN NO_DATA_FOUND THEN vWeight := 0;
+  END;
+
+  RETURN NVL(vWeight, 0);
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END L_getInProgress;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getOrderData
+--
+-- DESCRIPTION: Get all Order Data information to compose the tlg message.  
+--
+-- HISTORY      vp  2025-10-17, Need to chage TP_XXX parameters for CP_XXX
+--
+-- ===========================================================================
+PROCEDURE L_getOrderData(
+  pi_Anlage        IN   PG.ANLAGE%TYPE,
+  pio_orderData    IN OUT  tlgESMPrx.TTypeOrderDataArr,
+  pio_numOrderData IN OUT  INTEGER
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_getOrderData';
+  vrPoVd             PO_VD%ROWTYPE;
+  vCountOrders       INTEGER := 0;  
+  vWeek              VARCHAR2(3);
+  vCvalue            POCHAR.CVALUE%TYPE;
+  vCPCvalue          POCHAR.CVALUE%TYPE;    --MESSE-811
+  vTPCvalue          POCHAR.CVALUE%TYPE;    --MESSE-811
+  vNvalue            POCHAR.NVALUE%TYPE;
+  vAG_ID             FAGVP.AG_ID%TYPE;
+  vHRFAG             FAG%ROWTYPE; 
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  FOR viPoVd IN (SELECT * INTO vrPoVd FROM PO_VD
+                 WHERE FA_TYP  = 'PR'
+                 AND F_STATUS NOT IN ('EA','ET')
+                 AND (AUFTRAGSART IS NOT NULL 
+                 AND AUFTRAGSART NOT IN ('34','CA','VIRTUAL')))
+  LOOP
+    -- Get the FAG record for HR AGTYP. Skip the order if doesn't have HR poStep
+    BEGIN
+      SELECT * INTO vHRFAG
+        FROM FAG
+      WHERE FAG.FA_NR = viPoVd.FA_NR
+        AND FAG.AGTYP = ENTAGSTAMMDATENPRX.POSTEPTYPE_HR; 
+    EXCEPTION 
+      WHEN NO_DATA_FOUND THEN 
+        CONTINUE;
+    END; 
+
+    vCountOrders := vCountOrders + 1;
+
+    -- Due Date (week)
+    L_getPoCharC(viPoVd.FA_NR,'FECSEMCO',vCvalue);
+    IF vCvalue IS NOT NULL THEN
+        pio_orderData(vCountOrders).FECSEMCO := SUBSTR(vCvalue, 1, 2);
+    END IF;
+
+     -- Sales Order Code + Sales Order Code Item
+    kmpFauPrx.getSalesOrderNumberAndItem
+    (
+        pi_po     => viPoVd.FA_NR, 
+        po_number => pio_orderData(vCountOrders).CODPEDID,
+        po_item   => pio_orderData(vCountOrders).NUMLINPD
+    );
+
+     -- Clase/Calidad
+     L_getPoCharC(viPoVd.FA_NR,'CLASE_CALIDAD',vCvalue);
+     IF vCvalue IS NOT NULL THEN
+        pio_orderData(vCountOrders).CODCLACA := SUBSTR(vCvalue, 1, 8);
+     END IF;      
+
+     -- Internal AMS Quality
+     L_getPoCharC(viPoVd.FA_NR,'CP_STGRNAME',vCvalue);
+     IF vCvalue IS NOT NULL THEN
+        pio_orderData(vCountOrders).CODNORMA := SUBSTR(vCvalue, 1, 20);
+     END IF;      
+
+     -- Width
+     pio_orderData(vCountOrders).NUMANCHO := vHRFAG.OUTWIDTHTGT;
+
+     -- Thickness
+     pio_orderData(vCountOrders).NUMESPES := vHRFAG.OUTTHICKNESSTGT;
+
+     -- Total quantity requested
+     IF viPoVd.OUTWEIGHTMAX IS NOT NULL AND 
+        (viPoVd.AGEW_SOLL > viPoVd.OUTWEIGHTMAX) THEN 
+        pio_orderData(vCountOrders).CANSOLIC := viPoVd.OUTWEIGHTMAX;
+     ELSE    
+        pio_orderData(vCountOrders).CANSOLIC := viPoVd.AGEW_SOLL;
+     END IF;
+
+     -- Quantity produced 
+     pio_orderData(vCountOrders).CANPRODU := viPoVd.AGEW_IST;
+
+     -- Quantity pending to inspection
+     pio_orderData(vCountOrders).CANFBPTE := kmpFauPrx.getPendingToInspect(viPoVd.FA_NR);
+
+     -- Scheduled quantity
+     --pio_orderData(vCountOrders).CANCURSO := L_getInProgress(viPoVd.FA_NR);
+     pio_orderData(vCountOrders).CANCURSO := viPoVd.XSCHEDULEDQUANTITY;
+     
+     -- Sales Order Observations
+     --pio_orderData(vCountOrders).OBSERPAR := 
+
+     -- Percentage of excess and positive defects
+     L_getPoCharN(viPoVd.FA_NR,'PCTEXDEP',vNvalue);
+     IF vNvalue IS NOT NULL THEN          
+        pio_orderData(vCountOrders).PCTEXDEP := vNvalue;
+     END IF;     
+
+     -- Percentage of excess and negative defects
+     L_getPoCharN(viPoVd.FA_NR,'PCTEXDEN',vNvalue);
+     IF vNvalue IS NOT NULL THEN          
+        pio_orderData(vCountOrders).PCTEXDEN := vNvalue;
+     END IF;
+
+     -- Ship-To client
+     L_getPoCharC(viPoVd.FA_NR,'CODSHPTO',vCvalue);
+     IF vCvalue IS NOT NULL THEN
+        pio_orderData(vCountOrders).CODSHPTO := SUBSTR(vCvalue, 1, 14);
+     END IF;   
+
+     -- Sold-To client
+     L_getPoCharC(viPoVd.FA_NR,'CP_SOLDTOPARTYCDD',vCPCvalue);        --MESSE-811
+     L_getPoCharC(viPoVd.FA_NR,'CP_SOLDTOPARTYCDD',vTPCvalue);
+     vCvalue := NVL(vCPCvalue, vTPCvalue);
+
+     IF vCvalue IS NOT NULL THEN
+        pio_orderData(vCountOrders).CODSLDTO := SUBSTR(vCvalue, 1, 14);
+     END IF;                  
+     
+     -- Sold-To client description
+     L_getPoCharC(viPoVd.FA_NR,'SOLDTO',vCvalue);
+     IF vCvalue IS NOT NULL THEN
+        pio_orderData(vCountOrders).DENCONSI := SUBSTR(vCvalue, 1, 50);
+     END IF;
+
+     -- Minimum weight per material unit (SOI)
+     pio_orderData(vCountOrders).NUMPESMI := ROUND(vHRFAG.OUTWEIGHTMIN);
+
+     -- Maximum weight per material unit (SOI)
+     pio_orderData(vCountOrders).NUMPESMK := ROUND(vHRFAG.OUTWEIGHTMAX);
+
+     -- Residual Level
+     L_getPoCharC(viPoVd.FA_NR,'RESIDUALLEVEL',vCvalue);
+     IF vCvalue IS NOT NULL THEN
+        pio_orderData(vCountOrders).NUMNIVRE := SUBSTR(vCvalue, 1, 2);
+     END IF;     
+ 
+     -- Superficial Aspect
+     L_getPoStepLineCharC(viPoVd.FA_NR,'SURFACE_ASPECT',vCvalue);
+     IF vCvalue IS NOT NULL THEN
+        pio_orderData(vCountOrders).NUMCALSU := SUBSTR(vCvalue, 1, 1);
+     END IF;
+
+     -- Final Use Code for Sestao
+     L_getPoCharC(viPoVd.FA_NR,'CP_USE',vCPCvalue);       --MESSE-811
+     L_getPoCharC(viPoVd.FA_NR,'CP_USE',vTPCvalue);  
+     vCvalue := NVL(vCPCvalue, vTPCvalue);
+     IF vCvalue IS NOT NULL THEN
+        pio_orderData(vCountOrders).CODUSOFS := SUBSTR(vCvalue, 1, 12);
+     END IF;
+
+     -- Production week
+     L_getPoCharC(viPoVd.FA_NR,'ProductionWeek',vCvalue);
+     IF vCvalue IS NOT NULL THEN
+        pio_orderData(vCountOrders).FECSEMF2 := SUBSTR(vCvalue, 1, 2);
+     END IF;
+
+     -- Superficial Aspect code
+     L_getPoCharC(viPoVd.FA_NR,'TP_SURFCLASCDTOP',vCvalue);   -- 24/04/2024 TOP ??
+     IF vCvalue IS NOT NULL THEN
+        pio_orderData(vCountOrders).CODASSUP := SUBSTR(vCvalue, 1, 3);
+     END IF;
+
+     -- XCARB Indicator
+     L_getPoCharC(viPoVd.FA_NR,'XCarbonIndicator',vCvalue);
+     IF vCvalue IS NOT NULL THEN
+        pio_orderData(vCountOrders).INDXCARB := SUBSTR(vCvalue, 1, 1);
+     END IF;
+   
+  END LOOP;
+
+  pio_numOrderData := vCountOrders;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END L_getOrderData;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getDcpc
+--
+-- DESCRIPTION: Get the DCPC information  
+--
+--
+-- ===========================================================================
+PROCEDURE L_getDcpc(
+  pio_DCPC     IN OUT  tlgESMPrx.TTypeDcpcArr,
+  pio_numDCPC  IN OUT  NUMBER
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_getDcpc';
+  vDcpc     XDCPC%ROWTYPE;
+  k         NUMBER; 
+  m         NUMBER;   
+  vGrade    XDCPC.GRADE%TYPE;
+  vQuality  XDCPC.QUALITY%TYPE;
+
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  k        := 0;
+  vGrade   := 0;
+  vQuality := '';
+
+  FOR vDcpc IN (SELECT * from XDCPC order by GRADE, QUALITY, FORMAT, MINWIDTH ASC) 
+  LOOP
+    IF (vDcpc.GRADE != vGrade) OR (vDcpc.QUALITY != vQuality) THEN  
+       vGrade   := vDcpc.GRADE;
+       vQuality := vDcpc.QUALITY;
+
+       k := k + 1;
+       pio_DCPC(k).Grade   := vDcpc.GRADE;
+       pio_DCPC(k).Quality := vDcpc.QUALITY;              
+       m := 0;
+
+       FOR vj in (SELECT * FROM XDCPC 
+                  WHERE GRADE   = vDcpc.GRADE
+                  AND   QUALITY = vDcpc.QUALITY) 
+       LOOP
+           m := m + 1;
+           pio_DCPC(k).Range(m).Format       := vj.FORMAT;
+           pio_DCPC(k).Range(m).WidthMin     := vj.MINWIDTH;
+           pio_DCPC(k).Range(m).WidthMax     := vj.MAXWIDTH;    
+           pio_DCPC(k).Range(m).ThicknessMin := vj.MINTHICKNESS;
+           pio_DCPC(k).Range(m).ThicknessMax := vj.MAXTHICKNESS;                             
+       END LOOP; 
+
+       pio_DCPC(k).CountRange := m;
+
+    END IF;
+  END LOOP;
+
+  pio_numDCPC := k;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END L_getDcpc;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getMixGrade
+--
+-- DESCRIPTION: Get the MixGrade table  
+--
+--
+-- ===========================================================================
+PROCEDURE L_getMixGrade(
+  pio_mixGrade     IN OUT  tlgESMPrx.TTypeMixGradeArr,
+  pio_numMixGrade  IN OUT  NUMBER
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_getMixGrade';
+  vMixGrade   XCASTGRADETRANSITION%ROWTYPE;
+  k           NUMBER; 
+  m           NUMBER;  
+  vGrade1     XCASTGRADETRANSITION.FIRSTGRADE%TYPE;
+
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  k       := 0;
+  vGrade1 := 0;
+
+  FOR vMixGrade IN (SELECT * from XCASTGRADETRANSITION order by FIRSTGRADE ASC) LOOP
+    IF vMixGrade.FIRSTGRADE != vGrade1 THEN  
+       vGrade1 := vMixGrade.FIRSTGRADE;
+
+       k := k + 1;
+       pio_mixGrade(k).Grade1 := vMixGrade.FIRSTGRADE;
+       m := 0;
+
+       FOR vj in (SELECT * from XCASTGRADETRANSITION where FIRSTGRADE = vMixGrade.FIRSTGRADE) LOOP
+           m := m + 1;
+           pio_mixGrade(k).MixGrades(m).Grade2        := vj.SECONDGRADE;
+           pio_mixGrade(k).MixGrades(m).MixType       := vj.MIXTYPE;
+           pio_mixGrade(k).MixGrades(m).NumCoilsBlock := vj.CODCOILSTOBLOCK;                      
+       END LOOP; 
+
+       pio_mixGrade(k).CountMixGrades := m;
+
+    END IF;
+  END LOOP;
+
+  pio_numMixGrade := k;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END L_getMixGrade;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   handleScheduleDataSnd
+--
+-- DESCRIPTION: processing data for telegram ScheduleDataSnd
+--
+-- @param pi_Anlage    Line to schedule
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE handleScheduleDataSnd(
+  pi_Anlage  IN PG.ANLAGE%TYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'handleScheduleDataSnd';
+  vMesgBuf  gloIpcESMPrx.typMesgBuf_GENTLG_ESM; 
+  vTlg      tlgESMPrx.TScheduleDataSnd;
+  vTlgData  typTlgData; 
+  vTlgId    gloTlg.typTlgType;   
+
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  vTlgId := tlgESMPrx.TLG_ScheduleDataSnd;
+
+  --Start building tlg
+  vTlg.Line := pi_Anlage;
+
+  -- Get Order information
+  L_getOrderData(pi_Anlage,vTlg.OrderData,vTlg.CountOrderData);
+
+  -- Get DCPC information
+  L_getDcpc(vTlg.DCPC,vTlg.CountDCPC);
+
+  -- Get Mixability table
+  L_getMixGrade(vTlg.MixGrade,vTlg.CountMixGrade);
+
+  tlgESMPrx.serialize(vTlg, vTlgData); 
+  L_sendMsg(vTlgId, vTlgData);
+
+  gloLogPrj.traceOut('', LOCATION);
+
+END handleScheduleDataSnd;
+
+-- ===========================================================================
+-- PROCEDURE:   dispatch
+--
+-- DESCRIPTION: handling of message dependig on pi_Code.
+--
+-- HISTORY:     Generated on Mon Jul 31 09:40:41 BST 2023
+--
+-- @param pi_Id         Unique number of this IPC
+-- @param pi_Code       IPC message code (name) of this IPC
+-- @param pi_Data       Data of this IPC
+-- @param pi_Sender     Name of the process which sent this IPC
+-- @param pi_Prio       Priority of the IPC
+-- @param pi_DtCreated  Date/time when the IPC was sent
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE dispatch(
+  pi_Ide IN INTEGER,
+  pi_Code IN gloIPC.typMesgCode,
+  pi_Data IN gloIPC.typMesgBuf,
+  pi_Sender IN gloIPC.typIPCName,
+  pi_Prio IN INTEGER,
+  pi_DTCreated IN DATE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'dispatch';
+  vMesgBuf  gloIpcESMPrx.typMesgBuf_GENTLG_ESM;
+  vData     gloIPC.typMesgBuf := pi_Data;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  IF pi_Code = gloIpcESMPrx.IPC_MESGCODE_GENTLG_ESM THEN
+    gloIpcESMPrx.convMesgBuf_GENTLG_ESM(vData, vMesgBuf);
+    gloLogPrj.Detail ('called to generate Tlg  <' || vMesgBuf.TlgId || '>.');
+
+    IF FALSE THEN NULL; -- Dummy
+    ELSIF vMesgBuf.TlgId = TlgESMPrx.TLG_ScheduleDataSnd THEN
+      handleScheduleDataSnd(vMesgBuf.vAnlage);
+    ELSE
+      gloErr4Glo.raiseTlgIdNotExist(vMesgBuf.TlgId);
+    END IF;
+  ELSE
+    gloErr4Glo.raiseUnknownMsgCode(pi_Code);
+  END IF;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   onError
+--
+-- DESCRIPTION: IPC-message error-handler for GENTLG_ESM.
+--
+--  %details%
+--
+-- @param pi_SQLCode    SQL-Error-Code wich occured in IPC-handling
+-- @param pi_ErrText    Error text derived from SQL-Error or exception
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE onError (
+  pi_SQLCode      IN      INTEGER,
+  pi_ErrText      IN      VARCHAR2)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'onError';
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END onError;
+
+END kmpESMGenPrx;

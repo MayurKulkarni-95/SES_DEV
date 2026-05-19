@@ -1,0 +1,266 @@
+create or replace PACKAGE BODY dlgPOWeightPrx AS
+-- =========================================================================
+--
+-- Copyright (C) 2025 PSI Metals
+--
+-- PACKAGE:     dlgPOWeightPrx
+--
+-- DESCRIPTION: Handler for generic dialog actions in PO screen
+--
+-- HISTORY:     sbarreras 2025-01-28 created
+--
+-- =========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'dlgPOWeightPrx.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+
+-- =========================================================================
+--
+-- PROCEDURE:   Init
+--
+-- DESCRIPTION: Generic action init handler for action ChangeOrderWeight
+--
+--              Called from GLO_HANDLERLIST:
+--                CONTEXTNAME = 'GenericAction4Metals'
+--                HANDLERTYPE = 'Init'
+--                CONDITION = {pi_DlgContext.ActionId} = 'CHANGEORDERWEIGHT'
+--
+-- Check handler creation script:
+-- INSERT INTO GLO_HANDLERLIST(CONTEXTNAME,HANDLERTYPE,HANDLERNAME,SEQNO,CONDITION,SYSTEM)
+-- VALUES('GenericAction4Metals','Init','dlgPOWeightPrx.init',1,'{pi_DlgContext.ActionId}=''CHANGEORDERWEIGHT''','PRJMD');
+--
+-- HISTORY:     sbarreras 2025-01-28 created
+--
+-- =========================================================================
+PROCEDURE init(
+  pi_DlgContext  IN  TypRDlgContext4Metals
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'init';
+BEGIN
+  gloLogPrj.traceIn('',LOCATION);
+
+  gloLogPrj.traceOut('',LOCATION);
+
+END init;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   checkChangeOrderWeight
+--
+-- DESCRIPTION: Generic action check handler for action ChangeOrderWeight
+--
+--              Called from GLO_HANDLERLIST:
+--                CONTEXTNAME = 'GenericAction4Metals'
+--                HANDLERTYPE = 'checkAndReadBeforeMapping'
+--                CONDITION = {pi_DlgContext.ActionId} = 'CHANGEORDERWEIGHT'
+--
+-- Check handler creation script:
+-- INSERT INTO GLO_HANDLERLIST(CONTEXTNAME,HANDLERTYPE,HANDLERNAME,SEQNO,CONDITION,SYSTEM)
+-- VALUES('GenericAction4Metals','CheckAndReadBeforeMapping','dlgPOWeightPrx.checkChangeOrderWeight',1,'{pi_DlgContext.ActionId}=''CHANGEORDERWEIGHT''','PRJMD');
+--
+-- HISTORY:     sbarreras 2025-01-28 created
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE checkChangeOrderWeight (
+  pi_DlgContext     IN    TypRDlgContext4Metals
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'checkChangeOrderWeight';
+	vFAU	         FAU%ROWTYPE;
+    vCP_MAXNETWVAL   POCHAR.NVALUE%TYPE;
+    vCP_MINNETWVAL   POCHAR.NVALUE%TYPE;
+    vCP_WIDTOLPLUS   POCHAR.NVALUE%TYPE;
+    vCP_THKTOLPLUS   POCHAR.NVALUE%TYPE;
+    vWIDTHAIM        POCHAR.NVALUE%TYPE;
+    vTHICKNESSAIM    POCHAR.NVALUE%TYPE;
+BEGIN
+  gloLogPrj.traceIn('',LOCATION);
+
+  gloLogPrj.info('Number of orders: ' || kmpDDGTOMAPCtx.tgFAU.COUNT(), LOCATION);
+
+  IF kmpDDGTOMAPCtx.tgFAU.COUNT = 0 OR kmpDDGTOMAPCtx.tgFAU.COUNT > 1 THEN
+    gloErr4DD.raiseNotEnoughDataLoaded('FAU', 1, kmpDDGTOMAPCtx.tgFAU.COUNT);
+  END IF;
+
+  IF pi_DlgContext.GenericActionStep = dlgGenericAction4Metals.GENERICACTIONSTEP_PREPARE THEN
+		vFAU.FA_NR := kmpDDGTOMAPCtx.tgFAU(1).FA_NR;
+
+		IF tabFAU.exist(vFAU.FA_NR) THEN
+			tabFAU.SEL(vFAU.FA_NR, vFAU);
+        
+        SELECT NVL(MAX(NVALUE), 0)  INTO vCP_MAXNETWVAL
+        FROM POCHAR
+        WHERE CHARNAME = 'CP_MAXNETWVAL'
+        AND POID = vFAU.FA_NR;
+        
+        SELECT NVL(MAX(NVALUE), 0)  INTO vCP_MINNETWVAL
+        FROM POCHAR
+        WHERE CHARNAME = 'CP_MINNETWVAL'
+        AND POID = vFAU.FA_NR;
+            gloLogPrj.info('Order number: ' || vFAU.FA_NR, LOCATION);
+            
+        SELECT NVL(MAX(NVALUE), 0)  INTO vCP_WIDTOLPLUS
+        FROM POCHAR
+        WHERE CHARNAME = 'CP_WIDTOLPLUS'
+        AND POID = vFAU.FA_NR;
+
+        SELECT NVL(MAX(NVALUE), 0)  INTO vCP_THKTOLPLUS
+        FROM POCHAR
+        WHERE CHARNAME = 'CP_THKTOLPLUS'
+        AND POID = vFAU.FA_NR;
+
+        SELECT NVL(MAX(NVALUE), 0)  INTO vWIDTHAIM
+        FROM POCHAR
+        WHERE CHARNAME = 'WIDTHAIM'
+        AND POID = vFAU.FA_NR;
+
+        SELECT NVL(MAX(NVALUE), 0)  INTO vTHICKNESSAIM
+        FROM POCHAR
+        WHERE CHARNAME = 'THICKNESSAIM'
+        AND POID = vFAU.FA_NR;
+        
+      kmpDDGTOMAPCtx.tgFAU(1).AGEW_SOLL    := vFAU.AGEW_SOLL;
+      kmpDDGTOMAPCtx.tgFAU(1).OUTWEIGHTMIN := vFAU.OUTWEIGHTMIN;
+      kmpDDGTOMAPCtx.tgFAU(1).OUTWEIGHTMAX := vFAU.OUTWEIGHTMAX;
+      kmpDDGTOMAPCtx.tgInspectionLotCh(1).CURRENTVALUENUM := vCP_MAXNETWVAL;
+      kmpDDGTOMAPCtx.tgInspectionLotCh(2).CURRENTVALUENUM := vCP_MINNETWVAL;
+      kmpDDGTOMAPCtx.tgInspectionLotCh(3).CURRENTVALUENUM := vCP_WIDTOLPLUS;
+      kmpDDGTOMAPCtx.tgInspectionLotCh(4).CURRENTVALUENUM := vCP_THKTOLPLUS;
+      kmpDDGTOMAPCtx.tgInspectionLotCh(5).CURRENTVALUENUM := vWIDTHAIM;
+      kmpDDGTOMAPCtx.tgInspectionLotCh(6).CURRENTVALUENUM := vTHICKNESSAIM;
+		ELSE
+      gloErr4POL.raiseFAUNotExist(vFAU.FA_NR);
+
+		END IF;
+  END IF;
+
+  gloLogPrj.traceOut('',LOCATION);
+
+END checkChangeOrderWeight;
+-- ===========================================================================
+--
+-- PROCEDURE:   L_UpdateCharsOrder
+--
+-- DESCRIPTION: Update Chars for Order
+--
+-- HISTORY:     AnkitaB 2026-01-13 created to update the POCHAR Chars from C
+--
+-- @param       pi_POID,pi_CHARNAME,pi_NVALUE
+--
+-- ===========================================================================
+--
+PROCEDURE L_UpdateCharsOrder(
+  pi_POID     IN      FAU.FA_NR%TYPE,
+  pi_CHARNAME IN      POCHAR.CHARNAME%TYPE,
+  pi_NVALUE   IN      POCHAR.NVALUE%TYPE
+)
+IS
+  --LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_UpdateCharsOrder';
+  vPOCHAR        POCHAR%ROWTYPE;
+BEGIN
+  SELECT P.* INTO vPOCHAR FROM POCHAR P WHERE P.POID = pi_POID AND P.CHARNAME = pi_CHARNAME;
+  vPOCHAR.NVALUE    := pi_NVALUE;
+  tabPOCHAR.upd (pi_Row       =>   vPOCHAR);
+EXCEPTION
+  WHEN NO_DATA_FOUND THEN
+    vPOCHAR.POID := pi_POID;
+    vPOCHAR.CHARNAME :=  pi_CHARNAME;
+    vPOCHAR.VALUETYPE := 'N';
+    vPOCHAR.NVALUE := pi_NVALUE;
+    tabPOCHAR.ins (pi_Row       =>   vPOCHAR);
+END L_UpdateCharsOrder;
+-- ===========================================================================
+--
+-- PROCEDURE:   handleChangeOrderWeight
+--
+-- DESCRIPTION: Generic action perform handler for action ChangeOrderWeight
+--
+--              Called from GLO_HANDLERLIST:
+--                CONTEXTNAME = 'GenericAction4Metals'
+--                HANDLERTYPE = 'perform'
+--                CONDITION = {pi_DlgContext.ActionId} = 'CHANGEORDERWEIGHT'
+--
+-- Perform Handler creation script:
+-- INSERT INTO GLO_HANDLERLIST( CONTEXTNAME,HANDLERTYPE,HANDLERNAME,SEQNO,CONDITION,SYSTEM)
+-- VALUES('GenericAction4Metals','Perform','dlgPOWeightPrx.handleChangeOrderWeight',1,'{pi_DlgContext.ActionId}=''CHANGEORDERWEIGHT''','PRJMD');
+--
+-- HISTORY:     sbarreras 2025-01-28 created
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE handleChangeOrderWeight(
+  pi_DlgContext     IN      TypRDlgContext4Metals,
+  pio_DlgResult     IN OUT  TypTDlgResult4Metals
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'handleChangeOrderWeight';
+	vFAU	               FAU%ROWTYPE;
+  vTargetW             FAU.AGEW_SOLL%TYPE;
+  vMinW                  FAU.OUTWEIGHTMIN%TYPE;
+  vMaxW                  FAU.OUTWEIGHTMAX%TYPE;
+  vCP_MAXNETWVAL         POCHAR.NVALUE%TYPE;
+  vCP_MINNETWVAL         POCHAR.NVALUE%TYPE;
+  vCP_WIDTOLPLUS         POCHAR.NVALUE%TYPE;
+  vCP_THKTOLPLUS         POCHAR.NVALUE%TYPE;
+  vWIDTHAIM              POCHAR.NVALUE%TYPE;
+  vTHICKNESSAIM          POCHAR.NVALUE%TYPE;
+BEGIN
+  gloLogPrj.traceIn('',LOCATION);
+
+  -- Load global context variables to local variables
+  vTargetW        := kmpDDGTOMAPCtx.tgFAU(1).AGEW_SOLL;
+  vMinW           := kmpDDGTOMAPCtx.tgFAU(1).OUTWEIGHTMIN;
+  vMaxW           := kmpDDGTOMAPCtx.tgFAU(1).OUTWEIGHTMAX;
+  vCP_MAXNETWVAL  := kmpDDGTOMAPCtx.tgInspectionLotCh(1).CURRENTVALUENUM;
+  vCP_MINNETWVAL  := kmpDDGTOMAPCtx.tgInspectionLotCh(2).CURRENTVALUENUM;
+  vCP_WIDTOLPLUS  := kmpDDGTOMAPCtx.tgInspectionLotCh(3).CURRENTVALUENUM;
+  vCP_THKTOLPLUS  := kmpDDGTOMAPCtx.tgInspectionLotCh(4).CURRENTVALUENUM;
+  vWIDTHAIM       := kmpDDGTOMAPCtx.tgInspectionLotCh(5).CURRENTVALUENUM;
+  vTHICKNESSAIM   := kmpDDGTOMAPCtx.tgInspectionLotCh(6).CURRENTVALUENUM;
+  IF vTargetW IS NULL OR vMinW IS NULL OR vMaxW IS NULL THEN
+      gloErr4PRJMD.raisePOWeightNotNull;
+  END IF;
+
+  IF (vMinW > vMaxW)  THEN
+      gloErr4PRJMD.raiseCheckWeightValues;
+  END IF;
+
+	IF tabFAU.exist(kmpDDGTOMAPCtx.tgFAU(1).FA_NR) THEN
+			tabFAU.SEL(kmpDDGTOMAPCtx.tgFAU(1).FA_NR, vFAU);
+
+      IF (vMaxW < vFAU.WEIGHTALLOCLASTSTEPRELATED)  THEN
+        gloErr4PRJMD.raiseMaxNotLowerThanAlloc;
+      END IF;
+
+      vFAU.OUTWEIGHTMIN := vMinW;
+      vFAU.OUTWEIGHTMAX := vMaxW;
+      tabFAU.upd(vFAU);
+      gloLogPrj.TraceOut('vFAU.FA_NR' || vFAU.FA_NR, LOCATION);
+      L_UpdateCharsOrder(vFAU.FA_NR,'CP_MAXNETWVAL',vCP_MAXNETWVAL);
+      L_UpdateCharsOrder(vFAU.FA_NR,'CP_MINNETWVAL',vCP_MINNETWVAL);
+      L_UpdateCharsOrder(vFAU.FA_NR,'CP_WIDTOLPLUS',vCP_WIDTOLPLUS);
+      L_UpdateCharsOrder(vFAU.FA_NR,'CP_THKTOLPLUS',vCP_THKTOLPLUS);
+      L_UpdateCharsOrder(vFAU.FA_NR,'WIDTHAIM',vWIDTHAIM);
+      L_UpdateCharsOrder(vFAU.FA_NR,'THICKNESSAIM',vTHICKNESSAIM);
+
+ END IF;
+  gloLogPrj.traceOut('',LOCATION);
+END handleChangeOrderWeight;
+--
+
+
+END dlgPOWeightPrx;
+
+--

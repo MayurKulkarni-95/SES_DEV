@@ -1,0 +1,5 @@
+Insert into GLO_HANDLERLIST (CONTEXTNAME,HANDLERTYPE,HANDLERNAME,FLAGACTIV,FLAGCATCHEXCEPTION,FLAGPRIMARY,SEQNO,CONDITION) 
+values ('GenericAction4Metals','Perform','dlgMatPRX.handleSetAPA','Y','N','Y',1,'{pi_DlgContext.ActionId} = ''SETAPA''');
+
+Insert into GLO_HANDLERLIST (CONTEXTNAME,HANDLERTYPE,HANDLERNAME,FLAGACTIV,FLAGCATCHEXCEPTION,FLAGPRIMARY,SEQNO,CONDITION) 
+values ('GenericAction4Metals','CheckAndReadBeforeMapping','dlgMatPRX.checkSetAPA','Y','N','Y',1,'{pi_DlgContext.ActionId} = ''SETAPA''');

@@ -1,0 +1,2248 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: apatra $ $Date:: 2023-08-19 00:00:40 +0530 #$ $Revision: 710 $
+kmpSAPSDSalesOrdRcvPrj  AS
+-- =========================================================================
+--              Copyright (C) 2015 PSI Metals
+--
+-- PACKAGE:     kmpSAPSDSalesOrdRcvPrj
+--
+-- DESCRIPTION: package to handle business functionality
+--              to telegram SalesOrdRcv received from SAP
+--
+-- HISTORY:     ERP_SIBBNEXTRELEASE 2015-09-21 generated pre-code
+--              fkayali             2015-09-21 created
+--
+-- =========================================================================
+-- @NOWRAP
+
+-- Local constants
+-- ---------------
+PACKNAME CONSTANT gloLog.typLocation := 'kmpSAPSDSalesOrdRcvPrj.';
+
+-- Global variables
+-- ----------------
+vgtSOIDelete  typTabSOIDelete;
+
+-- Procedures overview
+-- -------------------
+--  PROCEDURE bookSalesOrdRcv
+--  PROCEDURE errorSalesOrdRcv
+--  PROCEDURE getAction4Receive
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_addToSOIDeleteList
+--
+-- DESCRIPTION: add entry to global list of deleted SOI (vgtSOIDelete)
+--
+-- USAGE:  global list is used for sending a confirmation message to SAP
+--
+-- HISTORY:     moer 2020-05-04 created
+--
+-- @param pi_Object       Name of deleted Object (e.g. TAP)
+-- @param pi_OrderID      Key of deleted SOI
+-- @param pi_OrderItemId  Key of deleted SOI
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE L_addToSOIDeleteList (
+  pi_Object       IN      VARCHAR2,
+  pi_OrderId      IN      TAP.OrderId%TYPE,
+  pi_OrderItemId  IN      TAP.OrderItemId%TYPE)
+IS
+  LOCATION     CONSTANT gloLog.typLocation := PACKNAME||'L_addToSOIDeleteList';
+  vIdx         NUMBER;
+  vSOIExists   BOOLEAN;
+BEGIN
+  gloLogPrj.traceIN('', LOCATION);
+
+  -- check if entry exists in list
+  vSOIExists := FALSE;
+  FOR vi IN 1..vgtSOIDelete.COUNT
+  LOOP
+    IF vgtSOIDelete(vi).Object      = pi_Object       AND
+       vgtSOIDelete(vi).OrderId     = pi_OrderId      AND
+       vgtSOIDelete(vi).OrderItemId = pi_OrderItemId
+    THEN
+      vSOIExists := TRUE;
+      EXIT;
+    END IF;
+  END LOOP;
+
+  -- add new entry
+  IF NOT vSOIExists
+  THEN
+    vIdx := vgtSOIDelete.COUNT + 1;
+    vgtSOIDelete(vIdx).Object      := pi_Object;
+    vgtSOIDelete(vIdx).OrderId     := pi_OrderId;
+    vgtSOIDelete(vIdx).OrderItemId := pi_OrderItemId;
+  END IF;
+
+  gloLogPrj.traceOut('vgtSOIDelete.COUNT <'||vgtSOIDelete.COUNT||'>'
+                     , LOCATION);
+END L_addToSOIDeleteList; -- ===============================================
+
+-- =========================================================================
+--
+-- FUNCTION:    L_getUPosNr
+--
+-- DESCRIPTION: calculate UPos_Nr for TAUP record
+--
+--  1.) search for existing Schedule (TAUP) entry in DB with
+--      same ERPSUBPOSNR and TAPVersion-1 and return UPos_Nr if entry found
+--  2.) build up new UPos_Nr and regard max of UPos_Nr of entries in DB
+--      with TAPVersion-1 and max of UPos_Nr of entries in DB with actual
+--      TAPVersion. New UPos_Nr is MAX of both + 1
+--
+-- HISTORY:     moer 2017-08-31 created
+--
+-- @param pi_TAUP  actual TAUP record (not saved in DB)
+-- @return         calculated UPos_Nr
+--
+-- @throws none
+--
+-- =========================================================================
+FUNCTION L_getUPosNr (
+  pi_TAUP     IN      TAUP%ROWTYPE)
+RETURN TAUP.UPOS_NR%TYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_getUPosNr';
+
+  vUPos_Nr  TAUP.UPos_Nr%TYPE;
+  vTAPVersionLast         NUMBER;
+  oldUPOSNR               TAUP.UPOS_NR%TYPE;
+  vMaxUPosNrLastVersion   TAUP.UPOS_NR%TYPE;
+  vMaxUPosNrActualVersion TAUP.UPOS_NR%TYPE;
+BEGIN
+
+  gloLogPrj.traceIN('pi_TAUP: '||
+    'AU_NR <'      ||pi_TAUP.AU_NR      ||'> '||
+    'TAPVersion <' ||pi_TAUP.TAPVersion ||'> '||
+    'UPosNr <'     ||pi_TAUP.UPos_Nr    ||'> '||
+    'ERPSubPosNr <'||pi_TAUP.ERPSubPosNr||'>', LOCATION);
+
+  -- Update case: Schedule (TAUP) exists in DB
+  --   search for existing Schedule (TAUP) entry with same ERPSUBPOSNR
+  --   with TAPVersionLast
+  vTAPVersionLast := pi_TAUP.TAPVersion - 1;
+  IF vTAPVersionLast <= 0
+  THEN
+    vTAPVersionLast := 1;
+  END IF;
+  BEGIN
+    SELECT UPOS_NR INTO oldUPOSNR
+      FROM TAUP
+      WHERE AU_NR       = pi_TAUP.AU_NR
+        AND TAPVersion  = vTAPVersionLast
+        AND ERPSUBPOSNR = pi_TAUP.UPos_Nr; -- value of UPOSNR comes from mapping
+                                           -- of SAPT_ZSOISCHEDULE(vi).UPOSNR
+  EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+      oldUPOSNR := NULL;
+  END;
+
+  IF oldUPOSNR IS NOT NULL
+  THEN
+    vUPos_Nr := oldUPOSNR;
+  END IF;
+
+  -- Update case: new Schedule (TAUP)
+  --   search for new unique UPOSNR
+  IF oldUPOSNR IS NULL
+  THEN
+    -- check existing Schedules in DB with last TAPVersion
+    SELECT MAX(UPOS_NR) INTO vMaxUPosNrLastVersion
+      FROM TAUP
+      WHERE AU_NR      = pi_TAUP.AU_NR
+        AND TAPVersion = vTAPVersionLast;
+
+    -- check existing Schedules in DB with actual TAPVersion
+    SELECT MAX(UPOS_NR) INTO vMaxUPosNrActualVersion
+      FROM TAUP
+      WHERE AU_NR      = pi_TAUP.AU_NR
+        AND TAPVersion = pi_TAUP.TAPVersion;
+
+    gloLogPrj.trace('vMaxUPosNrLastVersion <'  ||vMaxUPosNrLastVersion  ||'> '||
+                    'vMaxUPosNrActualVersion <'||vMaxUPosNrActualVersion||'>'
+                    , LOCATION);
+    vUPos_Nr := GREATEST (NVL(vMaxUPosNrLastVersion,0),
+                          NVL(vMaxUPosNrActualVersion,0)) + 1;
+  END IF;
+
+
+  gloLogPrj.traceOUT('newUPosNr <'||vUPos_Nr||'>', LOCATION);
+
+  RETURN vUPos_Nr;
+
+END L_getUPosNr; -- ========================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:    L_addArtificialSOIPos
+--
+-- DESCRIPTION: Add an artificial sales order item position (TAUP) based
+--              on the data of the sales order item.
+--
+--              This is required in case no sales order item position comming
+--              from SAP, because the created PO need to be linked to a sales
+--              order item postion.
+--
+-- HISTORY:     fkayali 2019-09-13 created
+--
+-- @param pi_TAP              Sales Order Item
+-- @param pi_tERPTRANSITCHAR  ERP Transit char object
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE  L_addArtificialSOIPos (
+  pi_TAP                 IN     TAP%ROWTYPE
+ ,pi_tERPTRANSITCHAR     IN     kmpERPDefPrj.typTabERPTRANSITCHAR)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||' L_addArtificialSOIPos';
+  vTAUP                   TAUP%ROWTYPE;
+  vSOICharKey             entERPChar.typCharKey;
+  vDeliveryDateString     VARCHAR2(40);
+
+
+BEGIN
+
+
+  vTAUP.STATUSODTASK      := gloERPDef.ERP_STATUSODTASK_NEW;
+  vTAUP.AU_NR             := pi_TAP.AU_NR;
+  vTAUP.TAPVERSION        := pi_TAP.TAPVERSION;
+  vTAUP.ORDERINGUNIT      := pi_TAP.ORDERINGUNIT;
+  vTAUP.OUTNOPCSTGT       := pi_TAP.OUTNOPCSTGT;
+  vTAUP.OUTLENGTHTGT      := pi_TAP.OUTLENGTHTGT;
+  vTAUP.GEWICHT_SOLL      := pi_TAP.OUTWEIGHTTGT;
+
+  vTAUP.DEMANDTYPE        := pi_TAP.ORDERTYPE;
+  vTAUP.UPOS_NR           := 1; --L_getUPosNr (pi_TAUP => vTAUP) - 1;
+  vTAUP.SCOPE             := gloDef.DEFAULT_SCOPE;
+  vTAUP.SYS_KZ            := gloDef.SYS_KZ_AKTIV;
+
+  vSOICharKey             := entERPCharKeyPrj.getCharKey2SOI (pi_TAP);
+  vTAUP.ROUTINGID         := entERPChar.getCharValue (
+                                               pi_tERPChar => pi_tERPTRANSITCHAR
+                                              ,pi_CharKey  => vSOICharKey
+                                              ,pi_CharName => 'ROUTE');
+
+  vDeliveryDateString     := entERPChar.getCharValue (
+                                               pi_tERPChar => pi_tERPTRANSITCHAR
+                                              ,pi_CharKey  => vSOICharKey
+                                              ,pi_CharName => 'EDATU');
+  vTAUP.TERMIN_SOLL       := gloERPUtilsPrj.convChar2Date( pi_DateStr =>  vDeliveryDateString
+                                                          ,pi_Format  => gloERPUtilsPrj.FORMAT_DATE);
+
+
+  tabTAUP.ins(pi_Row => vTAUP, pi_Update => TRUE);
+
+END L_addArtificialSOIPos; --==============================================
+
+-- =========================================================================
+--
+-- PROCEDURE:    L_ExtendMechProp4SOItemChar
+--
+-- DESCRIPTION: Extend the missing mechanical perperty groups in pio_MechProp
+--
+--              This extention is requiered when the user add singel single
+--              mechanical perperty char without adding mechanical property group
+--              like when he add mechanical perperty char using entERPChar.addSingleChar
+--
+--
+-- HISTORY:     fkayali 2019-01-09 created
+--
+-- @param pi_tSOItemChar     table of name value pairs to sales order item filled by the message
+-- @param pio_tMechProp      table of mecanical property groups
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE  L_ExtendMechProp4SOItemChar (
+  pi_tSOItemChar           IN            entERPChar.typTabERPChar
+ ,pio_tMechProp            IN  OUT       kmpERPDefPrj.typTabMechProp)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||' L_ExtendMechProp4SOItemChar';
+  vDummy                  PLS_INTEGER;
+  vCharKeyList            gloList.typTabStrings;
+  vCharKey                gloERPDef.typCharKey;
+  vcounter                NUMBER ;
+BEGIN
+
+
+  -- add the existing MechProp to the list
+  FOR vi IN 1..pio_tMechProp.COUNT
+  LOOP
+   vCharKey := entERPChar.setCharKey(
+           pi_CharKeyPart1 => pio_tMechProp(vi).AU_NR
+          ,pi_CharKeyPart2 => pio_tMechProp(vi).TapVersion
+          ,pi_CharKeyPart3 => pio_tMechProp(vi).GroupRef
+          ,pi_CharKeyPart4 => pio_tMechProp(vi).GroupRefNr);
+
+    vDummy := gloList.add (vCharKeyList, vCharKey);
+  END LOOP;
+
+  -- Check for new MechProp group and add them pio_MechProp
+  FOR vi IN 1..pi_tSOItemChar.COUNT
+  LOOP
+    IF glolist.find(vCharKeyList,pi_tSOItemChar(vi).charkey) is NULL
+    THEN
+       vcounter := pio_tMechProp.COUNT + 1;
+      pio_tMechProp (vcounter).AU_NR      := entERPChar.getCharKey2Pos(pi_Charkey => pi_tSOItemChar(vi).charkey
+                                                                     ,pi_SepPos => 1);
+      pio_tMechProp (vcounter).TapVersion :=entERPChar.getCharKey2Pos(pi_Charkey => pi_tSOItemChar(vi).charkey
+                                                                    ,pi_SepPos => 2);
+      pio_tMechProp (vcounter).GroupRef   := pi_tSOItemChar(vi).GroupRef;
+      pio_tMechProp (vcounter).GroupRefNr :=pi_tSOItemChar(vi).GroupRefNr;
+
+
+      vCharKey := entERPChar.setCharKey(
+             pi_CharKeyPart1 => pio_tMechProp(vcounter).AU_NR
+            ,pi_CharKeyPart2 => pio_tMechProp(vcounter).TapVersion
+            ,pi_CharKeyPart3 => pio_tMechProp(vcounter).GroupRef      -- TESTNAME
+            ,pi_CharKeyPart4 => pio_tMechProp(vcounter).GroupRefNr);  -- VARIANTID
+      vDummy := gloList.add (vCharKeyList, vCharKey);
+    END IF;
+  END LOOP;
+END L_ExtendMechProp4SOItemChar; --=========================================
+
+-- =========================================================================
+--
+-- PROCEDURE:    getAction4Receive
+--
+-- DESCRIPTION:  retrieves the Action for receiving the telegram SalesOrdRcv (optional)
+--               can be called by Glo_HandlerList configuration to
+--               - ContextName = 'ERP'
+--               - HandlerType = 'getAction4Receive'
+--               - Condition   = {pio_EC.MessageType}='SalesOrdRcv'
+--               - !!! SeqNo > SeqNo for default handler type 'kmpERPControlPrj.getAction4Receive'
+--
+-- HISTORY:      ERP_SIBBNEXTRELEASE 2015-09-21 generated pre-code
+--
+-- @param        generated
+--
+-- @throws       none
+--
+-- =========================================================================
+PROCEDURE getAction4Receive(
+  pio_EC            IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'getAction4Receive';
+  vAction    ERP_CONTROL.ACTION%TYPE := pio_EC.ACTION;
+
+BEGIN
+  gloLogPrj.traceIn('ControlId <'||pio_EC.ControlId||
+                    '> Action <' ||pio_EC.Action   ||'>', LOCATION);
+
+  --  <<< SIBB-CUSTOMIZE >>> project specific handling of business process
+  -- delete these lines when customizing had been done
+
+  -- default action for receive ist the one provided in pio_EC.Action!
+
+  -- put back determined action for receive into pio_EC.Action!
+  -- update is done by core: kmpERPControl.setAction4Receive
+  -- pio_EC.Action := vAction;
+
+  gloLogPrj.traceOut('ControlId <'          ||pio_EC.ControlId||
+                     '> Action determined <'||pio_EC.Action   ||'>', LOCATION);
+
+END getAction4Receive; -- ==================================================
+
+-- =========================================================================
+--
+-- FUNCTION:    L_bookPODelete
+--
+-- DESCRIPTION:  book PO deletion for telegram SalesOrderRcv
+--
+--   - deallocate MAT (L_deallocMAT) in case FAU.F_STATUS UA or BA
+--   - case: logical delete is possible
+--       - set PO technical close (ET), write Event
+--       - delete PO logically using kmpPOL.deleteFAULogically
+--       - send ERPSTATE DEL to SAP via direct call of
+--         kmpERPInterfacePOLPrj.sendForPOState
+--       - send POStateChgPOL2OOD via GLO_Handler
+--         ContextName = 'ERP4POL'
+--         HandlerType = 'sendForPOStateChange'
+--         HandlerName = 'kmpERPInterfaceODPrj.sendForPOStateChgPOL2OD'
+--
+--   - case: logical delete is NOT possible
+--       - send negative Ack to SAP via GLO_Handler
+--         ContextName = 'ERP'
+--         HandlerType = 'postTlgReceiveError'
+--         HandlerName = 'kmpSAPAckSndPrj.sendAcknowledge'
+--
+-- EXCEPTIONS:   GloErr4POL.RaiseFAULogDelNotPossible (vrFAU.FA_NR)
+--                 - in case logical Delete not possible
+--
+-- HISTORY:      fkayali 2015-10-16 create
+--
+-- @return TRUE   If all PO are deletable
+--         FALSE  IF one PO are not deletable
+--
+-- =========================================================================
+FUNCTION L_bookPODelete(
+  pi_TAP     IN     TAP%ROWTYPE
+ ,pi_EK      IN     gloDefPrj.typEreigniskontextPrj
+ ,pio_EC     IN OUT ERP_CONTROL%ROWTYPE
+) RETURN BOOLEAN
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'L_bookPODelete';
+
+  vCntDeleted     NUMBER;
+  vrFAU           FAU%ROWTYPE;
+  vEK             gloDefPrj.typEreigniskontextPrj;
+  vtEreignisAttr  gloDef.typEreignisAttr_L;
+  vFAURec         gloDefPrj.typFAUPrjRec;
+  vAllPOCloseable BOOLEAN := TRUE;
+BEGIN
+  gloLogPrj.traceIn('AU_NR/TAPVERSION <'||pi_TAP.AU_NR || '/' ||
+                    pi_TAP.TAPVERSION || '>', LOCATION);
+
+  vCntDeleted := 0;
+
+
+    -- regard FAU and FAUZ (in case of CoProducts)
+    -- -------------------------------------------
+
+    FOR vFAU IN (SELECT FAU.FA_NR FROM FAU WHERE
+               FAU.AU_NR      = pi_TAP.AU_NR   AND
+               FAU.TAPVERSION = pi_TAP.TAPVERSION  AND
+               FAU.SYS_KZ = gloDef.SYS_KZ_AKTIV
+               OR FAU.FA_NR IN (
+               SELECT FA_NR_REF FROM FAUZ WHERE
+               PREV_FA_NR_REF in (SELECT FAU.FA_NR FROM FAU WHERE
+               FAU.AU_NR      = pi_TAP.AU_NR   AND
+               FAU.TAPVERSION = pi_TAP.TAPVERSION)
+               )ORDER BY 1 DESC)
+    LOOP
+    gloLogPRJ.dbg('-> Delete FA_NR <'||vFAU.FA_NR||'>', LOCATION);
+
+    -- get data from DB
+    tabFAU.sel(vFAU.FA_NR, vrFAU);
+
+    vEK := pi_EK;
+    vEK.Bemerkung := vEK.Bemerkung ||' PODelete';
+
+    -- deallocate MAT
+    -- --------------
+    IF vrFAU.F_STATUS IN (entPOLDefPrj.F_STATUS_MATALLOCATED,    -- BA
+                          entPOLDefPrj.F_STATUS_UNSCHEDULEDMAT)  -- UA
+    THEN
+      -- moer 2019-04-25 COM_ERPSIBB-1414 L_deallocMAT moved
+      kmpERPMMPESPrj.deallocMAT (pi_FA_NR => vrFAU.FA_NR,
+                                 pi_EK    => vEK,
+                                 pio_EC   => pio_EC );
+    END IF;
+
+    -- check for logically Delete
+    -- --------------------------
+    gloLogPrj.trace('check for logical delete', LOCATION);
+    IF entFauPES.check_logdel (vrFAU.FA_NR) THEN
+      gloLogPrj.trace('logical delete possible !!', LOCATION);
+
+      -- get data from DB for Status update -> ET and write Event
+      tabFAU.sel(vFAU.FA_NR, vFAURec.vFAU);
+      vFAURec.vFAU.F_STATUS := entPOLDefPrj.F_STATUS_TECHNCLOSED;
+      kmpPOL.updateFAU(pi_FAUPrj  => vFAURec, pio_EK     => vEK);
+
+      -- delete FAU logically
+      -- --------------------
+      vEK.FA_NR := vrFAU.FA_NR;
+      gloLogPrj.info('perform logical delete', LOCATION);
+      kmpPOL.deleteFAULogically (pio_EK      => vEK,
+                                 pi_EAttr_L  => vtEreignisAttr);
+
+      -- send State Change only for MainPO (not CoProduct POs)
+      -- -----------------------------------------------------
+      IF vrFAU.FA_NR = vrFAU.ERPFA_NR THEN
+
+        gloLogPrj.trace('send StateChange to SAP and OD', LOCATION);
+
+        -- send POStateChange to SAP
+        -- (send must be done before PO is physically deleted)
+        -- ---------------------------------------------------
+        kmpERPInterfacePOLPrj.sendForPOState(
+                                pi_POId        => vrFAU.FA_NR
+                               ,pi_ERPStateNew => entERPPPPrj.PO_KSTATUS_DEL
+                               ,pio_EK         => vEK);
+
+        -- <<< SIBB-CUSTOMIZE >>>
+        --    use following call if OD is installed
+        --    other possibility: use GLO_Handler
+        --         ContextName: ERP4POL
+        --         HandlerType: sendForPOclose or sendForPOStateChange
+        --         Handlername: kmpERPInterfaceODPrj.sendForPOStateChgPOL2OD
+
+        -- -- send POStateChgPOL2OD (ET)
+        -- -- --------------------------
+        -- kmpERPInterfaceODPrj.sendForPOStateChgPOL2OD(
+        --   pi_FA_NR        =>  vrFAU.FA_NR,
+        --   pi_AG_ID        =>  NULL,                               -- POStateChg
+        --   pi_F_StatusOld  =>  vrFAU.F_STATUS,
+        --   pi_F_StatusNew  =>  entPOLDefPrj.F_STATUS_TECHNCLOSED,  -- ET
+        --   pio_EK          =>  vEK);
+
+      END IF;
+
+      -- delete FAU physically
+      -- ---------------------
+      -- !! no physical delete possible, because of asynchronous call of
+      -- !! sendForPOStateChgPOL2OD. If PO is physical deleted sendForPOStateChgPOL2OD
+      -- !! gets error with reading non existing FAU
+      --
+      -- tabFAU.sel(pi_tFAU(vIdxFAU).FA_NR, vrFAU);
+      -- IF vrFAU.F_STATUS = entPOLDefPrj.F_STATUS_UNSCHEDULED THEN   -- UA
+      --   vEK.FA_NR := vrFAU.FA_NR;
+      --   gloLogPrj.info('FAU is unscheduled - perform physically delete', LOCATION);
+      --   kmpPOL.deleteFAUPhysically (pio_EK      => vEK,
+      --                               pi_EAttr_L  => vtEreignisAttr);
+      -- END IF;
+
+    -- handle NOT logically Delete possible
+    -- ------------------------------------
+    ELSE
+      gloLogPrj.info('logical delete is NOT possible !!', LOCATION);
+      -- try to close PO
+      IF KMPPOLPOCLOSE.isPOCloseable (pi_FANR => vrFAU.FA_NR
+                                     ,pi_FlagShowLog => TRUE)
+      THEN
+        KMPPOLPOCLOSE.checkAndClosePO (pi_FANR        => vrFAU.FA_NR
+                                      ,pi_FlagShowLog => FALSE);
+      ELSE
+        gloLogPrj.info('close PO is NOT possible !!', LOCATION);
+        vAllPOCloseable := FALSE;
+
+        -- raise Exception - logical Delete not possible
+        GloErr4POL.RaiseFAULogDelNotPossible (vrFAU.FA_NR);
+      END IF;
+    END IF;
+
+    vCntDeleted := vCntDeleted + 1;
+
+  END LOOP;
+
+
+  gloLogPrj.traceOut('vCntDeleted: <'||vCntDeleted||'>', LOCATION);
+  RETURN vAllPOCloseAble;
+
+END L_bookPODelete; -- =====================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_logDelTAUPAndText
+--
+-- DESCRIPTION: logically delete the sales order item schedule identified by
+--              given parameters. That means according TAUP.SYS_KZ is set to "D".
+--
+--              In case attachment references exist for the SOIS, they will also
+--              be deleted logically.
+--
+-- HISTORY:     tm 2020-06-12 created
+--
+-- =========================================================================
+PROCEDURE L_logDelTAUPAndText(
+  pi_ORDERIDINT   IN  TAUP.AU_NR%TYPE
+ ,pi_TAPVERSION   IN  TAUP.TAPVERSION%TYPE
+ ,pi_UPOS_NR      IN  TAUP.UPOS_NR%TYPE
+ ,pi_EC           IN  ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_logDelTAUPAndText';
+
+  vAttachRef4Text   GLO_ATTACHMENTREF%ROWTYPE;
+  vAttachRef4Link   GLO_ATTACHMENTREF%ROWTYPE;
+BEGIN
+
+  entERPOrder.deleteTAUPLogically ( pi_ORDERIDINT => pi_ORDERIDINT
+                                   ,pi_TAPVERSION => pi_TAPVERSION
+                                   ,pi_UPOS_NR    => pi_UPOS_NR);
+
+  entERPOrder.deleteDemandItemPosChar(pi_Au_Nr       => pi_ORDERIDINT
+                                     ,pi_TAPVersion  => pi_TAPVERSION
+                                     ,pi_UPos_Nr     => pi_UPOS_NR);
+
+  vAttachRef4Text.REFCategory      := gloAttachment.RCAT_DEMANDITEMPOSREMARK;
+  vAttachRef4Text.OrderIdInt       := pi_ORDERIDINT;
+  vAttachRef4Text.OrderItemVersion := pi_TAPVERSION;
+  vAttachRef4Text.OrderItemPosNr   := pi_UPOS_NR;
+  vAttachRef4Text.System           := pi_EC.SIBBSYSTEM;
+
+  vAttachRef4Link                  := vAttachRef4Text;
+  vAttachRef4Link.REFCategory      := gloAttachment.RCAT_DEMANDITEMPOSLINK;
+
+  -- --------------------------------------------------------------------------
+  -- delete existing texts and links logically
+  -- --------------------------------------------------------------------------
+
+  kmpERPText.deleteAttachment(pi_AttachRef4Text => vAttachRef4Text
+                             ,pi_AttachRef4Link => vAttachRef4Link
+                           --,pi_DelLog         => TRUE -- default
+                             );
+
+END L_logDelTAUPAndText; -- =========================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_logDelTAPAndText
+--
+-- DESCRIPTION: logically delete the sales order item identified by given
+--              parameters. That means according TAP.SYS_KZ is set to "D".
+--
+--              In case attachment references exist for the SOI, they will also
+--              be deleted logically.
+--
+-- HISTORY:     tm 2020-06-12 created
+--
+-- =========================================================================
+PROCEDURE L_logDelTAPAndText(
+  pi_ORDERIDINT   IN  TAP.AU_NR%TYPE
+ ,pi_TAPVERSION   IN  TAP.TAPVERSION%TYPE
+ ,pi_EC           IN  ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_logDelTAPAndText';
+
+  vAttachRef4Text   GLO_ATTACHMENTREF%ROWTYPE;
+  vAttachRef4Link   GLO_ATTACHMENTREF%ROWTYPE;
+BEGIN
+
+  entERPOrder.deleteTAPLogically (pi_ORDERIDINT => pi_ORDERIDINT
+                                 ,pi_TAPVERSION => pi_TAPVERSION);
+
+  entERPOrder.deleteDemandItemChar(pi_Au_Nr       => pi_ORDERIDINT
+                                  ,pi_TAPVersion  => pi_TAPVERSION);
+
+  entERPOrder.deleteDemandItemAnalysis(pi_Au_Nr       => pi_ORDERIDINT
+                                      ,pi_TAPVersion  => pi_TAPVERSION);
+
+  vAttachRef4Text.REFCategory      := gloAttachment.RCAT_DEMANDITEMREMARK;
+  vAttachRef4Text.OrderIdInt       := pi_ORDERIDINT;
+  vAttachRef4Text.OrderItemVersion := pi_TAPVERSION;
+  vAttachRef4Text.System           := pi_EC.SIBBSYSTEM;
+
+  vAttachRef4Link                  := vAttachRef4Text;
+  vAttachRef4Link.REFCategory      := gloAttachment.RCAT_DEMANDITEMLINK;
+
+  -- --------------------------------------------------------------------------
+  -- delete existing texts and links logically
+  -- --------------------------------------------------------------------------
+
+  kmpERPText.deleteAttachment(pi_AttachRef4Text => vAttachRef4Text
+                             ,pi_AttachRef4Link => vAttachRef4Link
+                           --,pi_DelLog         => TRUE -- default
+                             );
+
+END L_logDelTAPAndText; -- ==============================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_logDelDemandAndText
+--
+-- DESCRIPTION: logically delete the sales order identified by given parameter.
+--              That means according DEMAND.SYS_KZ is set to "D".
+--
+--              In case attachment references exist for the SO, they will also
+--              be deleted logically.
+--
+-- HISTORY:     tm 2020-06-12 created
+--
+-- =========================================================================
+PROCEDURE L_logDelDemandAndText(
+  pi_ORDERID      IN  DEMAND.ORDERID%TYPE
+ ,pi_EC           IN  ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_logDelDemandAndText';
+
+  vAttachRef4Text   GLO_ATTACHMENTREF%ROWTYPE;
+  vAttachRef4Link   GLO_ATTACHMENTREF%ROWTYPE;
+BEGIN
+
+  entERPOrder.deleteDemandLogically (pi_ORDERID => pi_ORDERID);
+
+  entERPOrder.deleteDemandChar(pi_ORDERID => pi_ORDERID);
+
+  vAttachRef4Text.REFCategory := gloAttachment.RCAT_DEMANDREMARK;
+  vAttachRef4Text.OrderId     := pi_ORDERID;
+  vAttachRef4Text.System      := pi_EC.SIBBSYSTEM;
+
+  vAttachRef4Link             := vAttachRef4Text;
+  vAttachRef4Link.REFCategory := gloAttachment.RCAT_DEMANDLINK;
+
+  -- --------------------------------------------------------------------------
+  -- delete existing texts and links logically
+  -- --------------------------------------------------------------------------
+
+  kmpERPText.deleteAttachment(pi_AttachRef4Text => vAttachRef4Text
+                             ,pi_AttachRef4Link => vAttachRef4Link
+                           --,pi_DelLog         => TRUE -- default
+                             );
+
+END L_logDelDemandAndText; -- ==============================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookSOItemDelete
+--
+-- DESCRIPTION: logically delete the sales order includiung the sub structure
+--                    (Demand - TAP (DemandItem) and TAUP (DemandItemPosition).
+--
+--              1. Try to delete or to close the POs releated to every TAP
+--              2. Delete the TAP logically if all releted POs are deleteable
+--              3. Delete all Demand Item Pos logically if all releted POs are deleteable
+--              4. add SOI to global SOIDelete list to send later on a confirmation
+--
+-- HISTORY:     fkayali 2015-10-16 created
+--
+-- @param pi_tDEMAND   Description for parameter pi_Par1
+-- @param pi_EK        event context
+-- @param pio_EC       ERP_Control entry used with this message
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE L_bookSOItemDelete (
+  pi_tTAP    IN     tabTAP.typTabRow
+ ,pi_EK      IN     gloDefPrj.typEreigniskontextPrj
+ ,pio_EC     IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_bookSOItemDelete';
+  vtFAU   TABFAU.typTabRow;
+  vIsTAPdeleted         BOOLEAN := FALSE;
+  vAllDemandItemClosed  BOOLEAN := TRUE;
+BEGIN
+  gloLogPrj.traceIn('pi_tTAP.COUNT <'||pi_tTAP.COUNT||'>', LOCATION);
+
+  FOR vIdxTap IN 1..pi_tTAP.COUNT
+  LOOP
+
+    ------------------------------------------------------------------------
+    -- 1. Try to delete or to close the POs releated to every TAP ----------
+    ------------------------------------------------------------------------
+    IF  entERPOrderPrj.check4PODelete (pi_TAP => pi_tTAP(vIdxTap)) -- vtTAP)
+    THEN
+
+      vIsTAPdeleted := L_bookPODelete(pi_TAP => pi_tTAP(vIdxTap)
+                                     ,pi_EK  => pi_EK
+                                     ,pio_EC => pio_EC);
+
+      ------------------------------------------------------------------------
+      -- 2. delete the TAP logically if all related POs are deletable -------
+      ------------------------------------------------------------------------
+      L_logDelTAPAndText(pi_ORDERIDINT => pi_tTAP(vIdxTap).AU_NR
+                        ,pi_TAPVERSION => pi_tTAP(vIdxTap).TAPVERSION
+                        ,pi_EC         => pio_EC);
+
+      ------------------------------------------------------------------------
+      -- 3. delete all Demand Item Pos logically if all related POs are deletable
+      ------------------------------------------------------------------------
+      FOR vDemandItemPosPK in ( SELECT TAUP.AU_NR, TAUP.TAPVERSION, UPOS_NR
+                                FROM TAUP, TAP
+                                WHERE TAP.AU_NR      = TAUP.AU_NR       AND
+                                      TAP.TAPVERSION = TAUP.TAPVERSION  AND
+                                      TAP.AU_NR      = pi_tTAP(vIdxTap).AU_NR      AND
+                                      TAP.TAPVERSION = pi_tTAP(vIdxTap).TAPVERSION AND
+                                      TAUP.SYS_KZ    = gloDef.SYS_KZ_AKTIV)
+      LOOP
+        L_logDelTAUPAndText(pi_ORDERIDINT => vDemandItemPosPK.AU_NR
+                           ,pi_TAPVERSION => vDemandItemPosPK.TAPVERSION
+                           ,pi_UPOS_NR    => vDemandItemPosPK.UPOS_NR
+                           ,pi_EC         => pio_EC);
+
+      END LOOP; -- vDemandItemPosPK
+
+      ------------------------------------------------------------------------
+      -- 4. add SOI to global SOIDelete list to send later on a confirmation
+      ------------------------------------------------------------------------
+      L_addToSOIDeleteList (pi_Object      => tabTAP.OBJNAME,
+                            pi_OrderId     => pi_tTAP(vIdxTap).OrderId,
+                            pi_OrderItemId => pi_tTAP(vIdxTap).OrderItemId);
+
+    ELSE -- COM_ERP_SIBB-1731
+      -- raise an exception  for the first releated PO that can not be cancelled/deleted
+      -- This is a hard way to indicate that SAP and PSImetals are out of sync
+      -- for the staus of the sales order and its items
+
+      gloLogPrj.warn('Sales Order Item <'||pi_tTAP(vIdxTap).OrderId    ||'/'||
+                                           pi_tTAP(vIdxTap).OrderItemId||'/'||
+                                           pi_tTAP(vIdxTap).TAPVersion ||
+                     '> can not be deleted/cancelled', LOCATION);
+
+
+      gloErr4ERP.raiseERPMsgError(gloMsg4ERP.packNoDelAllowed4SOitem (
+                                  pi_OrderID     => pi_tTAP(vIdxTap).OrderId
+                                 ,pi_OrderItemId => pi_tTAP(vIdxTap).OrderItemId
+                                 ,pi_TAPVersion  => pi_tTAP(vIdxTap).TAPVersion));
+
+    END IF;
+  END LOOP; -- vIdxTap
+
+  gloLogPrj.traceOut('', LOCATION);
+END L_bookSOItemDelete; -- =================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookSODelete
+--
+-- DESCRIPTION: logically delete the sales order includiung the sub structure
+--                    (Demand - TAP (DemandItem) and TAUP (DemandItemPosition).
+--
+--              1. Try to delete or to close the POs releated to every TAP
+--              2. Delete the TAP logically if all releted POs are deleteable
+--              3. Delete all Demand Item Pos logically if all releted POs are deleteable
+--              4. add SOI to global SOIDelete list to send later on a confirmation
+--              5. Delelete the Demand logically if all releated Demand Item are deleted
+--
+-- HISTORY:     fkayali 2015-10-16 created
+--
+-- @param pi_tDEMAND   Sales order table
+-- @param pi_EK        event context
+-- @param pio_EC       ERP_Control entry used with this message
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE L_bookSODelete (
+  pi_tDEMAND IN     tabDEMAND.typTabRow
+ ,pi_EK      IN     gloDefPrj.typEreigniskontextPrj
+ ,pio_EC     IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_bookSODelete';
+  vtFAU   TABFAU.typTabRow;
+  vtTAP   TabTAP.typTabRow;
+  vAllDemandItemClosed  BOOLEAN := TRUE;
+  vIsTAPdeleted         BOOLEAN := FALSE;
+
+BEGIN
+  gloLogPrj.traceIn('pi_tDEMAND.COUNT <'||pi_tDEMAND.COUNT || '>', LOCATION);
+
+  FOR vIdxDemand IN 1..pi_tDEMAND.COUNT
+  LOOP
+    gloLogPrj.trace('DEMAND.ORDERID <'|| pi_tDEMAND(vIdxDemand).ORDERID
+    || '>', LOCATION);
+    SELECT * BULK COLLECT INTO vtTAP from TAP WHERE ORDERID = pi_tDEMAND(vIdxDemand).ORDERID
+    AND SYS_KZ = gloDef.SYS_KZ_AKTIV ;
+
+
+    FOR vIdxTap IN 1..vtTAP.count
+    LOOP
+       gloLogPrj.trace('handel AU_NR/TAPVERSION = <' ||vtTAP(vIdxTap).AU_NR
+       || '/' || vtTAP(vIdxTap).TAPVERSION ||'>', LOCATION);
+      ------------------------------------------------------------------------
+      -- 1. Try to delete or to close the POs releated to every TAP ----------
+      ------------------------------------------------------------------------
+      IF  entERPOrderPrj.check4PODelete (pi_TAP => vtTAP(vIdxTap)) -- vtTAP)
+      THEN
+        vIsTAPdeleted := L_bookPODelete(pi_TAP => vtTAP(vIdxTap)
+                      ,pi_EK  => pi_EK
+                      ,pio_EC => pio_EC);
+
+        ------------------------------------------------------------------------
+        -- 2. delete the TAP logically if all releted POs are deleteable -------
+        ------------------------------------------------------------------------
+        L_logDelTAPAndText(pi_ORDERIDINT => vtTAP(vIdxTap).AU_NR
+                          ,pi_TAPVERSION => vtTAP(vIdxTap).TAPVERSION
+                          ,pi_EC         => pio_EC);
+
+        ------------------------------------------------------------------------
+        -- 3. delete all Demand Item Pos logically if all releted POs are deleteable
+        ------------------------------------------------------------------------
+        FOR vDemandItemPosPK in ( SELECT TAUP.AU_NR, TAUP.TAPVERSION, UPOS_NR
+                                  FROM TAUP, TAP
+                                  WHERE TAP.AU_NR      = TAUP.AU_NR       AND
+                                        TAP.TAPVERSION = TAUP.TAPVERSION  AND
+                                        TAP.AU_NR      = vtTAP(vIdxTap).AU_NR      AND
+                                        TAP.TAPVERSION = vtTAP(vIdxTap).TAPVERSION AND
+                                        TAUP.SYS_KZ    = gloDef.SYS_KZ_AKTIV)
+        LOOP
+          L_logDelTAUPAndText(pi_ORDERIDINT => vDemandItemPosPK.AU_NR
+                             ,pi_TAPVERSION => vDemandItemPosPK.TAPVERSION
+                             ,pi_UPOS_NR    => vDemandItemPosPK.UPOS_NR
+                             ,pi_EC         => pio_EC);
+
+        END LOOP; -- vDemandItemPosPK
+
+
+        ------------------------------------------------------------------------
+        -- 4. add SOI to global SOIDelete list to send later on a confirmation
+        ------------------------------------------------------------------------
+        L_addToSOIDeleteList (pi_Object      => tabTAP.OBJNAME,
+                              pi_OrderId     => vtTAP(vIdxTap).OrderId,
+                              pi_OrderItemId => vtTAP(vIdxTap).OrderItemId);
+
+      ELSE
+       gloLogPrj.warn('Sales Order Item AU_NR/TAPVERSION = <' ||vtTAP(vIdxTap).AU_NR
+       || '/' || vtTAP(vIdxTap).TAPVERSION ||'> can not deleted', LOCATION);
+       vAllDemandItemClosed := FALSE;
+
+       -- COM_ERP_SIBB-1731
+       -- raise an exception  for the first releated PO that can not be cancelled/deleted
+       -- This is a hard way to indicate that SAP and PSImetals are out of sync
+       -- for the status of the sales order and its items
+
+       gloErr4ERP.raiseERPMsgError(gloMsg4ERP.packNoDelAllowed4SOitem (
+                                   pi_OrderID     => vtTAP(vIdxTap).OrderId
+                                  ,pi_OrderItemID => vtTAP(vIdxTap).OrderItemId
+                                  ,pi_TAPVersion  => vtTAP(vIdxTap).TAPVersion));
+      END IF;
+
+    END LOOP; -- END tTAP
+
+
+    ---------------------------------------------------------------------------
+    -- 5. delelete the Demand logically if all releated Demand Item are deleted
+    ---------------------------------------------------------------------------
+    IF vAllDemandItemClosed
+    THEN
+      L_logDelDemandAndText(pi_ORDERID  => pi_tDEMAND(vIdxDemand).ORDERID
+                           ,pi_EC       => pio_EC );
+    END IF;
+
+  END LOOP; -- vIdxDemand
+  gloLogPrj.traceOut('', LOCATION);
+END L_bookSODelete; -- =====================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookSO
+--
+-- DESCRIPTION: Book the sales order (Demand) data in the Demand table.
+--
+--
+-- HISTORY:     fkayali 2015-10-16 created
+--
+-- @param pi_tDEMAND      sales order
+-- @param pi_tDemandChar  sales order characteristics
+-- @param pi_tSOText      sales order text
+-- @param pi_EK           event context
+-- @param pio_EC          ERP_Control entry used with this message
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE L_bookSO (
+  pi_tDEMAND       IN     tabDEMAND.typTabRow
+ ,pi_tDEMANDCHAR   IN     tabDEMANDCHAR.typTabRow
+ ,pi_tSOTEXT       IN     kmpERPDefPrj.typTabSOTEXT
+ ,pi_EK            IN     gloDefPrj.typEreigniskontextPrj
+ ,pio_EC           IN OUT ERP_CONTROL%ROWTYPE)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_bookSO';
+  vHandleType       VARCHAR2(10);
+BEGIN
+  vHandleType := pi_tDEMAND(1).USERIDCREATED;
+  gloLogPrj.traceIN('SO Handle Type <'||vHandleType||'>', LOCATION);
+  IF NVL(vHandleType ,'@') in (gloERPUtilsPrj.HANDLETYPE_NEW,
+                              gloERPUtilsPrj.HANDLETYPE_UPDATE) THEN
+
+    -- book demand data in DEMAND Table
+    FOR vi IN 1..pi_tDEMAND.COUNT
+    LOOP
+      gloLogPrj.trace('insert DEMAND.OrderId: <'||pi_tDEMAND(vi).OrderId
+                      ||'>' , LOCATION);
+
+
+       -- chekck if the demand kind exsits
+      IF NOT entERPOrder.exsistOrderKind (pi_tDEMAND(vi).ORDERKIND)
+      THEN
+        gloErr4ERP.raiseERPMsgError('Order kind ORDERKIND (SalesOrder.AUART) <' ||
+        pi_tDEMAND(1).ORDERKIND || '> is not definded in PSImetals - table VLODERKIND' );
+      END IF;
+
+      tabDemand.ins(pi_Row => pi_tDEMAND (vi), pi_Update => TRUE);
+      -- delete the demand char for this demand to insert the
+      entERPOrder.deleteDemandChar (pi_tDEMAND (vi).ORDERID) ;
+
+      -- process ales order text to demand table
+      kmpERPTextPrj.bookDemandText(pi_tDemandText        => pi_tSOText
+                                  ,pi_Demand             => pi_tDemand(vi)
+                                  ,pio_EC                => pio_EC
+                                  ,pi_AttachRef2TextName => FALSE
+                                  ,pi_NoTextLineConcat   => FALSE);
+
+    END LOOP; -- Demand
+
+    --Store DEMANDCHAR in the table demandchar
+    FOR vi IN 1..pi_tDEMANDCHAR.COUNT
+    LOOP
+      -- do not write demand chars if all vuel cols are NULL
+      -- workaround until a DemandChar generic Char API is doing this
+      IF    pi_tDEMANDCHAR(vi).CVALUE     IS NULL
+        AND pi_tDEMANDCHAR(vi).CVALUEMIN  IS NULL
+        AND pi_tDEMANDCHAR(vi).CVALUEMAX  IS NULL
+        AND pi_tDEMANDCHAR(vi).NVALUE     IS NULL
+        AND pi_tDEMANDCHAR(vi).NVALUEMIN  IS NULL
+        AND pi_tDEMANDCHAR(vi).NVALUEMAX  IS NULL
+        AND pi_tDEMANDCHAR(vi).DVALUE     IS NULL
+        AND pi_tDEMANDCHAR(vi).DVALUEMIN  IS NULL
+        AND pi_tDEMANDCHAR(vi).DVALUEMAX  IS NULL
+      THEN
+        NULL;
+        gloLogPrj.info('=> CHARNAME: <'||pi_tDEMANDCHAR (vi).CHARNAME ||
+                       '>  all value columns are NULL' , LOCATION);
+
+      ELSE
+        tabDEMANDCHAR.ins(pi_Row => pi_tDEMANDCHAR (vi) , pi_Update => TRUE);
+
+        gloLogPrj.info('=> CHARNAME: <'||pi_tDEMANDCHAR (vi).CHARNAME ||'>'
+                      , LOCATION);
+      END IF; -- check  Value cols is NULL
+    END LOOP; -- DemandChar
+  ELSE
+   gloLogPrj.trace('no changes on Demand or DemandChar requiered', LOCATION);
+  END IF;
+  gloLogPrj.traceOUT('', LOCATION);
+END L_bookSO; -- =====================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookSOIAndSOIPos
+--
+-- DESCRIPTION: book Sales Order Item in the TAP table inkluding its charecteristiscs,
+--              mechanical properties and Analysis..
+--              It books also the Sales Order Item Posistion including its
+--
+--
+-- HISTORY:     fkayali 2015-10-18 created
+--
+-- @param pi_tTAP                 Sales Order Item
+-- @param pi_tDEMANDITEMANALYSIS  Sales Order Item Anasysis
+-- @param pi_tDEMANDITEMCHAR      Characteristics for Sales Order Item
+-- @param pi_tTAUP                Sales Order Item Posistion
+-- @param pi_tDEMANDITEMPOSCHAR   Characteristics Sales Order Item Position TAUP
+-- @param pi_tSOITEXT             Sales order item text
+-- @param pi_tSOISCHEDULETEXT     Sales order item position text
+-- @param pi_tERPTRANSITCHAR  ERP Transit char object
+-- @param pi_EK                   Event context9
+-- @param pio_EC                  ERP_Control entry used with this message
+--
+-- @throws none
+--
+-- =====================================================================
+PROCEDURE L_bookSOIAndSOIPos (
+  pi_tDEMAND                    IN     tabDEMAND.typTabRow
+ ,pi_tTAP                       IN     tabTAP.typTabRow
+ ,pi_tDEMANDITEMANALYSIS        IN     tabDEMANDITEMANALYSIS.typTabRow
+ ,pi_tDEMANDITEMCHAR            IN     tabDEMANDITEMCHAR.typTabRow
+ ,pi_tTAUP                      IN     tabTAUP.typTabRow
+ ,pi_tDEMANDITEMPOSCHAR         IN     tabDEMANDITEMPOSCHAR.typTabRow
+ ,pi_tSOITEXT                   IN     kmpERPDefPrj.typTabSOITEXT
+ ,pi_tSOISCHEDULETEXT           IN     kmpERPDefPrj.typTabSOISCHEDULETEXT
+ ,pi_tERPTRANSITCHAR     IN     kmpERPDefPrj.typTabERPTRANSITCHAR
+ ,pi_EK                         IN     gloDefPrj.typEreigniskontextPrj
+ ,pio_EC                        IN OUT ERP_CONTROL%ROWTYPE)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_bookSOIAndSOIPos';
+  vHandleType               VARCHAR2(10);
+  vNextUPOSNR               NUMBER;
+  vTAUP                     TAUP%ROWTYPE;
+  vtDEMANDITEMCHAR          tabDEMANDITEMCHAR.typTabRow;
+  vtDEMANDITEMCHARNew       tabDEMANDITEMCHAR.typTabRow;
+  vtDEMANDITEMANALYSISNew   tabDEMANDITEMANALYSIS.typTabRow;
+  vDemandItemChar           DEMANDITEMCHAR%ROWTYPE;
+  vDemandItemPosChar        DEMANDITEMPosCHAR%ROWTYPE;
+  vIdx                      NUMBER;
+  tTAP                      tabTAP.typTabRow;
+  vSendSOToOD               VARCHAR2(100);
+BEGIN
+
+  gloLogPrj.traceIN('', LOCATION);
+
+  vSendSOToOD := gloParameterERP.getERPSendSO2OD();
+
+  -------------------------------------------------------------------------
+  -- handle Sales Order Item data  ----------------------------------------
+  -------------------------------------------------------------------------
+  FOR idxTAP IN 1..pi_tTAP.COUNT
+  LOOP
+    gloLogPrj.trace('handle Sales Order Item '  ||
+      'OrderIdInt <'||pi_tTAP(idxTAP).AU_NR     ||'> '||
+      'TAPVersion <'||pi_tTAP(idxTAP).TAPVERSION||'>'
+      , LOCATION);
+    vHandleType := pi_tTAP(idxTAP).Ersteller;
+    gloLogPrj.trace('Handle Type <'||vHandleType||'>', LOCATION);
+
+    -------------------------------------------------------------------------
+    -- handle Sales Order Item DELETE case ----------------------------------
+    -------------------------------------------------------------------------
+    IF NVL(vHandleType ,'@') IN (gloERPUtilsPrj.HANDLETYPE_DELETE   -- DELETE
+                                ,gloERPUtilsPrj.HANDLETYPE_CLOSE)   -- CLOSE
+
+    THEN
+      tTAP(1) := pi_tTAP(idxTAP);
+
+      L_bookSOItemDelete (pi_tTAP => tTAP
+                         ,pi_EK   => pi_EK
+                         ,pio_EC  => pio_EC);
+
+
+    -------------------------------------------------------------------------
+    -- handle Sales Order Item INSERT, UPDATE cases  -------------------------
+    --------------------------------------------------------------------------
+    ELSIF NVL(vHandleType ,'@') in ( gloERPUtilsPrj.HANDLETYPE_UPDATE
+                                    ,gloERPUtilsPrj.HANDLETYPE_NEW)
+    THEN
+      -- set the old TAP Version as logicaly deleted if the TAPVERSION > 0 AND NO OD
+      -- In cas of OD is used then the old TAPVERSION will be deleted after OD update
+      IF pi_tTAP(idxTAP).TAPVERSION > 1
+      THEN
+        IF vSendSOToOD = gloERPDef.ERPSendSO2OD_NO
+        THEN
+          entERPOrder.deleteTAPLogically (
+                           pi_ORDERIDINT => pi_tTAP(idxTAP).AU_NR
+                          ,pi_TAPVERSION => pi_tTAP(idxTAP).TAPVERSION - 1);
+          entERPOrder.delTAUPLastVersionLogically (
+                           pi_ORDERIDINT => pi_tTAUP (idxTAP).AU_NR
+                          ,pi_TAPVERSION => pi_tTAUP (idxTAP).TAPVERSION - 1);
+        ELSE -- other status
+          -- set the status of the SOIPos related to the expired version
+          -- as 'OldVersion' and set them as logicaly deleted
+          IF entERPOrder.getSalesOrderItemODStatus (
+                         pi_AU_NR       => pi_tTAP(idxTAP).AU_NR
+                        ,pi_TAPVERSION  => pi_tTAP(idxTAP).TAPVERSION - 1  )
+                                              = gloERPDef.ERP_STATUSODTASK_NEW
+          THEN
+            entERPOrder.expireSOI(
+                             pi_ORDERIDINT  => pi_tTAP(idxTAP).AU_NR
+                            ,pi_TAPVERSION  => pi_tTAP(idxTAP).TAPVERSION - 1);
+          END IF;
+        END IF;
+      END IF;
+
+      IF tabTap.exist(pi_AU_NR      => pi_tTAP(idxTAP).AU_NR,
+                      pi_TAPVERSION => pi_tTAP(idxTAP).TAPVERSION)
+      THEN
+        tabTap.upd(pi_Row => pi_tTAP(idxTAP), pi_Insert => FALSE);
+      ELSE
+        tabTap.ins(pi_Row => pi_tTAP(idxTAP), pi_Update => FALSE);
+      END IF;
+
+      -------------------------------------------------------------------------
+      -- handle demand Item characteristics and mechanical properties ---------
+      -- releated to the current pi_tTAP(idxTAP)                      ---------
+      -------------------------------------------------------------------------
+
+      IF vSendSOToOD = gloERPDef.ERPSendSO2OD_NOANDNOTAPVERSION THEN
+        entERPOrder.deleteDemandItemChar(pi_Au_Nr       => pi_tTAP(idxTAP).AU_NR
+                                        ,pi_TAPVersion  => pi_tTAP(idxTAP).TAPVersion
+                                        );
+      END IF;
+
+      SELECT  * BULK COLLECT INTO vtDEMANDITEMCHAR
+        FROM  DEMANDITEMCHAR
+        WHERE ORDERIDINT = pi_tTAP(idxTAP).AU_NR
+          AND TAPVERSION = pi_tTAP(idxTAP).TAPVersion
+        ORDER BY CHARNAME ASC;
+
+      FOR idxDEMAMDCHAR IN 1..pi_tDEMANDITEMCHAR.COUNT
+      LOOP
+        vDemandItemChar := pi_tDEMANDITEMCHAR (idxDEMAMDCHAR);
+        IF (vDemandItemChar.OrderIdInt = pi_tTAP(idxTAP).AU_NR AND
+            vDemandItemChar.TAPVERSION = pi_tTAP(idxTAP).TAPVersion) THEN
+
+          -- use existing DB entry for Update
+          -- search for CharId (PK) of DemandItemChar to avoid exception in case of Update
+          -- (tabDEMANDITEMCHAR.ins does an INSERT in any case with a new Sequence as CharId)
+          -- the UniqueKey on OrderIdInt+TAPVERSION raise an exception in case of duplicate record
+          FOR vi IN 1..vtDEMANDITEMCHAR.COUNT LOOP
+            IF vtDEMANDITEMCHAR(vi).CHARNAME = vDemandItemChar.CHARNAME
+            THEN
+              vDemandItemChar.CharID := vtDEMANDITEMCHAR(vi).CharId;  -- UpdateCase
+              EXIT;
+            END IF;
+          END LOOP;
+
+          -- do not write demand item chars if all vuel cols are NULL
+          -- workaround until a DemandItemChar generic Char API is doing this
+          IF    vDemandItemChar.CVALUE     IS NULL
+            AND vDemandItemChar.CVALUEMIN  IS NULL
+            AND vDemandItemChar.CVALUEMAX  IS NULL
+            AND vDemandItemChar.NVALUE     IS NULL
+            AND vDemandItemChar.NVALUEMIN  IS NULL
+            AND vDemandItemChar.NVALUEMAX  IS NULL
+            AND vDemandItemChar.DVALUE     IS NULL
+            AND vDemandItemChar.DVALUEMIN  IS NULL
+            AND vDemandItemChar.DVALUEMAX  IS NULL
+          THEN
+            NULL;
+            --  gloLogPrj.info('=> DEMANDITEMCHAR: <'||vDemandItemChar.CHARNAME||
+            --                 '> All value cols are NULL' , LOCATION);
+
+          ELSE
+            tabDEMANDITEMCHAR.ins(pi_Row => vDemandItemChar, pi_Update => TRUE);
+            --  gloLogPrj.info('=> DEMANDITEMCHAR: <'||vDemandItemChar.CHARNAME||'>'
+            --                , LOCATION);
+          END IF; --check for  NULL of value cols
+        END IF;
+      END LOOP;  -- pi_tDEMANDITEMCHAR
+
+      -------------------------------------------------------------------------
+      -- handle demand Item Analysis  releated to the current pi_tTAP(idxTAP)--
+      -------------------------------------------------------------------------
+      FOR idxANALYSIS IN 1..pi_tDEMANDITEMAnalysis.COUNT
+      LOOP
+        IF (pi_tDEMANDITEMAnalysis (idxANALYSIS).OrderIdInt = pi_tTAP(idxTAP).AU_NR AND
+            pi_tDEMANDITEMAnalysis (idxANALYSIS).TAPVERSION = pi_tTAP(idxTAP).TAPVERSion)
+        THEN
+          tabDEMANDItemAnalysis.ins(pi_Row    => pi_tDEMANDITEMAnalysis(idxANALYSIS)
+                                   ,pi_Update => TRUE);
+
+            --  gloLogPrj.info('=> Analysis: <' ||pi_tDEMANDITEMAnalysis (idxANALYSIS).ORDERIDINT || '/'
+            --                                  ||pi_tDEMANDITEMAnalysis (idxANALYSIS).TAPVERSION || '/'
+            --                                  ||pi_tDEMANDITEMAnalysis (idxANALYSIS).ANACOD || '/'
+            --                                  ||pi_tDEMANDITEMAnalysis (idxANALYSIS).ANATYP || '/'
+            --                                  ||pi_tDEMANDITEMAnalysis (idxANALYSIS).ANAREF || '>'
+            --                                  , LOCATION);
+        END IF;
+      END LOOP; -- pi_tDEMANDITEMAnalysis
+
+      -------------------------------------------------------------------------
+      -- handle demand item related text and links
+      -------------------------------------------------------------------------
+      kmpERPTextPrj.bookDemandItemText(pi_tDemandItemText    => pi_tSOIText
+                                      ,pi_DemandItem         => pi_tTAP(idxTAP)
+                                      ,pio_EC                => pio_EC
+                                      ,pi_AttachRef2TextName => FALSE
+                                      ,pi_NoTextLineConcat   => FALSE);
+
+      -------------------------------------------------------------------------
+      -- handle demand Item pos releated to the current pi_tTAP(idxTAP) -------
+      -------------------------------------------------------------------------
+
+      vIdx := 0;
+      FOR idxTAUP IN 1..pi_tTAUP.COUNT
+      LOOP
+        IF (pi_tTAUP (idxTAUP).AU_NR = pi_tTAP(idxTAP).AU_NR )
+        THEN
+          gloLogPrj.info('=> Sales Order Item Pos pi_tTAUP: <'
+                         || pi_tTAUP (idxTAUP).AU_NR       || '/'
+                         || pi_tTAUP (idxTAUP).TAPVERSION  || '/'
+                         || pi_tTAUP (idxTAUP).UPOS_NR     || '> ERPSubPosNr <'
+                         || pi_tTAUP (idxTAUP).ERPSubPosNr || '>'
+                         , LOCATION);
+
+          vIdx := vIdx + 1;  -- counter of TAUP per TAP
+
+          -- renumber UPOSNR in TAUP
+          -- UPOSNR in TAUP should be an internal unique PES Number per TAP
+          -- TAUP.ERPSUBPOSNR includes the external SAPT_ZSOISCHEDULE.POSNR
+          --   HandleType=INSERT: use idxTAUP for UPOSNR
+          --   HandleType=UPDATE: search for existing UPOSNR of TAPVersionActual
+          --                      or generate a new UPOSNR (MAX+1)
+          vTAUP := pi_tTAUP (idxTAUP);
+          vTAUP.UPOS_NR := L_getUPosNr (pi_TAUP => pi_tTAUP (idxTAUP));
+
+          -- book single TAUP of TAP
+          tabTAUP.ins(pi_Row => vTAUP, pi_Update => TRUE);
+
+          ---------------------------------------------------------------------
+          -- handle demand Item pos characteristics
+          -- releated to the current pi_tTAUP (idxTAUP)
+          ---------------------------------------------------------------------
+          IF vSendSOToOD = gloERPDef.ERPSendSO2OD_NOANDNOTAPVERSION THEN
+            entERPOrder.deleteDemandItemPosChar(pi_Au_Nr       => pi_tTAP(idxTAP).AU_NR
+                                               ,pi_TAPVersion  => pi_tTAP(idxTAP).TAPVersion
+                                               ,pi_UPos_Nr     => vTAUP.UPos_Nr
+                                            );
+          END IF;
+
+          FOR idxSOIPosChar  IN 1..pi_tDEMANDITEMPOSCHAR.COUNT
+          LOOP
+            IF      pi_tDEMANDITEMPOSCHAR(idxSOIPosChar).OrderIDInt = pi_tTAUP(idxTAUP).AU_NR
+                AND pi_tDEMANDITEMPOSCHAR(idxSOIPosChar).TAPVersion = pi_tTAUP(idxTAUP).TAPVersion
+                AND pi_tDEMANDITEMPOSCHAR(idxSOIPosChar).UPOS_NR    = pi_tTAUP(idxTAUP).UPos_NR
+            THEN
+
+              -- change UPOSNR (given from mapping) with real TAUP.UPOSNR
+              vDemandItemPosChar := pi_tDEMANDITEMPOSCHAR(idxSOIPosChar);
+              vDemandItemPosChar.UPos_Nr := vTAUP.UPOS_NR;
+
+
+              -- do not write demand item pos chars if all vuel cols are NULL
+              -- workaround until a DemandItemPosChar generic Char API is doing this
+              IF    vDemandItemPosChar.CVALUE     IS NULL
+                AND vDemandItemPosChar.CVALUEMIN  IS NULL
+                AND vDemandItemPosChar.CVALUEMAX  IS NULL
+                AND vDemandItemPosChar.NVALUE     IS NULL
+                AND vDemandItemPosChar.NVALUEMIN  IS NULL
+                AND vDemandItemPosChar.NVALUEMAX  IS NULL
+                AND vDemandItemPosChar.DVALUE     IS NULL
+                AND vDemandItemPosChar.DVALUEMIN  IS NULL
+                AND vDemandItemPosChar.DVALUEMAX  IS NULL
+              THEN
+                NULL;
+                --gloLogPrj.info('=> DEMANDITEMPOSCHAR: <'       ||
+                --  vDemandItemPosChar.CHARNAME||'>  all value cols are NULL', LOCATION);
+              ELSE
+
+                tabDEMANDITEMPOSCHAR.ins(pi_Row    => vDemandItemPosChar
+                                        ,pi_Update => TRUE);
+
+                --gloLogPrj.info('=> DEMANDITEMPOSCHAR: <'       ||
+                --  vDemandItemPosChar.CHARNAME||'>', LOCATION);
+              END IF; -- check  for NULL in value cols
+            END IF;
+          END LOOP; -- idxSOIPosChar
+
+          --------------------------------------------------------------------
+          -- handle demand item pos related text and links
+          --   vTAUP.UPOSNR includes the PES internal unique Number per TAP
+          --   vTAUP.ERPSUBPOSNR includes the external SAPT_ZSOISCHEDULE.POSNR
+          --------------------------------------------------------------------
+          kmpERPTextPrj.bookDemandItemPosText(
+                          pi_tDemandItemPosText => pi_tSOIScheduleText
+                         ,pi_DemandItemPos      => vTAUP
+                         ,pio_EC                => pio_EC
+                         ,pi_AttachRef2TextName => FALSE
+                         ,pi_NoTextLineConcat   => FALSE
+                         );
+
+        END IF; -- TAUP .AU_NR
+      END LOOP; -- idxTAUP
+
+      IF vIdx = 0 -- in case no TAUP exists for the TAP
+      THEN
+        L_addArtificialSOIPos (pi_TAP             => pi_tTAP(idxTAP)
+                              ,pi_tERPTRANSITCHAR => pi_tERPTRANSITCHAR );
+      END IF;
+
+   ELSIF NVL(vHandleType ,'@') = gloERPUtilsPrj.HANDLETYPE_NOCHANGE
+    THEN
+      gloLogPrj.info ('OrderIdInt <' ||pi_tTAP(idxTAP).AU_NR      ||'> '||
+                      'TAPVersion <' ||pi_tTAP(idxTAP).TAPVERSION ||'>' ||
+                      'Handle Type <'||vHandleType                ||'>' ||
+                      ' No insert in TAP/TAUP for handler type ''NoChange'''
+                      , LOCATION);
+    END IF;  -- vHandleType
+
+    --Project: SESTAO specific changes
+    --call to project specific package for storing additional demand item chars if
+    --the ItemNumber and ReleaseNumber is passed as characteristics
+    SELECT * BULK COLLECT INTO vtDEMANDITEMCHARNew
+        FROM  DEMANDITEMCHAR
+        WHERE ORDERIDINT = pi_tTAP(idxTAP).AU_NR
+          AND TAPVERSION = pi_tTAP(idxTAP).TAPVersion
+        ORDER BY CHARNAME ASC;
+
+    FOR x IN 1..vtDEMANDITEMCHARNew.COUNT
+    LOOP
+      IF vtDEMANDITEMCHARNew(x).CHARNAME = 'PROTOCOLOA2C'
+        OR vtDEMANDITEMCHARNew(x).CHARNAME = 'VERSIONA2C'
+      THEN
+        kmpCopyDemandItemCharPrx.CopyDemandItemChar(pi_tTAP(idxTAP).AU_NR, pi_tTAP(idxTAP).TAPVERSION);
+      END IF;
+    END LOOP;
+    --end of project specific code
+
+  END LOOP; -- idxtTAP
+
+  -- delete not resent text entries for DemandItem and DemandItemPos
+  -- of the previous version
+  kmpERPTextPrj.delDemandTextsNotInActVersion(pi_tDemand        => pi_tDemand
+                                             ,pi_tDemandItem    => pi_tTAP
+                                             ,pi_tDemandItemPos => pi_tTAUP
+                                             ,pi_DelLog         => TRUE -- Default
+                                             ,pio_EC            => pio_EC
+                                             );
+
+  gloLogPrj.traceOUT('', LOCATION);
+
+END L_bookSOIAndSOIPos;  -- ================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_triggerSOIConfSnd4Delete
+--
+-- DESCRIPTION: send SalesOrdItemConfSnd message for deleted SOI
+--
+--   for each entry in global SOIDelete list send a single message
+--
+-- HISTORY:     moer 2020-05-04 created
+--
+-- @param pi_EK   event contect of SalesOrdRcv message
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE L_triggerSOIConfSnd4Delete (pi_EC  IN  ERP_CONTROL%ROWTYPE)
+IS
+  LOCATION  CONSTANT gloLog.typLocation :=
+                            PACKNAME||'L_triggerSOIConfSnd4Delete';
+  vECRcv    ERP_CONTROL%ROWTYPE;
+BEGIN
+  gloLogPrj.traceIN('deleted SOI - Count <'||vgtSOIDelete.COUNT||'>', LOCATION);
+
+  vECRcv := pi_EC;
+
+  FOR vi IN 1..vgtSOIDelete.COUNT
+  LOOP
+    CASE (vgtSOIDelete(vi).Object)
+      -- send SalesOrdItemConfDelete
+      WHEN tabTAP.OBJNAME THEN
+        vECRcv.OrderId     := vgtSOIDelete(vi).OrderId;
+        vECRcv.OrderItemId := vgtSOIDelete(vi).OrderItemId;
+
+        -- hint:
+        -- suppress message is posible with deactivating
+        -- the Action 'SalesOrdItemConfDelete' in table DDSAP_ACTION
+        kmpERPInterfacePOLPrj.sendForSOItemConfDelete(pi_EC => vECRcv);
+
+      -- send SalesOrdConfDelete
+      WHEN tabDEMAND.OBJNAME THEN
+        NULL;
+        -- <<< PRJ-CUSTOMIZE >>>
+        -- in case SOIItemConfDelete should be send also for deleted
+        -- SOs (DEMAND) then the message is to be triggered here.
+        -- Additionally the list vgtSOIDelete must be enhanced
+        -- (e.g. L_bookSODelete for each logically deleted Demand)
+    ELSE
+      gloERR4ERP.raiseERPError(pi_Text => 'Invalid vgtSOIDelete Object <'||
+                                           vgtSOIDelete(vi).Object||'>');
+    END CASE;
+  END LOOP;
+
+  gloLogPrj.traceOut('', LOCATION);
+END L_triggerSOIConfSnd4Delete; -- =========================================
+
+-- =========================================================================
+--
+-- PROCEDURE:    bookSalesOrdRcv
+--
+-- DESCRIPTION:  book into DB according to business process for telegram
+--               SalesOrdRcv
+--
+--               - In delete case try the interface to delete or to close
+--                 releated POs and then set the Demand/DemandItem/DemandItemPos
+--                 as logically deleted
+--                 A message on DemandItem level is to be send as feedback to SAP
+--               - deleted SOIs are collected in a global list vgtSOIDelete.
+--                 For each entry in vgtSOIDelete a SalesOrdItemConfDelete
+--                 message is triggered after SalesOrdRcv is completely handled
+--               - Update Case on Sales Order level cases an overwirte the
+--                 Demand entery, delete the exsting chars /Insert the new chars
+--               - Update on the TAP Version cases an inserting of
+--                 a new version of Demand Item (TAP) including all chars/analysis ..etc
+--                 which are a icluded in the telegram
+--               - If an Update on the TAUP can be not processed form OD or POL
+--                 In this case the new version of TAUP/TAP will be market
+--                 error and the old version still active
+--
+--
+-- HISTORY:      fkayali 2015-09-30 created based on pre-generated code
+--               wf      2017-08-19  added for text handling COM_ERPSIBB-1097
+--
+-- @throws       gloERR4ERP.raiseERPError
+--
+-- =========================================================================
+PROCEDURE bookSalesOrdRcv(
+  pi_tDEMAND                    IN     tabDEMAND.typTabRow
+ ,pi_tDEMANDCHAR                IN     tabDEMANDCHAR.typTabRow
+ ,pi_tDEMANDITEMANALYSIS        IN     tabDEMANDITEMANALYSIS.typTabRow
+ ,pi_tDEMANDITEMCHAR            IN     tabDEMANDITEMCHAR.typTabRow
+ ,pi_tDEMANDITEMPOSCHAR         IN     tabDEMANDITEMPOSCHAR.typTabRow
+ ,pi_tMECHPROP                  IN      kmpERPDefPrj.typTabMECHPROP
+ ,pi_tSOCHAR                    IN     kmpERPDefPrj.typTabSOCHAR
+ ,pi_tSOIANALYSIS               IN     kmpERPDefPrj.typTabSOIANALYSIS
+ ,pi_tSOIMECHPROP               IN     kmpERPDefPrj.typTabSOIMECHPROP
+ ,pi_tSOITEMCHAR                IN     kmpERPDefPrj.typTabSOITEMCHAR
+ ,pi_tSOITEMPOSCHAR             IN     kmpERPDefPrj.typTabSOITEMPOSCHAR
+ ,pi_tTAP                       IN     tabTAP.typTabRow
+ ,pi_tTAUP                      IN     tabTAUP.typTabRow
+ ,pi_tSOTEXT                    IN     kmpERPDefPrj.typTabSOTEXT
+ ,pi_tSOITEXT                   IN     kmpERPDefPrj.typTabSOITEXT
+ ,pi_tSOISCHEDULETEXT           IN     kmpERPDefPrj.typTabSOISCHEDULETEXT
+ ,pi_tERPTRANSITCHAR            IN     kmpERPDefPrj.typTabERPTRANSITCHAR
+ ,pio_EC                        IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'bookSalesOrdRcv';
+
+  vEK               gloDefPrj.typEreigniskontextPrj;
+  vTimestampStart   TIMESTAMP;
+  vHandleType       VARCHAR2(10);
+BEGIN
+  gloLogPrj.traceIn('ControlID <'||pio_EC.ControlId||
+                    '> Action <' ||pio_EC.Action   ||
+                    '> Demand.count <' || pi_tDEMAND.count ||
+                    '> DemandItem.count < ' || pi_tTAP.count ||
+                    '> DemandItemPosition.count <' || pi_tTAUP.count || '>'
+                    , LOCATION);
+
+  IF pi_tDEMAND.Count > 0 THEN
+    vHandleType := pi_tDEMAND(1).USERIDCREATED;
+    gloLogPrj.trace('Handle Type <'||vHandleType||'> ', LOCATION);
+  ELSE
+    gloLogPrj.warn('pi_tDemand structure is empty !! (NO SO inside)', LOCATION);
+  END IF;
+
+  -- Set EC context
+  pio_EC.REFValue := pi_tDEMAND(1).ORDERID;
+  pio_EC.RefName  :='SalesOrder';
+
+  -- fill event context for booking
+  vEK := NULL;
+  vEK.Subsystem       := pio_EC.SubSystem;
+  vEK.SubsystemId     := pio_EC.MsgId;
+  vEK.Ausloeser       := pio_EC.MessageType;
+  vEK.Bemerkung       := 'MsgId='|| pio_EC.MsgId ||' '|| pio_EC.Action;
+
+  vTimestampStart := CURRENT_TIMESTAMP; -- set timestamp for start processing
+
+  -- list of deleted SO/SOI for confirmation message
+  vgtSOIDelete.DELETE;
+
+  -- handle Delete Case
+  -- ------------------
+
+  IF NVL(vHandleType ,'@') IN (gloERPUtilsPrj.HANDLETYPE_DELETE       -- DELETE
+                              ,gloERPUtilsPrj.HANDLETYPE_CLOSE)       -- CLOSE
+  THEN
+    L_bookSODelete (pi_tDEMAND => pi_tDEMAND,
+                    pi_EK      => vEK,
+                    pio_EC     => pio_EC);
+
+ -- handle Insert/Update case
+ -- ---------------------------------------
+  ELSIF NVL(vHandleType ,'@') IN (gloERPUtilsPrj.HANDLETYPE_NEW
+                                 ,gloERPUtilsPrj.HANDLETYPE_UPDATE)
+  THEN
+    L_bookSO (pi_tDEMAND      => pi_tDEMAND
+             ,pi_tDEMANDCHAR  => pi_tDEMANDCHAR
+             ,pi_tSOText      => pi_tSOText
+             ,pi_EK           => vEK
+             ,pio_EC          => pio_EC);
+
+    L_bookSOIAndSOIPos (pi_tDEMAND                => pi_tDEMAND
+                       ,pi_tTAP                   => pi_tTAP
+                       ,pi_tDEMANDITEMANALYSIS    => pi_tDEMANDITEMANALYSIS
+                       ,pi_tDEMANDITEMCHAR        => pi_tDEMANDITEMCHAR
+                       ,pi_tTAUP                  => pi_tTAUP
+                       ,pi_tDEMANDITEMPOSCHAR     => pi_tDEMANDITEMPOSCHAR
+                       ,pi_tSOITEXT               => pi_tSOITEXT
+                       ,pi_tSOISCHEDULETEXT       => pi_tSOISCHEDULETEXT
+                       ,pi_tERPTRANSITCHAR        => pi_tERPTRANSITCHAR
+                       ,pi_EK                     => vEK
+                       ,pio_EC                    => pio_EC
+                       );
+
+
+    -- Freeuse2/3 columns are used  for setting TlgInfo within ARB
+    pio_EC.FreeUse2 := 'ORDER ID <' || pi_tDEMAND(1).ORDERID || '>';
+    pio_EC.FreeUse3 := NULL;
+
+  ELSIF NVL(vHandleType ,'@') = gloERPUtilsPrj.HANDLETYPE_NOCHANGE  -- COM_ERPSIBB-1521/1522
+  THEN
+     -- set search info for no change to identify this use case
+     -- e.g. for postTlgReceive handling
+     pio_EC.SEARCHINFO := vHandleType;
+
+     gloLogPrj.info('SAP provides function code <'|| vHandleType ||'>  '||
+                    'for no change - message is stored in intermediate tables only'
+                    ,LOCATION);
+
+  END IF;  -- HANDLETYPE
+
+  pio_EC.OrderId := pi_tDEMAND(1).ORDERID;
+  IF pi_tTAP.COUNT = 1
+  THEN
+    pio_EC.OrderIdInt       := pi_tTAP(1).AU_NR;
+    pio_EC.OrderItemId      := pi_tTAP(1).OrderItemId;
+    pio_EC.OrderItemVersion := pi_tTAP(1).TAPVersion;
+  END IF;
+  pio_EC.Subsystem   := vEK.Subsystem;
+  pio_EC.SubsystemId := vEK.SubsystemId;
+
+  -- update ERP_CONTROL
+  tabERP_CONTROL.upd(pio_EC);
+
+  gloLogPrj.traceOut('total processing time: '||
+      gloERPUtils.getDiffTimeStr(vTimeSTampStart, CURRENT_TIMESTAMP), LOCATION);
+
+  -- --------------------------------------------------------------------
+  -- trigger confirmation message for each entry in global SOIDelete list
+  -- --------------------------------------------------------------------
+  IF vgtSOIDelete.COUNT > 0
+  THEN
+    -- hint:
+    -- suppressing message is posible with deactivating
+    -- the Action 'SalesOrdItemConfDelete' in table DDSAP_ACTION
+    L_triggerSOIConfSnd4Delete (pi_EC => pio_EC);
+  END IF;
+
+END bookSalesOrdRcv; -- ====================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:    errorSalesOrdRcv
+--
+-- DESCRIPTION:  error handling for telegram SalesOrdRcv (optional)
+--               can be called by Glo_HandlerList configuration to
+--               - ContextName = 'ERP'
+--               - HandlerType = 'postTlgReceiveError'
+--
+-- HISTORY:      ERP_SIBBNEXTRELEASE 2015-09-21 17:25 generated pre-code -- <<< SIBB-CUSTOMIZE >>>
+--
+-- @param        generated
+--
+-- @throws       none
+--
+-- =========================================================================
+PROCEDURE errorSalesOrdRcv(
+  pio_EC            IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'errorSalesOrdRcv';
+  vtSAPT_ZSALESORDER   tabSAPT_ZSALESORDER.typTabRow;
+BEGIN
+  gloLogPrj.err('error to ControlId <'||pio_EC.ControlId||
+                '> Action <' ||pio_EC.Action   ||
+                '>:' ||pio_EC.ErrorInfo , LOCATION);
+
+  -- get values from  SAPT_CLASSRCV
+  SELECT * BULK COLLECT INTO vtSAPT_ZSALESORDER
+    FROM SAPT_ZSALESORDER
+   WHERE ControlId = pio_EC.ControlId;
+
+  -- set the ATTR2/3 of TlgInfo via EC.FreeUse2/3
+  FOR vi IN 1..vtSAPT_ZSALESORDER.COUNT
+  LOOP
+    pio_EC.FreeUse2 := 'OrderId/OrderKind: '||vtSAPT_ZSALESORDER(vi).VBELN||
+                                         '/'||vtSAPT_ZSALESORDER(vi).AUART;
+    pio_EC.FreeUse3 := 'CustomerId: '       ||vtSAPT_ZSALESORDER(vi).KUNNR;
+    EXIT; -- first one is good enough
+  END LOOP;
+
+  gloERPUtilsPrj.setTlgInfo4EC(pio_EC, pi_Overwrite => TRUE);
+
+  gloLogPrj.traceOut(' ', LOCATION);
+
+END errorSalesOrdRcv; -- ===================================================
+
+-- ============================================================================
+--
+-- PROCEDURE:    processSOItemChar
+--
+-- DESCRIPTION:  sets the characteristics of all sales order items
+--               into related table structures
+--
+--               1. check mandatory fields which are configured in table
+--                  DDSAP_ATTR (FlagIsMandatory=Y)
+--               2. validating: get a valid PO Header Char List and
+--                  write invalid Chars to ERP_ATTRERROR and
+--                  reduce pi_tSOItemChar to the valid characteristics
+--               3. process characteristics into TAP (sales order item)
+--               4. process characteristics into DemandItemChar (sales order item char)
+--               5. process characteristics into DemandItemAnalysis (sales order item analysis)
+--
+-- PRECONDITION: DDSAP_ATTR configuration for Objname used  to handle characteristics
+--               e.g. <SAPSOICHAR> for steps 3,4  <SAPSOIANALYSIS> for step 5 if applicable
+--
+--               CharKey settings expected:
+--               CharkeyPart1 = Order ID internal (AU_NR)
+--               CharkeyPart2 = TAPVERSION
+--
+--
+-- HISTORY:     fkayali 2015-10-06 created
+--
+-- @param pi_ObjName              object name used with processing
+-- @param pi_CharKey              sales order item char key reference of the characteristics to be processed
+-- @param pi_tSOItemChar          table of sales order item characteristics
+-- @param pio_TAP                 Sales order items  filled by the message
+-- @param pio_tDemandItemChar     table of name value pairs to sales order item filled by the message
+-- @param pio_DemandItemAnalysis  PO target analysis data
+-- @param pio_EC                  ERP_Control entry used with this message
+--
+-- @throws gloERR4ERP.ERPMsgVerifyError
+--         - on invalid characteristics
+--==========================================================================
+ PROCEDURE processSOItemChar(
+  pi_ObjName               IN            DDSAP_ATTR.OBJNAME%TYPE
+ ,pi_tSOItemChar           IN            entERPChar.typTabERPChar
+ ,pio_tTAP                  IN OUT        tabTAP.typTabRow
+ ,pio_tDemandItemChar      IN OUT        tabDemandItemChar.typTabRow
+ ,pio_tDemandItemAnalysis  IN OUT        tabDemandItemAnalysis.typTabRow
+ ,pio_EC                   IN OUT NOCOPY ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'processSOItemChar';
+  vCharKey            entERPChar.typCharKey;
+
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  -- process chars for every Taps
+
+  FOR vi IN 1..pio_tTAP.COUNT
+  LOOP
+    gloLogPrj.trace('=> process Demand Item : <'||pio_tTAP(vi).AU_NR || '/' ||
+    pio_tTAP(vi).TAPVERSION ||'>', LOCATION);
+
+    vCharKey := entERPChar.setCharKey(pi_CharKeyPart1 => pio_tTAP(vi).AU_NR
+                                    ,pi_CharKeyPart2 => pio_tTAP(vi).TAPVERSION
+                                   );
+    kmpERPCharPrj.processSOItemCharDown(
+                             pi_ObjName              => pi_ObjName
+                            ,pi_CharKey              => vCharKey
+                            ,pi_tSOItemChar          => pi_tSOItemChar
+                            ,pio_TAP                 => pio_tTAP(vi)
+                            ,pio_tDemandItemChar     => pio_tDemandItemChar
+                            ,pio_tDemandItemAnalysis => pio_tDemandItemAnalysis
+                            ,pio_EC                  => pio_EC
+                           );
+
+  END LOOP;
+
+  gloLogPrj.traceOut(' ', LOCATION);
+
+END processSOItemChar; -- =====================================================
+
+
+-- =========================================================================
+--
+-- FUNCTION:    L_getTabversion4MechProp
+--
+-- DESCRIPTION: determinate the TapVersion of the Demand Item
+--              for Mechanical property using TAP table.
+--
+--
+--
+-- HISTORY:     fkayali 2015-11-24 created
+--
+-- @param pi_MechProp  Description for parameter pi_Par1
+-- @param pi_tTAP  Description for parameter pi_Par2
+-- @return         Description of return value
+--
+-- @throws none
+--
+-- =========================================================================
+FUNCTION L_getTabversion4MechProp (
+ pi_MechProp                IN  kmpERPDefPrj.typMechProp
+,pi_tTAP                    IN  tabTAP.typTabRow)
+ RETURN TAP.TAPVERSION%TYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_getTabversion4MechProp';
+  vTapVersion TAP.TAPVERSION%TYPE := 1;
+BEGIN
+  FOR vi in 1..pi_tTAP.count
+  LOOP
+    IF pi_tTAP(vi). AU_NR = pi_MechProp.AU_NR
+    THEN
+      vTapVersion := pi_tTAP(vi).TAPVERSION;
+    END IF;
+  END LOOP;
+  RETURN vTapVersion;
+
+
+END L_getTabversion4MechProp; --===============================================
+-- ============================================================================
+--
+-- PROCEDURE:    processSOIMechPropChar
+--
+-- DESCRIPTION:  sets the characteristics of the sales order items Michanical proprty group
+--               into related table structures
+--
+--               1. check mandatory fields which are configured in table
+--                  DDSAP_ATTR (FlagIsMandatory=Y)
+--               2. validating: get a valid PO Header Char List and
+--                  write invalid Chars to ERP_ATTRERROR and
+--                  reduce pi_tSOItemChar to the valid characteristics
+--               3. process characteristics into TAP (sales order item)
+--               4. process characteristics into DemandItemChar
+--                  (sales order item mechanical property char)
+--
+-- PRECONDITION: DDSAP_ATTR configuration for Objname used  to handle characteristics
+--               e.g. <SAPSOIMECHPROP> for steps 3,4
+--
+--               CharKey settings expected:
+--               CharkeyPart1 = Order ID internal (AU_NR)
+--               CharkeyPart2 = TAPVERSION
+--
+--
+-- HISTORY:     fkayali 2015-10-06 created
+--
+-- @param pi_ObjName              object name used with processing
+-- @param pi_MechProp             table of mecanical property groups
+-- @param pio_TAP                 Sales order items  filled by the message
+-- @param pio_tDemandItemChar     table of name value pairs to sales order item filled by the message
+-- @param pio_DemandItemAnalysis  PO target analysis data
+-- @param pio_EC                  ERP_Control entry used with this message
+--
+-- @throws gloERR4ERP.ERPMsgVerifyError
+--         - on invalid characteristics
+--==========================================================================
+ PROCEDURE processSOIMechPropChar(
+  pi_ObjName               IN            DDSAP_ATTR.OBJNAME%TYPE
+ ,pi_tSOItemChar           IN            entERPChar.typTabERPChar
+ ,pi_MechProp              IN            kmpERPDefPrj.typTabMechProp
+ ,pio_tTAP                 IN OUT        tabTAP.typTabRow
+ ,pio_tDemandItemChar      IN OUT        tabDemandItemChar.typTabRow
+ ,pio_tDemandItemAnalysis  IN OUT        tabDemandItemAnalysis.typTabRow
+ ,pio_EC                   IN OUT NOCOPY ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'processSOIMechPropChar';
+  vCharKey            entERPChar.typCharKey;
+  vMechProp           kmpERPDefPrj.typTabMechProp := pi_MechProp;
+--  vTapVersion         TAP.TAPVERSION%TYPE;
+
+BEGIN
+  gloERPUtils.logSepLine(LOCATION);
+  gloLogPrj.traceIn('pi_ObjName <'       ||pi_ObjName        ||'> '||
+                    'pi_MechProp.COUNT <'||pi_MechProp.COUNT ||'>', LOCATION);
+
+  L_ExtendMechProp4SOItemChar (pi_tSOItemChar, vMechProp);
+
+  -- process chars for every Taps
+
+  FOR viT IN 1..pio_tTAP.COUNT
+  LOOP
+
+    gloLogPrj.trace('TAP   <'||pio_tTAP(viT).AU_NR||'/'||pio_tTAP(viT).TapVersion ||'>' , LOCATION);
+    FOR vi IN 1..vMechProp.COUNT
+    LOOP
+
+      gloLogPrj.trace('MProp <'||vMechProp(vi).AU_NR||'/'||vMechProp(vi).TapVersion ||'>' , LOCATION);
+
+      IF     vMechProp(vi).AU_NR       = pio_tTAP(viT).AU_NR
+         AND vMechProp(vi).TapVersion  = pio_tTAP(viT).TapVersion
+      THEN
+
+--      vTapVersion := L_getTabversion4MechProp ( pi_MechProp => pi_MechProp(vi)
+--                                               ,pi_tTAP => pio_tTAP);
+        gloLogPrj.trace(vi||' => process Demand Item Mech Prop: <'||
+                        vMechProp(vi).AU_NR      || '/' ||
+                        vMechProp(vi).TapVersion || '/' ||
+                        vMechProp(vi).GroupRef   || '/' ||
+                        vMechProp(vi).GroupRefNr || '>', LOCATION);
+
+
+        vCharKey := entERPChar.setCharKey(
+           pi_CharKeyPart1 => vMechProp(vi).AU_NR
+          ,pi_CharKeyPart2 => vMechProp(vi).TapVersion
+          ,pi_CharKeyPart3 => vMechProp(vi).GroupRef      -- TESTNAME
+          ,pi_CharKeyPart4 => vMechProp(vi).GroupRefNr);  -- TESTNR
+
+        kmpERPCharPrj.processSOItemCharDown(
+                                 pi_ObjName              => pi_ObjName
+                                ,pi_CharKey              => vCharKey
+                                ,pi_tSOItemChar          => pi_tSOItemChar
+                                ,pio_TAP                 => pio_tTAP(viT)
+                                ,pio_tDemandItemChar     => pio_tDemandItemChar
+                                ,pio_tDemandItemAnalysis => pio_tDemandItemAnalysis
+                                ,pio_EC                  => pio_EC
+                                ,pi_IsMechProp           => TRUE
+                               );
+      END IF; -- TAP PK
+    END LOOP;
+  END LOOP; -- TAP
+
+  gloERPUtils.logSepLine(LOCATION);
+  gloERPUtils.logSepLine(LOCATION);
+
+  gloLogPrj.traceOut(' ', LOCATION);
+
+END processSOIMechPropChar; -- ================================================
+
+-- ============================================================================
+--
+-- PROCEDURE:    processSOChar
+--
+-- DESCRIPTION:  sets the characteristics of al sales order characteristics
+--               into related table structures
+--
+--               1. check mandatory fields which are configured in table
+--                  DDSAP_ATTR (FlagIsMandatory=Y)
+--               2. validating: get a valid PO Header Char List and
+--                  write invalid Chars to ERP_ATTRERROR and
+--                  reduce pi_tSOItemChar to the valid characteristics
+--               3. process characteristics into Demand (sales order )
+--               4. process characteristics into DemandChar (sales order char)
+--
+-- PRECONDITION: DDSAP_ATTR configuration for Objname used  to handle characteristics
+--               e.g. <SAPSOCHAR> for steps 3,4
+--
+--               CharKey settings expected:
+--               CharkeyPart1 = Order ID internal (AU_NR)
+--
+--
+-- HISTORY:     fkayali 2015-10-07 created
+--
+-- @param pi_ObjName              object name used with processing
+-- @param pi_CharKey              sales order item char key reference of the characteristics to be processed
+-- @param pi_tSOChar              table of sales order item characteristics
+-- @param pio_Demand              Sales order item  filled by the message
+-- @param pio_tDemandItemChar     table of name value pairs to sales order item filled by the message
+-- @param pio_EC                  ERP_Control entry used with this message
+--
+-- @throws gloERR4ERP.ERPMsgVerifyError
+--         - on invalid characteristics
+--==========================================================================
+
+PROCEDURE processSOChar(
+  pi_ObjName               IN            DDSAP_ATTR.OBJNAME%TYPE
+ ,pi_tSOChar               IN            entERPChar.typTabERPChar
+ ,pio_tDemand              IN OUT        tabDEMAND.typtabRow
+ ,pio_tDemandChar          IN OUT        tabDemandChar.typTabRow
+ ,pio_EC                   IN OUT NOCOPY ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'processSOChar';
+  vCharKey            entERPChar.typCharKey;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  -- process chars for every Taps
+
+  FOR vi IN 1..pio_tDemand.COUNT
+  LOOP
+    gloLogPrj.trace('=> process Demand  : <'||pio_tDemand(vi).ORDERID || '>', LOCATION);
+
+    vCharKey := entERPChar.setCharKey( pi_CharKeyPart1 =>  pio_tDemand(vi).orderId);
+    kmpERPCharPrj.processSOCharDown(pi_ObjName              => pi_ObjName
+                                   ,pi_CharKey              => vCharKey
+                                   ,pi_tSOChar              => pi_tSOChar
+                                   ,pio_DEMAND              => pio_tDEMAND(vi)
+                                   ,pio_tDemandChar         => pio_tDemandChar
+                                   ,pio_EC                  => pio_EC
+                                  );
+  END LOOP;
+
+  gloLogPrj.traceOut(' ', LOCATION);
+
+END processSOChar; -- =========================================================
+
+-- ============================================================================
+--
+-- PROCEDURE:    processSOItemPosChar
+--
+-- DESCRIPTION:  sets the characteristics of all sales order item positions into related table structures
+--
+--               1. check mandatory fields which are configured in table
+--                  DDSAP_ATTR (FlagIsMandatory=Y)
+--               2. validating: get a valid PO Header Char List and
+--                  write invalid Chars to ERP_ATTRERROR and
+--                  reduce pi_tSOItemPosChar to the valid characteristics
+--               3. process characteristics into TAUP (sales order item position)
+--               4. process characteristics into DemandItemPosChar (sales order item pos char)
+--
+-- PRECONDITION: DDSAP_ATTR configuration for Objname used to handle characteristics
+--               e.g. <SAPSOIPosCHAR> for steps 3,4
+--
+--               CharKey settings expected:
+--               CharkeyPart1 = Order ID internal (AU_NR)
+--               CharkeyPart2 = TAPVERSION
+--               CharkeyPart3 = PosNr
+--
+--
+-- HISTORY:     fkayali 2015-10-07 created
+--
+-- @param pi_ObjName              object name used with processing
+-- @param pi_CharKey              sales order item char key reference of the characteristics to be processed
+-- @param pi_tSOItemPosChar       table of sales order item position characteristics
+-- @param pio_TAUP                Sales order item  filled by the message
+-- @param pio_tDemandItemPosChar  table of name value pairs to sales order item filled by the message
+-- @param pio_EC                  ERP_Control entry used with this message
+--
+-- @throws gloERR4ERP.ERPMsgVerifyError
+--         - on invalid characteristics
+--==========================================================================
+PROCEDURE processSOItemPosChar(
+  pi_ObjName               IN            DDSAP_ATTR.OBJNAME%TYPE
+ ,pi_tSOItemPosChar        IN            entERPChar.typTabERPChar
+ ,pio_tTAUP                IN OUT       tabTAUP.typTabRow
+ ,pio_tDemandItemPosChar   IN OUT        tabDemandItemPosChar.typTabRow
+ ,pio_EC                   IN OUT NOCOPY ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'processSOItemPosChar';
+  vCharKey            entERPChar.typCharKey;
+
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  -- process chars for every Taup
+
+  FOR vi IN 1..pio_tTAUP.COUNT
+  LOOP
+    gloLogPrj.trace('=> process Demand Item Position : <'||pio_tTAUP(vi).AU_NR
+    || '/' || pio_tTAUP(vi).TAPVERSION ||  '/' || pio_tTAUP(vi).UPOS_NR || '>'
+    , LOCATION);
+
+    vCharKey :=  entERPChar.setCharKey( pi_CharKeyPart1 => pio_tTAUP(vi).AU_NR
+                                       ,pi_CharKeyPart2 => pio_tTAUP(vi).TAPVERSION
+                                       ,pi_CharKeyPart3 => pio_tTAUP(vi).UPOS_NR );
+    kmpERPCharPrj.processSOItemPosCharDown(
+                                  pi_ObjName              => pi_ObjName
+                                 ,pi_CharKey              => vCharKey
+                                 ,pi_tSOItemPosChar       => pi_tSOItemPosChar
+                                 ,pio_TAUP                => pio_tTAUP(vi)
+                                 ,pio_tDemandItemPosChar  => pio_tDemandItemPosChar
+                                 ,pio_EC                  => pio_EC
+                                  );
+  END LOOP;
+
+  gloLogPrj.traceOut(' ', LOCATION);
+
+END processSOItemPosChar; -- =================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   processToDemandItemAnalysis
+--
+-- DESCRIPTION: processing of characteristics into DemandItemAnalysis table.
+--
+--              4 types of chemistry sets are supported:
+--
+--              ERPChar.NVALUEMIN: used for entAnalysis.ANA_REF_MIN
+--              ERPChar.NVALUEAIM: used for entAnalysis.ANA_REF_AIM
+--              ERPChar.NVALUEMAX: used for entAnalysis.ANA_REF_MAX
+--              ERPChar.NVALUEAVG: used for ANA REF = 'AVG'
+--
+--              A set of chemistry darta is written only if one value  defined
+--              for a set  is NOT NULL. E.g. A DemandItemAnalysis for
+--              ANA_REF_MAX is returned only if at least one value in the
+--              provided ERPCharstructure as  NVALUEMAX  is NOT NULL.
+--
+--              IF no Chemistry data are provided the pio_tDemandItemAnalysis
+--              is returned empty.
+--
+--              IF just one of the 4 sets is provided, pio_tDemandItemAnalysis
+--              is returned with one entry.
+--
+--              For all chemistry values a provided value = 0 is taken as a valid value.
+--
+--
+-- PRECONDITION: For DemandItemAnalysis primary key  for sales order item:
+--               DemandItemAnalysis.OrderIdInt = position 1 of the CharKey
+--               DemandItemAnalysis.TAPVersion = position 2 of the CharKey
+--
+--
+-- @param pi_DDSAPAttr     DDSAP_ATTR row entry mapping configuration for dynamic sql
+-- @param pi_Char          ERP char structure containing the values to be added
+-- @param pio_tDItemAnalysis table of DemandItemANALYSIS structures
+--
+--
+-- HISTORY:     fkayali 2015-10-12 created
+--
+--
+-- @param pi_ObjName           object name used with processing
+-- @param pi_tChar             general characteristics list containing the analysis characteristics
+-- @param pio_tTAP             Sales order item  filled by the message
+-- @param pio_tDItemAnalysis   Array of PO chemistry structures, filled entries are
+-- @param pio_EC               ERP_Control entry used with this message
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE processToDemandItemAnalysis (
+  pi_ObjName               IN            DDSAP_ATTR.OBJNAME%TYPE
+ ,pi_tChar                 IN            entERPChar.typTabERPChar
+ ,pio_tTAP                  IN OUT        tabTAP.typTabRow
+ ,pio_tDemandItemAnalysis  IN OUT NOCOPY tabDemandItemAnalysis.typTabRow
+ ,pio_EC                   IN OUT NOCOPY ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'processToDemandItemAnalysis';
+  vAttrErrInit  ERP_ATTRERROR%ROWTYPE;
+  vtDDSAP_ATTR  tabDDSAP_ATTR.typTabRow;
+  vErrorOccurred      BOOLEAN := FALSE;
+  vErrorOccurredSAV   BOOLEAN := FALSE;
+  vCharKey            entERPChar.typCharKey;
+
+BEGIN
+
+  -- -----------------------------------------------------------------------
+  -- get Attribute list from DDSAP_ATTR for processing characteristics
+  -- -----------------------------------------------------------------------
+  entDDSAP_ATTR.getDDSAPAttr2Obj(pi_ObjName     => pi_ObjName
+                                ,po_tDDSAP_ATTR => vtDDSAP_ATTR);
+
+  FOR vi IN 1..pio_tTAP.COUNT
+  LOOP
+    gloLogPrj.trace('=> process Demand Item : <'||pio_tTAP(vi).AU_NR || '/' || pio_tTAP(vi).TAPVERSION ||'>', LOCATION);
+
+    -- -----------------------------------------------------------------------
+    -- init ERP_AttrError
+    -- -----------------------------------------------------------------------
+    entERP_ATTRError.fill2EC(pio_EC, vAttrErrInit);
+    vAttrErrInit.ObjName     := pi_ObjName;
+    --vAttrErrInit.Remark      := pi_CharRef;
+    vAttrErrInit.FREEUSE1 := 'OrderIdInt (AU_NR)='|| pio_tTAP(vi).AU_NR;
+    vAttrErrInit.FREEUSE2 := 'TAPVersion='|| pio_tTAP(vi).TAPVersion;
+
+    ---------------------------------------------------------------------------
+    -- Process to demand Item Analysis
+    ---------------------------------------------------------------------------
+    vCharKey :=  entERPChar.setCharKey(pi_CharKeyPart1 => pio_tTAP(vi).AU_NR
+                                      ,pi_CharKeyPart2 => pio_tTAP(vi).TAPVERSION);
+
+
+    kmpERPChar.processToDemandItemAnalysis (
+                       pi_CharKey              =>  vCharKey
+                      ,pi_tChar                => pi_tChar
+                      ,pi_tDDSAPAttr           => vtDDSAP_ATTR
+                      ,pi_AttrErrInit          => vAttrErrInit
+                      ,po_ErrorOccurred        => vErrorOccurred
+                      ,pio_tDemandItemAnalysis => pio_tDemandItemAnalysis
+                      );
+   IF vErrorOccurred
+   THEN
+     vErrorOccurredSAV := vErrorOccurred;
+     vErrorOccurred    := FALSE;
+   END IF;
+
+  END LOOP;
+
+  -- --------------------------------------------------------------------------
+  -- check and raise if error occurred
+  -- --------------------------------------------------------------------------
+
+  entERP_AttrError.raise4AttrError(pi_ErrorOccurred => vErrorOccurredSAV);
+
+END processToDemandItemAnalysis;
+
+-- =========================================================================
+--
+-- PROCEDURE:    postSalesOrdRcv
+--
+-- DESCRIPTION:  post handling for telegram SalesOrdRcv (optional)
+--               can be called by Glo_HandlerList configuration to
+--               - ContextName = 'ERP'
+--               - HandlerType = 'postTlgReceive'
+--
+-- HISTORY:      ERP_SIBBNEXTRELEASE 2016-10-18  generated pre-code
+-- @param        generated
+--
+-- @throws       none
+--
+-- =========================================================================
+PROCEDURE postSalesOrdRcv(
+  pio_EC            IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'postSalesOrdRcv';
+
+BEGIN
+  gloLogPrj.traceIn('ControlId <'||pio_EC.ControlId||
+                    '> Action <' ||pio_EC.Action   ||'>', LOCATION);
+
+
+  --  <<< SIBB-CUSTOMIZE >>> project specific post handling of business process
+  -- delete these lines when customizing had been done
+
+  gloLogPrj.trace('post processing to ControlId <'||pio_EC.ControlId||
+                  '> Action <' ||pio_EC.Action    ||'>', LOCATION);
+
+  gloLogPrj.traceOut(' ', LOCATION);
+
+END postSalesOrdRcv; -- ====================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:    errorInfoSendSalesOrdRcv
+--
+-- DESCRIPTION:  sending error Information telegram to SAP in case of error
+--               in processing SalesOrdRcv (optional)
+--               can be called by Glo_HandlerList configuration to
+--               - ContextName = 'ERP'
+--               - HandlerType = 'postTlgReceiveError'
+--               - Condition    = {pio_EC.MESSAGETYPE}='SalesOrdRcv'
+--
+-- HISTORY:      fkayli  2017-08-24  created
+--
+-- @param
+-- @param pio_EC                  ERP_Control entry used with this message
+--
+-- @throws       none
+--
+-- =========================================================================
+PROCEDURE errorInfoSendSalesOrdRcv(
+  pio_EC            IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'errorInfoSendSalesOrdRcv';
+  vtSAPT_ZSALESORDITEM   tabSAPT_ZSALESORDITEM.typTabRow;
+  vEC           ERP_CONTROL%ROWTYPE;
+BEGIN
+  gloLogPrj.err('error to ControlId <'||pio_EC.ControlId||
+                '> Action <' ||pio_EC.Action   ||
+                '>:' ||pio_EC.ErrorInfo , LOCATION);
+
+
+  -- get values from  vtSAPT_ZSALESORDITEM
+  SELECT * BULK COLLECT INTO vtSAPT_ZSALESORDITEM
+    FROM SAPT_ZSALESORDITEM
+   WHERE ControlId = pio_EC.ControlId;
+
+  -- set the ATTR2/3 of TlgInfo via EC.FreeUse2/3
+  FOR vi IN 1..vtSAPT_ZSALESORDITEM.COUNT
+  LOOP
+     gloLogPrj.trace('send SOItemError for OrderId/OrderStepId: <'||
+                                          vtSAPT_ZSALESORDITEM(vi).VBELN || '/'||
+                                          vtSAPT_ZSALESORDITEM(vi).POSNR || '>'
+                                                , LOCATION);
+    -- trigger the message
+    ----------------------
+    entERP_CONTROL.init4ActionSend(pi_Action => GLODEFERPPRJ.ACTION_SOItemProcessErrorInfo
+                                  ,po_EC     => vEC);
+
+
+    vEC.OrderId      := vtSAPT_ZSALESORDITEM(vi).VBELN;
+    vEC.OrderItemId  := vtSAPT_ZSALESORDITEM(vi).POSNR;
+    vEC.ErrorInfo    := pio_EC.ErrorInfo;
+
+    vEC.FreeUse2     := 'OrderId/OrderStepId: ' ||
+                                       vtSAPT_ZSALESORDITEM(vi).VBELN || '/'||
+                                       vtSAPT_ZSALESORDITEM(vi).POSNR;
+    vEC.FreeUse3     := pio_EC.FreeUse3;
+    -- vEC.ERPINFO
+    -- vEC.REFVALUE
+    -- vEC.REFNAME
+    tabERP_Control.ins(vEC);
+
+    -- trigger with IPC
+    kmpERPcontrol.callSendToERP(pio_EC          => vEC);
+  END LOOP;
+
+
+  gloLogPrj.traceOut(' ', LOCATION);
+
+END errorInfoSendSalesOrdRcv; -- ===============================================
+-- ===========================================================================
+--
+-- PROCEDURE:   addPOType4SOI
+--
+-- DESCRIPTION: Add PO type of the sales order item to its characteristics.
+--
+-- HISTORY:     parul 2019-01-16 created
+--
+-- @param pi_tTAP          Sales order item filled by the message
+-- @param pio_tSOItemChar  contains the name value pairs to sales order item filled by the message
+--
+-- ===========================================================================
+PROCEDURE addPOType4SOI (
+  pi_tTAP         IN      tabTAP.typTabRow,
+  pio_tSOItemChar IN OUT  kmpERPDefPrj.typTabSOITEMCHAR)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'addPO_Type4SOI';
+BEGIN
+  FOR vi IN 1..pi_tTAP.count LOOP
+    entERPChar.addSingleChar (
+                     pi_TableName => tabSAPT_ZSALESORDITEMCHAR.OBJNAME,
+                     pi_CharKey   => entERPChar.setCharKey(
+                                         pi_CharKeyPart1 => entERPOrder.createInternalOrderId(pi_OrderId => pi_tTAP(vi).ORDERID, pi_OrderItemId => pi_tTAP(vi).ORDERITEMID)
+                                        ,pi_CharKeyPart2 => entERPOrderPrj.getUsedTAPVersion (pi_tTAP, entERPOrder.createInternalOrderId(pi_OrderId => pi_tTAP(vi).ORDERID, pi_OrderItemId => pi_tTAP(vi).ORDERITEMID))),
+                     pi_CharName  => ORDERTYPE_SEND_OD,
+                     pi_CValue    => entERPOrderPrj.getPOType2OrderType(pi_tTAP(vi).ORDERTYPE),
+                     pi_NValue    => NULL,
+                     pio_tChar    => pio_tSOItemChar);
+  END LOOP;
+END;
+
+-- =========================================================================
+END kmpSAPSDSalesOrdRcvPrj;
+

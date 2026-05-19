@@ -1,0 +1,97 @@
+CREATE OR REPLACE PACKAGE BODY
+entMatWeightPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     entMatWeightPrx
+--
+-- DESCRIPTION: Business Logic for action ID VALIDATEWEIGHT
+--
+-- HISTORY:     MAH 2023-06-08 created
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'entMatWeightPrx.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+-- =========================================================================
+--
+-- PROCEDURE:     ProcessWeightSelected
+--
+-- DESCRIPTION:   Generic action for action id VALIDATEWEIGHT
+--
+-- HISTORY:       MAH  2023-06-08 Created
+--
+-- @param pi_DlgContext        dialog context -> see comment to TypRDlgContext4Metals
+--
+-- @throws none
+-- @throws gloErr4<SYSTEM>.<ExceptionName>
+--          <edit description for exception here>
+--
+-- =========================================================================
+PROCEDURE ProcessWeightSelected (
+	pio_MatPrjRec      IN OUT  gloDefPrj.TypMatprjRec,
+	pio_EK             IN OUT  gloDefPrj.typEreigniskontextPrj)
+IS
+	LOCATION CONSTANT gloLog.typLocation := PACKNAME||'ProcessWeightSelected';	
+BEGIN
+	gloLogPRJ.TraceIn('ME_ID' || pio_MatPrjRec.vMat.ME_ID, LOCATION);	
+
+	pio_MatPrjRec.vMat.XCOMMERCIALWEIGHT := pio_MatPrjRec.vMat.XPROCESSWEIGHT;
+  
+   	pio_EK.fa_nr := pio_MatPrjRec.vMat.fa_nr;
+    pio_EK.ag_id := pio_MatPrjRec.vMat.ag_id;
+    kmpPES.MatAenderung(pio_MatPrjRec, pio_EK);	
+
+	entMatFehlerPrx.settleDefect (
+		pio_MatPrjRec     => pio_MatPrjRec,
+		pi_DefectType     => entMatFehlerPrx.DEFECTTYPE_INVALIDCOMMERCIALWEIGHT,
+		pio_EK            => pio_EK
+	);
+gloLogPrj.traceOut(' ', LOCATION);
+END;
+-- =========================================================================
+--
+-- PROCEDURE:     CommercialWeightSelected
+--
+-- DESCRIPTION:   Generic action for action id VALIDATEWEIGHT
+--
+-- HISTORY:       MAH  2023-06-08 Created
+--
+-- @param pi_DlgContext        dialog context -> see comment to TypRDlgContext4Metals
+--
+-- @throws none
+-- @throws gloErr4<SYSTEM>.<ExceptionName>
+--          <edit description for exception here>
+--
+-- =========================================================================
+
+PROCEDURE CommercialWeightSelected (
+	pio_MatPrjRec      IN OUT  gloDefPrj.TypMatprjRec,
+	pio_EK             IN OUT  gloDefPrj.typEreigniskontextPrj
+	)
+
+IS
+	LOCATION CONSTANT gloLog.typLocation := PACKNAME||'CommercialWeightSelected';
+
+BEGIN
+	gloLogPRJ.TraceIn('ME_ID' || pio_MatPrjRec.vMat.ME_ID, LOCATION);	
+	
+	entMatFehlerPrx.settleDefect (
+		pio_MatPrjRec     => pio_MatPrjRec,
+		pi_DefectType     => entMatFehlerPrx.DEFECTTYPE_INVALIDCOMMERCIALWEIGHT,
+		pio_EK            => pio_EK
+	);
+
+	gloLogPrj.traceOut('Settled', LOCATION);
+END;
+-- =========================================================================
+END entMatWeightPrx;

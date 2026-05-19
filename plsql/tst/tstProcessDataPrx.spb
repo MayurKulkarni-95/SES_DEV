@@ -1,0 +1,151 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: adixit $ $Date:: 2023-10-16 18:12:52 +0530 #$ $Revision: 1210 $
+tstProcessDataPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     tstProcessDataPrx
+--
+-- DESCRIPTION: ProcessData related tests 
+--
+-- HISTORY:     adixit 2023-09-14 created
+--
+-- last update $Author: adixit $ $Date:: 2023-10-16 18:12:52 +0530 #$ $Revision: 1210 $
+--
+-- ===========================================================================
+-- local constants
+-- ---------------
+PACKNAME  CONSTANT gloLog.typLocation := 'tstProcessDataPrx.';
+-- local types
+-- -----------
+-- local variables
+-- ---------------
+-- ============================================================================
+--
+--  NAME:        beforeEach
+--
+--  DESCRIPTION: setup the environment before each tests
+--
+---- ============================================================================
+-- %beforeEach
+PROCEDURE beforeEach
+IS
+BEGIN
+  DBMS_OUTPUT.ENABLE(buffer_size => null);
+END;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstProcessDataCharCreation
+--
+-- DESCRIPTION: Test Process Data Char Creation 
+--
+-- ============================================================================
+PROCEDURE tstProcessDataCharCreation
+IS
+  LOCATION CONSTANT            gloLog.typLocation := 'tstProcessDataCharCreation';  
+  vPgId                        PG.PG_ID%TYPE;
+  vPG                          PG%ROWTYPE;
+  vCountPGRCharOld             INTEGER;
+  vCountPGRCharNew             INTEGER;
+  vCountPGROCharOld            INTEGER;
+  vCountPGROCharNew            INTEGER;
+  vMsg                         VARCHAR2(200);
+  tMsg                         tsthlp.typTabTcqMsg;
+  vEC                          gloDefPrj.typEreigniskontextPrj;
+  vEAttr                       gloDef.typEreignisAttr_L;
+
+BEGIN
+
+  -- Create Line Seq
+  vPgId := tstLineSeqDataToMesPrx.sndLineSeqDataToMES(
+    pi_LineId           => entAnlagePrx.LINE_SE_HR_HRM1,
+    pi_LineSequenceId   => 'TST' || LPAD(PG_ID_SQ.NextVal, 6, '0'),
+    pi_NumTundishes     => 1,
+    pi_HeatsPerTundish  => 1,
+    pi_SlabsPerHeat     => 2,
+    pi_Grades           => '9051;8888;7777',
+    pi_widths           => '1400;1500;1600',
+    pi_Thicknesses      => '3;4', 
+    pi_Weights          => '14000;14500', 
+    pi_POIDs            => ';'
+  );
+
+  -- Get the PG record
+  tabPG.sel(vPgId, vPG);
+
+  SELECT COUNT(*) INTO vCountPGRCharOld
+  FROM PGRCHAR
+  WHERE PGID = vPgId;
+
+  SELECT COUNT(*) INTO vCountPGROCharOld
+  FROM PGROCHAR
+  WHERE PGID = vPgId;
+
+  tsthlp.startWatchingQueue('TCQ_L2_S');
+
+  -- Set the requried details in the Event Context
+  vEC.ANLAGE    := entAnlagePrx.LINE_SE_HR_HRM1;
+  vEC.PG_ID     := vPgId;
+  vEC.SUBSYSTEM := 'OFFICE';
+  vEC.BEMERKUNG := 'Test';
+  vEC.dtBeginn  := NULL;
+  vEC.dtEnde    := NULL;
+  
+  --Change PG Status to Released
+  kmpSemPe.changePGState(
+    PI_ANLAGE      => entAnlagePrx.LINE_SE_HR_HRM1,
+    pi_P_StatusOld => vPG.P_STATUS,
+    pi_P_StatusNew => entPG.P_STATUS_RELEASED,
+    pio_EK         => vEC,
+    pio_EAttr_L    => vEAttr
+  );
+
+  -- Refresh the PG record
+  tabPG.sel(vPgId, vPG);
+
+  --Change PG Status to Activated
+  kmpSemPe.changePGState(
+    PI_ANLAGE      => entAnlagePrx.LINE_SE_HR_HRM1,
+    pi_P_StatusOld => vPG.P_STATUS,
+    pi_P_StatusNew => entPG.P_STATUS_ACTIVATED,
+    pio_EK         => vEC,
+    pio_EAttr_L    => vEAttr
+  );
+
+  tsthlp.stopWatchingQueue('TCQ_L2_S');
+
+  -- check message
+  tMsg := tsthlp.getMessageRecs('TCQ_L2_S', tlgPESxL2.TLG_ProcessDataPES2L2);
+
+  tstCommon.logGiven('PGR and PGRO Characteristics Creation', LOCATION );
+  tstCommon.logWhen( 'PG State is changed', LOCATION );
+  tstCommon.logThen( 'PGR and PGRO Characteristics Created', LOCATION );
+
+  SELECT COUNT(*) INTO vCountPGRCharNew
+  FROM PGRCHAR
+  WHERE PGID = vPgId;
+
+  SELECT COUNT(*) INTO vCountPGROCharNew
+  FROM PGROCHAR
+  WHERE PGID = vPgId;
+
+  -- check: if message sent
+  vMsg := 'Expected 1 new message for L2!';
+  ut.expect(tMsg.COUNT, vMsg).to_equal(1);
+
+  vMsg := 'Expected New records to be added in PGRCHAR table!';
+  ut.expect(vCountPGRCharNew,vMsg).to_be_greater_than(vCountPGRCharOld);
+  
+  vMsg := 'Expected New records to be added in PGROCHAR table!';
+  ut.expect(vCountPGROCharNew,vMsg).to_be_greater_than(vCountPGROCharOld);
+
+END tstProcessDataCharCreation;
+
+-- =============================================================================
+END tstProcessDataPrx;
+
+
+
+

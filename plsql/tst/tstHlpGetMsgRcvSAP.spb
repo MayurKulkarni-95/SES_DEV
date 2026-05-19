@@ -1,0 +1,155 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: apatra $ $Date:: 2023-10-24 19:43:12 +0530 #$ $Revision: 1284 $
+tstHlpGetMsgRcvSAP AS
+-- ===========================================================================
+--
+-- Copyright (C) 2018 PSI Metals
+--
+-- PACKAGE:     tstHlpGetMsgRcvSAP
+--
+-- DESCRIPTION: helper package to get the filled message structure.
+--
+-- HISTORY:     parul 2020-01-08 created
+--
+-- ===========================================================================
+-- @NOWRAP
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'tstHlpGetMsgRcvSAP.';
+
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+
+-- ===========================================================================
+--
+-- PROCEDURE:   getSalesOrderRcv
+--
+-- DESCRIPTION: default fill of the message structure SalesOrderRcv.
+--
+-- HISTORY:     parul 2019-09-09 created
+--
+-- ===========================================================================
+PROCEDURE  getSalesOrderRcv(
+  pi_SOPreFix         IN      VARCHAR2 := 'SO_',
+  pi_OrderKind        IN      VARCHAR2 := 'MTS',
+  pi_SOFunction       IN      VARCHAR2 := 'I',
+  pi_tSOChar          IN      tstDataGenSAP.TypTabChar := tstDataGenSAP.TypTabChar(),
+  pi_tSOIChar         IN      tstDataGenSAP.TypTabChar := tstHlpFillMsgRcvSAP.SOITEMCHAR,
+  pi_tSOISChar        IN      tstDataGenSAP.TypTabChar := tstDataGenSAP.TypTabChar(),
+  pi_NrSO             IN      NUMBER := 1,
+  pio_SalesOrdRcv     IN  OUT  tlgSAPxPSIPrj.TSalesOrdRcv
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'initSalesOrderRcv';
+  vSORcv             tlgSAPxPSIPrj.TSalesOrdRcv;
+BEGIN
+
+  tstHlpFillMsgRcvSAP.fillTlgHeader (
+    tlgSAPXPSIPRJ.TLG_SalesOrdRcv,
+    vSORcv.Header);
+
+  -- SO Data
+  tstHlpFillMsgRcvSAP.initSORcvSalesOrder (
+    pio_SalesOrdRcv => vSORcv,
+    pi_OrderPrefix  => pi_SOPreFix,
+    pi_Function     => pi_SOFunction,
+    pi_SOKind       => pi_OrderKind  ,
+    pi_NrSO         => pi_NrSO );
+
+  FOR vi IN 1.. vSORcv.SalesOrder.COUNT
+  LOOP
+    -- SOI Data
+    tstHlpFillMsgRcvSAP.initSORcvSalesOrdItem (
+      pi_OrderNum     => vSORcv.SalesOrder(vi).VBELN,
+      pio_SalesOrdRcv => vSORcv
+    );
+
+    -- SO characteristics
+    tstHlpFillMsgRcvSAP.fillSORcvChar (
+      pi_OrderNum     =>  vSORcv.SalesOrder(vi).VBELN,
+      pi_tSORcvChar   =>  pi_tSOChar,
+      pi_Struct2Fill  =>  'SO',
+      pio_SalesOrdRcv =>  vSORcv
+    );
+
+    -- SO Text
+    tstHlpFillMsgRcvSAP.fillSORcvText (
+      pi_OrderNum         =>  vSORcv.SalesOrder(vi).VBELN,
+      pi_Struct2Fill      =>  'SO', --- SO, SOI, SOIS(SOISchedule)
+      pio_SalesOrdRcv     =>  vSORcv
+    );
+
+    FOR vj IN 1.. vSORcv.SalesOrder(vi).SalesOrdItem.COUNT
+    LOOP
+      -- SOISchedule Data
+      tstHlpFillMsgRcvSAP.initSORcvSOISchedule (
+        pi_OrderNum     => vSORcv.SalesOrder(vi).VBELN,
+        pi_POSNR        => vSORcv.SalesOrder(vi).SalesOrdItem(vj).POSNR,
+        pio_SalesOrdRcv => vSORcv
+      );
+
+      -- SOI characteristics
+      tstHlpFillMsgRcvSAP.fillSORcvChar (
+        pi_OrderNum     =>  vSORcv.SalesOrder(vi).VBELN,
+        pi_PosNr        =>  vSORcv.SalesOrder(vi).SalesOrdItem(vj).POSNR,
+        pi_tSORcvChar   =>  pi_tSOIChar,
+        pi_Struct2Fill  =>  'SOI',
+        pio_SalesOrdRcv =>  vSORcv
+      );
+
+      -- SOI Analysis element
+      tstHlpFillMsgRcvSAP.fillSORcvSOIAnalysisElem (
+        pi_OrderNum     =>  vSORcv.SalesOrder(vi).VBELN,
+        pi_PosNr        =>  vSORcv.SalesOrder(vi).SalesOrdItem(vj).POSNR,
+        pi_AnaElem      => 'C',
+        pio_SalesOrdRcv =>  vSORcv
+      );
+
+      -- SOI Text
+      tstHlpFillMsgRcvSAP.fillSORcvText (
+        pi_OrderNum     =>  vSORcv.SalesOrder(vi).VBELN,
+        pi_PosNr        =>  vSORcv.SalesOrder(vi).SalesOrdItem(vj).POSNR,
+        pi_Struct2Fill  =>  'SOI',
+        pio_SalesOrdRcv =>  vSORcv
+      );
+
+      FOR vk IN 1.. vSORcv.SalesOrder(vi).SalesOrdItem(vj).SOISchedule.COUNT
+      LOOP
+         -- SOISchedule characteristics
+        tstHlpFillMsgRcvSAP.fillSORcvChar (
+          pi_OrderNum     =>  vSORcv.SalesOrder(vi).VBELN,
+          pi_PosNr        =>  vSORcv.SalesOrder(vi).SalesOrdItem(vj).POSNR,
+          pi_UPosNr       =>  vSORcv.SalesOrder(vi).SalesOrdItem(vj).SOISchedule(vk).UPOSNR,
+          pi_tSORcvChar   =>  pi_tSOISChar,
+          pi_Struct2Fill  =>  'SOIS',
+          pio_SalesOrdRcv =>  vSORcv
+        );
+
+        -- SOISchedule Text
+        tstHlpFillMsgRcvSAP.fillSORcvText (
+          pi_OrderNum     =>  vSORcv.SalesOrder(vi).VBELN,
+          pi_PosNr        =>  vSORcv.SalesOrder(vi).SalesOrdItem(vj).POSNR,
+          pi_UPosNr       =>  vSORcv.SalesOrder(vi).SalesOrdItem(vj).SOISchedule(vk).UPOSNR,
+          pi_Struct2Fill  =>  'SOIS',
+          pio_SalesOrdRcv =>  vSORcv
+        );
+
+      END LOOP;
+    END LOOP;
+  END LOOP;
+
+  tstHlpFillMsgRcvSAP.calcCounters4SORcv (vSORcv); -- Counters are filled here
+
+  pio_SalesOrdRcv := vSORcv;
+
+END getSalesOrderRcv;
+
+-- ===========================================================================
+END tstHlpGetMsgRcvSAP;
+

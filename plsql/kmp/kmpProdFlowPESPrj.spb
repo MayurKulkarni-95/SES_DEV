@@ -1,0 +1,1263 @@
+CREATE OR REPLACE PACKAGE BODY
+-- (PRJ) last update $Author: rsalt $ $Date:: 2023-10-09 14:25:07 +0530 #$ $Revision: 1158 $
+-- (STD) last update #Author: UWeber # #Date:: 2020-06-09 16:49:32 +0200 ## #Revision: 172227 #
+kmpProdFlowPESPrj AS
+-- ===========================================================================
+--
+-- Copyright (C) 2017 PSI Metals
+--
+-- PACKAGE:     kmpProdFlowPESPrj
+--
+-- DESCRIPTION: Project specific entry package for Production tracking at a line
+--   via L2 interface or GUI.
+--
+--  This package is a pre-step for a future flow-engine.
+--  This package provides a place which is valid for L2 messages as well as for
+--  GUI operations and which can be extended by projects.
+--
+-- HISTORY:     jlippke 2018-02-16 created
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'kmpProdFlowPESPrj.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+-- ===========================================================================
+--
+-- PROCEDURE:   bookCharging
+--
+-- DESCRIPTION: material charging preparation with subsequent booking.
+--
+-- SEE: kmpProdPES.bookCharging
+--
+-- HISTORY:     jlippke 2018-02-16 created
+--
+-- ===========================================================================
+PROCEDURE bookCharging(
+  pi_Anlage            IN     anlage%ROWTYPE
+ ,pio_MatPrjRec        IN OUT gloDefPrj.typMatPrjRec
+ ,pio_EK               IN OUT gloDefPrj.typEreigniskontextPrj
+ ,pio_PParCatMask      IN OUT gloDefPPAR.typPParCategoryMask
+ ,pio_PParRefMask      IN OUT gloDefPPAR.typPParReferenceMask
+ ,pio_TPPar            IN OUT TypTPPar
+ ,pi_LO                IN     gloDefPES.typLagerort := NULL
+)
+IS
+BEGIN
+
+  kmpProdPES.bookCharging(
+    pi_Anlage        =>  pi_Anlage
+   ,pio_MatPrjRec    =>  pio_MatPrjRec
+   ,pio_EK           =>  pio_EK
+   ,pio_PParCatMask  =>  pio_PParCatMask
+   ,pio_PParRefMask  =>  pio_PParRefMask
+   ,pio_TPPar        =>  pio_TPPar
+   ,pi_LO            =>  pi_LO );
+END;
+
+
+-- ===========================================================================
+--
+-- PROCEDURE:   bookCharging
+--
+-- DESCRIPTION: material charging preparation with subsequent booking.
+--
+-- SEE: kmpProdPES.bookCharging
+--
+-- HISTORY:     jlippke 2018-02-16 created
+--
+-- ===========================================================================
+PROCEDURE bookCharging(
+  pi_Anlage            IN     anlage%ROWTYPE
+ ,pio_MatPrjRec        IN OUT gloDefPrj.typMatPrjRec
+ ,pio_EK               IN OUT gloDefPrj.typEreigniskontextPrj
+ ,pi_LO                IN     gloDefPES.typLagerort := NULL
+)
+IS
+  vPParCatMask        gloDefPPAR.typPParCategoryMask;
+  vPParRefMask        gloDefPPAR.typPParReferenceMask;
+  tPPar               TypTPPar :=TypTPPar();
+
+BEGIN
+  kmpProdFlowPESPrj.bookCharging(
+    pi_Anlage        =>  pi_Anlage
+   ,pio_MatPrjRec    =>  pio_MatPrjRec
+   ,pio_EK           =>  pio_EK
+   ,pio_PParCatMask  =>  vPParCatMask
+   ,pio_PParRefMask  =>  vPParRefMask
+   ,pio_TPPar        =>  tPPar
+   ,pi_LO            =>  pi_LO
+ );
+END;
+
+
+-- ===========================================================================
+--
+-- PROCEDURE:   bookChargingMulti
+--
+-- DESCRIPTION: multi-material charging preparation with subsequent booking,
+--              done one-by-one
+--
+-- HISTORY:     mbo 2019-02-29 created
+--
+-- ===========================================================================
+PROCEDURE bookChargingMulti(
+  pi_Anlage                   IN        ANLAGE%ROWTYPE
+ ,pio_MatPrjRec_L             IN OUT    gloDefPrj.typMatPrjRec_L
+ ,pio_EK                      IN OUT    gloDefPrj.typEreigniskontextPrj
+ ,pio_PParCatMask             IN OUT    gloDefPPAR.typPParCategoryMask
+ ,pio_PParRefMask             IN OUT    gloDefPPAR.typPParReferenceMask
+ ,pio_TPPar                   IN OUT    TypTPPar
+ ,pi_LO                       IN        gloDefPES.typLagerort := NULL
+ ,pi_FlagMultiChrgChecked     IN        BOOLEAN := FALSE
+)
+IS
+  vPoId                     FAG.FA_NR%TYPE;
+  vPoStepId                 FAG.AG_ID%TYPE;
+BEGIN
+
+  gloLog.trace('pi_FlagMultiChrgChecked = '||glo.to_varchar(pi_FlagMultiChrgChecked), '');
+
+  -- Check if multi-charging is allowed, in case it hasn't been checked before (i.e. because the material was not allocated)
+  IF NOT pi_FlagMultiChrgChecked THEN
+
+    -- Grab the PO step reference from the first material in the charging list
+    kmpUtilsPESPrj.getMatPOStepRef(
+      pi_Mat      => pio_MatPrjRec_L(1).vMat
+     ,po_PoId     => vPoId
+     ,po_PoStepId => vPoStepId
+    );
+
+    kmpCheckPESPrj.checkMultiChargeAllowed (
+      pi_PoId      => vPoId
+     ,pi_PoStepId  => vPoStepId
+     ,pi_Line      => pi_Anlage.Anlage
+    );
+
+  END IF;
+
+  -- Book the multicharging of materials
+  FOR vi IN 1..pio_MatPrjRec_L.COUNT
+  LOOP
+
+    pio_EK.FA_NR := pio_MatPrjRec_L(vi).vMat.FA_NR;
+    pio_EK.AG_ID := pio_MatPrjRec_L(vi).vMat.AG_ID;
+
+    bookCharging(
+      pi_Anlage        => pi_Anlage
+     ,pio_MatPrjRec    => pio_MatPrjRec_L(vi)
+     ,pio_EK           => pio_EK
+     ,pio_PParCatMask  => pio_PParCatMask
+     ,pio_PParRefMask  => pio_PParRefMask
+     ,pio_TPPar        => pio_TPPar
+     ,pi_LO            => pi_LO
+    );
+
+  END LOOP;
+
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    bookDisplace (main displace procedure)
+--
+-- DESCRIPTION:  A complete discharge of a coil is booked. It may
+--               not have been used for any production, not even partially.
+--
+-- SEE: kmpProdPES.bookDisplace
+--
+-- HISTORY:     jlippke 2018-02-16 created
+--
+-- ===========================================================================
+PROCEDURE bookDisplace(
+  pi_Anlage            IN     anlage%ROWTYPE
+ ,pio_MatPrjRec        IN OUT gloDefPrj.typMatPrjRec
+ ,pio_EK               IN OUT gloDefPrj.typEreigniskontextPrj
+ ,pio_PParCatMask      IN OUT gloDefPPAR.typPParCategoryMask
+ ,pio_PParRefMask      IN OUT gloDefPPAR.typPParReferenceMask
+ ,pio_TPPar            IN OUT TypTPPar
+ ,pio_MatFehler_L      IN OUT gloDefPES.typMatFehler_L
+ ,pio_LO               IN OUT gloDefPES.typLagerort
+)
+IS
+BEGIN
+  kmpProdPES.bookDisplace(
+    pi_Anlage        =>  pi_Anlage
+   ,pio_MatPrjRec    =>  pio_MatPrjRec
+   ,pio_EK           =>  pio_EK
+   ,pio_PParCatMask  =>  pio_PParCatMask
+   ,pio_PParRefMask  =>  pio_PParRefMask
+   ,pio_TPPar        =>  pio_TPPar
+   ,pio_MatFehler_L  =>  pio_MatFehler_L
+   ,pio_LO           =>  pio_LO );
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   bookDisplace  (instead of old internal call displaceRemainingMat)
+--
+-- DESCRIPTION: complete displace (remaining part after not complete production)
+--              of last input material (after production)
+--
+-- PRECONDITION: have called bookProduction before
+--
+-- HISTORY:     jlippke 2018-02-16 created
+--
+-- =========================================================================
+PROCEDURE bookDisplace (
+  pi_LineRec           IN      ANLAGE%ROWTYPE
+ ,pi_MEIDList          IN      gloDefPES.typME_ID_L
+ ,pio_EC               IN OUT  gloDefprj.typEreigniskontextPrj
+ ,pio_PParCatMask      IN OUT  gloDefPPAR.typPParCategoryMask
+ ,pio_PParRefMask      IN OUT  gloDefPPAR.typPParReferenceMask
+ ,pio_TPPar            IN OUT  TypTPPar
+ ,pio_MatDefect_L      IN OUT  gloDefPES.typMatFehler_L
+ ,pio_LO               IN OUT  gloDefPES.typLagerort
+)
+IS
+  tME_ID               typTME_ID;
+BEGIN
+
+  gloDefPES.convertME_ID_L2TME_ID(
+    pi_ME_ID_L => pi_MEIDList
+   ,po_tME_ID  => tME_ID
+  );
+
+  -- call general booking routine for one material
+  bookDisplace(
+    pi_LineRec      => pi_LineRec
+   ,pi_MEIDList     => tME_ID
+   ,pio_EC          => pio_EC
+   ,pio_PParCatMask => pio_PParCatMask
+   ,pio_PParRefMask => pio_PParRefMask
+   ,pio_TPPar       => pio_TPPar
+   ,pio_MatDefect_L => pio_MatDefect_L
+   ,pio_LO          => pio_LO
+  );
+
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   bookDisplace  (overload with another type for ME_Id_L)
+--
+-- DESCRIPTION:  complete displace (remaining part after not complete production)
+--               of last input material (after production)
+--
+-- PRECONDITION: have called bookProduction before
+--
+-- HISTORY:     jlippke 2018-02-16 created
+--
+-- =========================================================================
+PROCEDURE bookDisplace (
+  pi_LineRec           IN      ANLAGE%ROWTYPE
+ ,pi_MEIDList          IN      typTME_ID
+ ,pio_EC               IN OUT  gloDefprj.typEreigniskontextPrj
+ ,pio_PParCatMask      IN OUT  gloDefPPAR.typPParCategoryMask
+ ,pio_PParRefMask      IN OUT  gloDefPPAR.typPParReferenceMask
+ ,pio_TPPar            IN OUT  TypTPPar
+ ,pio_MatDefect_L      IN OUT  gloDefPES.typMatFehler_L
+ ,pio_LO               IN OUT  gloDefPES.typLagerort
+)
+IS
+  vMatPrjRec           gloDefPrj.typMatPrjRec;
+BEGIN
+
+  -- use last ME_ID to determine the band to be displaced
+  vMatPrjRec.vMat.ME_Id:= pi_MEIDList(pi_MEIDList.COUNT).ME_ID;
+  entMat.sel(vMatPrjRec);
+
+  -- set specific discharge data
+  pio_EC.SUBTYP := NULL;
+
+  -- if this is a regular displace (not a rest displace after production), we want a new SubsystemID
+  IF NOT NVL(pio_EC.FlagRestDisplace, FALSE) THEN
+    pio_EC.SUBSYSTEMID := NULL;
+  END IF;
+
+  pio_EC.FlagUseWindingSense  := FALSE;
+
+  -- call general booking routine for one material
+  bookDisplace(
+    pi_Anlage            =>  pi_LineRec
+   ,pio_MatPrjRec        =>  vMatPrjRec
+   ,pio_EK               =>  pio_EC
+   ,pio_PParCatMask      =>  pio_PParCatMask
+   ,pio_PParRefMask      =>  pio_PParRefMask
+   ,pio_TPPar            =>  pio_TPPar
+   ,pio_MatFehler_L      =>  pio_MatDefect_L
+   ,pio_LO               =>  pio_LO
+  );
+
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    bookDisplaceMulti
+--
+-- DESCRIPTION:  A complete discharge of multiple pieces, done one by one.
+--
+-- HISTORY:     mbo 2019-04-28 created
+--
+-- ===========================================================================
+PROCEDURE bookDisplaceMulti(
+  pi_Anlage            IN     ANLAGE%ROWTYPE
+ ,pio_MatPrjRec_L      IN OUT gloDefPrj.typMatPrjRec_L
+ ,pio_EK               IN OUT gloDefPrj.typEreigniskontextPrj
+ ,pio_PParCatMask      IN OUT gloDefPPAR.typPParCategoryMask
+ ,pio_PParRefMask      IN OUT gloDefPPAR.typPParReferenceMask
+ ,pio_TPPar            IN OUT TypTPPar
+ ,pio_MatFehler_L      IN OUT gloDefPES.typMatFehler_L
+ ,pio_LO               IN OUT gloDefPES.typLagerort
+)
+IS
+  vPParCatMask    gloDefPPAR.typPParCategoryMask;
+  vPParRefMask    gloDefPPAR.typPParReferenceMask;
+  vMatFehler_L    gloDefPES.typMatFehler_L;
+BEGIN
+
+  FOR vi IN 1..pio_MatPrjRec_L.COUNT
+  LOOP
+
+    vMatFehler_L := pio_MatFehler_L;
+
+    -- Set the event context for each material
+    pio_EK.FA_NR := pio_MatPrjRec_L(vi).vMat.FA_NR;
+    pio_EK.AG_ID := pio_MatPrjRec_L(vi).vMat.AG_ID;
+
+    -- Reset the PPars for every material
+    vPParCatMask := pio_PParCatMask;
+    vPParRefMask := pio_PParRefMask;
+
+    bookDisplace(
+      pi_Anlage        =>  pi_Anlage
+     ,pio_MatPrjRec    =>  pio_MatPrjRec_L(vi)
+     ,pio_EK           =>  pio_EK
+     ,pio_PParCatMask  =>  vPParCatMask
+     ,pio_PParRefMask  =>  vPParRefMask
+     ,pio_TPPar        =>  pio_TPPar
+     ,pio_MatFehler_L  =>  vMatFehler_L
+     ,pio_LO           =>  pio_LO );
+
+  END LOOP;
+
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    bookPartDisplace
+--
+-- DESCRIPTION:  displace a material partially.
+--
+-- SEE: kmpProdPES.bookPartDisplace
+--
+-- HISTORY:     jlippke 2018-02-16 created
+--
+-- ===========================================================================
+PROCEDURE bookPartDisplace(
+  pi_Anlage            IN     anlage%ROWTYPE
+ ,pio_MatPrjRec        IN OUT gloDefPrj.typMatPrjRec
+ ,pio_EK               IN OUT gloDefPrj.typEreigniskontextPrj
+ ,pio_PParCatMask      IN OUT gloDefPPAR.typPParCategoryMask
+ ,pio_PParRefMask      IN OUT gloDefPPAR.typPParReferenceMask
+ ,pio_TPPar            IN OUT TypTPPar
+ ,pio_MatFehler_L      IN OUT gloDefPES.typMatFehler_L
+ ,pio_LO               IN OUT gloDefPES.typLagerort
+)
+IS
+BEGIN
+  kmpProdPES.bookPartDisplace(
+    pi_Anlage        =>  pi_Anlage
+   ,pio_MatPrjRec    =>  pio_MatPrjRec
+   ,pio_EK           =>  pio_EK
+   ,pio_PParCatMask  =>  pio_PParCatMask
+   ,pio_PParRefMask  =>  pio_PParRefMask
+   ,pio_TPPar        =>  pio_TPPar
+   ,pio_MatFehler_L  =>  pio_MatFehler_L
+   ,pio_LO           =>  pio_LO );
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    bookPartDisplaceMulti
+--
+-- DESCRIPTION:  A partial discharge of multiple pieces, done one by one.
+--
+-- HISTORY:     mbo 2019-02-29 created
+--
+-- ===========================================================================
+PROCEDURE bookPartDisplaceMulti (
+  pi_Anlage            IN     ANLAGE%ROWTYPE
+ ,pio_MatPrjRec_L      IN OUT gloDefPrj.typMatPrjRec_L
+ ,pio_EK               IN OUT gloDefPrj.typEreigniskontextPrj
+ ,pio_PParCatMask      IN OUT gloDefPPAR.typPParCategoryMask
+ ,pio_PParRefMask      IN OUT gloDefPPAR.typPParReferenceMask
+ ,pio_TPPar            IN OUT TypTPPar
+ ,pio_MatFehler_L      IN OUT gloDefPES.typMatFehler_L
+ ,pio_LO               IN OUT gloDefPES.typLagerort
+)
+IS
+  vPParCatMask    gloDefPPAR.typPParCategoryMask;
+  vPParRefMask    gloDefPPAR.typPParReferenceMask;
+  vPPar           TypRPPar;
+  vTPPar          TypTPPar;
+  vMatFehler_L    gloDefPES.typMatFehler_L;
+BEGIN
+
+  FOR vi IN 1..pio_MatPrjRec_L.COUNT
+  LOOP
+
+    vMatFehler_L := pio_MatFehler_L;
+
+    -- Set the event context for each material
+    pio_EK.FA_NR := pio_MatPrjRec_L(vi).vMat.FA_NR;
+    pio_EK.AG_ID := pio_MatPrjRec_L(vi).vMat.AG_ID;
+
+    -- Reset the PPars for every material
+    vPParCatMask := pio_PParCatMask;
+    vPParRefMask := pio_PParRefMask;
+
+    vTPPar := pio_TPPar;
+
+    bookPartDisplace(
+      pi_Anlage        =>  pi_Anlage
+     ,pio_MatPrjRec    =>  pio_MatPrjRec_L(vi)
+     ,pio_EK           =>  pio_EK
+     ,pio_PParCatMask  =>  vPParCatMask
+     ,pio_PParRefMask  =>  vPParRefMask
+     ,pio_TPPar        =>  vTPPar
+     ,pio_MatFehler_L  =>  vMatFehler_L
+     ,pio_LO           =>  pio_LO
+    );
+
+   END LOOP;
+
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    bookProduction (main procedure)
+--
+-- DESCRIPTION : internal booking triggered by production dialogue or L2
+--               This procedure can be used for:
+--               a) 1:1 production -> INPUT  = OUTPUT.
+--                   nothing special must be done
+--               b) 1:N or n:1 production -> INPUT != OUTPUT.
+--                   pio_EK.FlagComplete must be set from outside to 'N'
+--                   the output geometric values must be set correctly from outside (about pio_TPPar)
+--                   and will assumed to output material record:
+--                   GEW, LAENGE, DICKE, BREITE, ANZ_STUECKE, INNENDM, DIAGONALE
+--                   The geometric values must be consistent among themselves
+--                   and fit to the MatBaseTypeOutput.
+--               c) MatTypeOutput may be changed depending on the current PO step:
+--                   If this isn't wanted the MatTypeOutput must be set in
+--                   pio_EK from outside
+--               d) MatTypeOutput should be changed:
+--                   The MatTypeOutput must be set in pio_EK from outside
+--
+-- PRECONDITION: material is allocated to PO step and general located IN a line
+--
+-- SEE:          For more details, please refer to separate
+--               software documentation PSImetals BookProduction.ppt
+--
+-- HISTORY:     jlippke 2018-02-16 created
+--
+-- @pi_MEIDList          list of (input) material identification
+-- @pio_EK               event context (depent on line and production type, see separate software manual)
+--                       =>see examples in table DD_MAPPINGRULE where mappingname like '%MATPRODUCTION%'
+-- @pio_PParCatMask      PPAR CategoryMask (IF NULL THEN filled here from booking routine)
+-- @pio_PParRefMask      PPAR ReferenceMask (IF NULL THEN filled here from booking routine)
+-- @pio_TPPar            list of process parameter:
+--                               booked in table PPAR to processId=PROCESSID_PRODUCTION
+--                               and some attributes will used to change material (length, weight ...)
+-- @pi_MatFehler_L       list of material defect records
+-- @pi_Scrap_L           list of scrap geometry
+-- @pi_LO                information to location
+-- @po_MatOutputPrjRec_L current (output) material record
+--
+-- =========================================================================
+PROCEDURE bookProduction(
+  pi_MEIDList                 IN     gloDefPES.typME_ID_L
+ ,pio_EK                      IN OUT gloDefPrj.typEreigniskontextPrj
+ ,pio_PParCatMask             IN OUT gloDefPPAR.typPParCategoryMask
+ ,pio_PParRefMask             IN OUT gloDefPPAR.typPParReferenceMask
+ ,pio_TPPar                   IN OUT TypTPPar
+ ,pi_MatFehler_L              IN     gloDefPES.typMatFehler_L
+ ,pi_Scrap_L                  IN     gloDefPES.typGeom_L
+ ,pi_LO                       IN     gloDefPES.typLagerort := NULL
+ ,po_MatOutputPrjRec_L           OUT gloDefPrj.typMatPrjRec_L
+)
+IS
+  tME_ID                  typTME_ID;
+  vAnlage                 ANLAGE%ROWTYPE;
+  vMatFehler_L            gloDefPES.typMatFehler_L;
+  vPParCatMask            gloDefPPAR.typPParCategoryMask;
+  vPParRefMask            gloDefPPAR.typPParReferenceMask;
+  vTPPar                  TypTPPar;
+  vLO                     gloDefPES.typLagerort := pi_LO;
+  vECSave                 gloDefPrj.typEreigniskontextPrj;
+BEGIN
+
+  gloDefPES.convertME_ID_L2TME_ID(
+    pi_ME_ID_L => pi_MEIDList
+   ,po_tME_ID  => tME_ID
+  );
+
+  -- TODO:  Needs to be reviewed
+  --<< PRJ_AMSESTPUB-356  START >> 
+  IF pio_EK.ANLAGE = entAnlagePrx.LINE_SE_HR_HRM1 THEN
+    UPDATE PGZ SET AG_ID = 20
+     WHERE (LFD_ZEILE, LFD_ZEILE_SUB) IN
+        (SELECT LFD_ZEILE, LFD_ZEILE_SUB FROM PGZA WHERE ME_ID IN pio_EK.ME_IDOutput);        
+  END IF;
+  --<< PRJ_AMSESTPUB-356  END >> 
+
+  kmpProdPES.bookProduction(
+    pi_ME_IDList          => tME_ID
+   ,pio_EK                => pio_EK
+   ,pio_PParCatMask       => pio_PParCatMask
+   ,pio_PParRefMask       => pio_PParRefMask
+   ,pio_TPPar             => pio_TPPar
+   ,pi_MatFehler_L        => pi_MatFehler_L
+   ,pi_Scrap_L            => pi_Scrap_L
+   ,pi_LO                 => pi_LO
+   ,po_MatOutputPrjRec_L  => po_MatOutputPrjRec_L );
+
+  -- check and call displace rest material
+  -- if a separate subsystem id is wanted, than initialize pio_EK.SubsystemId
+  IF pio_EK.FlagRestDisplace THEN
+
+    -- in case of rest displacement, we need to preserve FlagUseWindingSense's value used for booking
+    -- production, in case multi material production is booked
+    vECSave.FlagUseWindingSense := pio_EK.FlagUseWindingSense;
+
+    tabAnlage.sel(pi_ANLAGE =>  pio_EK.Anlage,
+                  po_Row    =>  vAnlage);
+
+    --initialize PPar list ...
+    vPParCatMask  := NULL;
+    vPParRefMask  := NULL;
+    vtPPar        := kmpDDGTOMapCtx.tgPPAR;
+
+    vMatFehler_L.DELETE;
+
+    bookDisplace (
+      pi_LineRec           => vAnlage
+     ,pi_MEIDList          => tME_ID
+     ,pio_EC               => pio_EK
+     ,pio_PParCatMask      => vPParCatMask
+     ,pio_PParRefMask      => vPParRefMask
+     ,pio_TPPar            => vtPPar
+     ,pio_MatDefect_L      => vMatFehler_L
+     ,pio_LO               => vLO
+    );
+
+    -- restore the previous value
+    pio_EK.FlagUseWindingSense := vECSave.FlagUseWindingSense;
+
+  END IF;
+
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    bookProduction
+--
+-- DESCRIPTION:  This simplified API can only be used for
+--               simple 1:1 production -> INPUT  = OUTPUT
+--
+--               See also overloaded bookProduction
+--
+-- HISTORY:     jlippke 2018-02-16 created
+--
+-- ===========================================================================
+PROCEDURE bookProduction(
+  pio_MatOutputPrjRec  IN OUT gloDefPrj.typMatPrjRec
+ ,pio_EK               IN OUT gloDefPrj.typEreigniskontextPrj
+ ,pi_LO                IN     gloDefPES.typLagerort := NULL
+)
+IS
+  vME_IDList          gloDefPES.typME_ID_L;
+  vPParCatMask        gloDefPPAR.typPParCategoryMask;
+  vPParRefMask        gloDefPPAR.typPParReferenceMask;
+  tPPar               TypTPPar :=TypTPPar();
+  vMatFehler_L        gloDefPES.typMatFehler_L;
+  vScrap_L            gloDefPES.typGeom_L;
+  vMatOutputPrjRec_L  gloDefPrj.typMatPrjRec_L;
+BEGIN
+
+  kmpProdUtilsPES.fillTPParOutputMat(
+    pi_MatOutputPrjRec  => pio_MatOutputPrjRec
+   ,pi_EK               => pio_EK
+   ,pi_PParCatMask      => vPParCatMask
+   ,pi_PParRefMask      => vPParRefMask
+   ,pio_TPPar           => tPPar
+  );
+
+  -- booking
+  vME_IDList(vME_IDList.COUNT+1) := pio_MatOutputPrjRec.vMat.ME_ID;
+
+  vMatFehler_L.DELETE;
+  vScrap_L.DELETE;
+
+  pio_EK.FlagComplete := TRUE;
+
+  bookProduction(
+    pi_MEIDList           => vME_IDList
+   ,pio_EK                => pio_EK
+   ,pio_PParCatMask       => vPParCatMask
+   ,pio_PParRefMask       => vPParRefMask
+   ,pio_TPPar             => tPPar
+   ,pi_MatFehler_L        => vMatFehler_L
+   ,pi_Scrap_L            => vScrap_L
+   ,pi_LO                 => pi_LO
+   ,po_MatOutputPrjRec_L  => vMatOutputPrjRec_L
+  );
+
+  pio_MatOutputPrjRec := vMatOutputPrjRec_L(1);
+
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_sortByChargingOrder
+--
+-- DESCRIPTION: sorts list of material by charging order, oldest in line first in list.
+--
+-- HISTORY:     mme 2010-03-19 created
+--
+-- =========================================================================
+PROCEDURE L_sortByChargingOrder (
+  pi_ME_ID_L      IN  gloDefPES.typME_ID_L
+ ,po_ME_ID_L      OUT gloDefPES.typME_ID_L
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_sortByChargingOrder';
+  TYPE          typSortedTab IS TABLE OF MAT.ME_ID%TYPE INDEX by VARCHAR2(32);
+  sortedTab     typSortedTab;
+  vSortIndex    VARCHAR2(32);
+  vMat          MAT%ROWTYPE;
+BEGIN
+  IF pi_ME_ID_L.COUNT = 1 THEN
+    po_ME_ID_L := pi_ME_ID_L;
+  ELSE
+    FOR i IN 1..pi_ME_ID_L.COUNT LOOP
+      tabMat.sel(pi_ME_ID_L(i), vMat);
+      IF vMat.DTEingesetzt IS NULL THEN
+        gloLogPRJ.warn('Charged mat='||vmat.ME_ID||' has empty DTEINGESETZT.', LOCATION);
+        vMat.DTEingesetzt := SYSDATE;
+      END IF;
+      sortedTab(TO_CHAR(vMat.dteingesetzt,'YYYYMMDDHH24MISS')||'-'||i) := vMat.ME_ID;
+    END LOOP;
+
+    vSortIndex := sortedTab.First;
+    WHILE vSortIndex IS NOT NULL LOOP
+      po_ME_ID_L(po_ME_ID_L.Count + 1) := sortedTab(vSortIndex);
+      vSortIndex := sortedTab.Next(vSortIndex);
+    END LOOP;
+  END IF;
+END L_sortByChargingOrder;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sortByChargingOrderWithParam
+--
+-- DESCRIPTION: Sorts the input material list with charge order .
+--
+--  if global parameter SOrtME_IDList4Treatment is set.
+--
+-- PRECONDITION:
+--
+-- SEE:
+--
+-- HISTORY:     mro 2017-08-25 created
+--
+-- @param pi_Par1   Description for parameter pi_Par1
+-- @param pio_Par2  Description for parameter pio_Par2
+-- @param po_Par3   Description for parameter po_Par3
+-- @param pi_Par4   Description for optional parameter pi_Par4
+--
+-- @throws none
+-- @throws gloErr4<SYSTEM>.<ExceptionName>
+--          <edit description for exception here>
+--
+-- ===========================================================================
+PROCEDURE L_sortByChargingOrderWithParam (
+  pi_ME_IDList         IN     gloDefPES.typME_ID_L
+ ,pi_EC                IN     gloDefPrj.typEreigniskontextPrj
+ ,po_ME_IDList         OUT    gloDefPES.typME_ID_L
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_sortByChargingOrderWithParam';
+  vSortME_IDListParam      VARCHAR2(1);
+  vEC                      gloDefPrj.typEreigniskontextPrj := pi_EC;
+BEGIN
+  vSortME_IDListParam := gloParameterPrj.getSortME_IDList4Treatment(
+                      pi_Bezug => vEC.Anlage,
+                      pi_Default => gloParameterPrj.getSortME_IDList4Treatment(
+                                      pi_Bezug => 'X',
+                                      pi_Default => glo.FLAG_YES));
+
+  gloLogPrj.dbg('vSortME_IDList:='||vSortME_IDListParam, LOCATION);
+  gloLogPrj.libDbg('pi_ME_IDList.COUNT:='||pi_ME_IDList.COUNT, LOCATION);
+
+    -- sort by charging order (oldest first) depending on system parameter
+  IF vSortME_IDListParam = glo.FLAG_YES THEN
+    L_sortByChargingOrder(pi_ME_IDList, po_ME_IDList);
+  ELSE
+    po_ME_IDList := pi_ME_IDList;
+  END IF;
+  gloLogPrj.libDbg('vSortedME_ID_L.COUNT:='||po_ME_IDList.COUNT, LOCATION);
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   bookNx1To1Production
+--
+-- DESCRIPTION: It is very similar to bookProduction,
+--               but the important difference is that the materials in
+--              list will be booked one by one insteadof all materials in one step.
+--
+-- SEE:
+--
+-- HISTORY:     jlippke 2018-02-16 created
+--
+-- ===========================================================================
+PROCEDURE bookNx1To1Production (
+  pi_MEIDList                 IN     gloDefPES.typME_ID_L
+ ,pio_EK                      IN OUT gloDefPrj.typEreigniskontextPrj
+ ,pio_PParCatMask             IN OUT gloDefPPAR.typPParCategoryMask
+ ,pio_PParRefMask             IN OUT gloDefPPAR.typPParReferenceMask
+ ,pio_TPPar                   IN OUT TypTPPar
+ ,pi_MatFehler_L              IN     gloDefPES.typMatFehler_L
+ ,pi_Scrap_L                  IN     gloDefPES.typGeom_L
+ ,pi_LO                       IN     gloDefPES.typLagerort := NULL
+ ,po_OutMatListPerInMat          OUT kmpProdPES.typTabOutMatListIndexByInMat
+)
+IS
+  vSortedMEIDList         gloDefPES.typME_ID_L;
+  tME_ID                  gloDefPES.typME_ID_L;
+  vEK                     gloDefPrj.typEreigniskontextPrj;
+  vPParCatMask            gloDefPPAR.typPParCategoryMask;
+  vPParRefMask            gloDefPPAR.typPParReferenceMask;
+  vTPPar                  TypTPPar;
+  vMatOutputPrjRec_L      gloDefPrj.typMatPrjRec_L;
+  vSubSysId               MATEREIGNIS.SUBSYSTEMID%TYPE;
+BEGIN
+
+  -- sort input mat list if required
+  L_sortByChargingOrderWithParam (
+    pi_ME_IDList  => pi_MEIDList
+   ,pi_EC         => pio_EK
+   ,po_ME_IDList  => vSortedMEIDList
+  );
+
+  -- book material one by one
+  FOR viIdx IN 1..vSortedMEIDList.COUNT
+  LOOP
+
+    vEK             := pio_EK;
+    vEK.SubSystemId := vSubSysId;
+    vPParCatMask    := pio_PParCatMask;
+    vPParRefMask    := pio_PParRefMask;
+    vTPPar          := pio_TPPar;
+
+    tME_ID(1) := vSortedMEIDList(viIdx);
+
+    bookProduction(
+      pi_MEIDList           => tME_ID
+     ,pio_EK                => vEK
+     ,pio_PParCatMask       => vPParCatMask
+     ,pio_PParRefMask       => vPParRefMask
+     ,pio_TPPar             => vTPPar
+     ,pi_MatFehler_L        => pi_MatFehler_L
+     ,pi_Scrap_L            => pi_Scrap_L
+     ,pi_LO                 => pi_LO
+     ,po_MatOutputPrjRec_L  => vMatOutputPrjRec_L
+    );
+
+    po_OutMatListPerInMat(vSortedMEIDList(viIdx)) := vMatOutputPrjRec_L;
+    vSubSysId := vEK.SubsystemId;
+
+  END LOOP;
+
+  pio_EK.SubsystemId := vSubSysId;
+
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   bookNx1ToNProduction
+--
+-- DESCRIPTION: It is very similar to bookProduction,
+--               but the important difference is that the materials in
+--              list will be booked one by one instead of all materials in one step.
+--
+-- SEE:
+--
+-- HISTORY:     mbo 2019-05-03 created
+--
+-- ===========================================================================
+PROCEDURE bookNx1ToNProduction (
+  pi_MEIDList                 IN     gloDefPES.typME_ID_L
+ ,pio_EK                      IN OUT gloDefPrj.typEreigniskontextPrj
+ ,pio_PParCatMask             IN OUT gloDefPPAR.typPParCategoryMask
+ ,pio_PParRefMask             IN OUT gloDefPPAR.typPParReferenceMask
+ ,pio_TPPar                   IN OUT TypTPPar
+ ,pi_MatFehler_L              IN     gloDefPES.typMatFehler_L
+ ,pi_Scrap_L                  IN     gloDefPES.typGeom_L
+ ,pi_LO                       IN     gloDefPES.typLagerort := NULL
+ ,po_OutMatListPerInMat          OUT kmpProdPES.typTabOutMatListIndexByInMat
+)
+IS
+  vEK                     gloDefPrj.typEreigniskontextPrj;
+  vTPPar                  TypTPPar;
+  vrPPar                  TypRPPar;
+  tOutMatListPerInMat     kmpProdPES.typTabOutMatListIndexByInMat;
+  vSubSysId               MatEreignis.SubsystemId%TYPE;
+  vSortedMEIDList         gloDefPES.typME_ID_L;
+  vOutMatCount            INTEGER;
+  vFlagComplete           VARCHAR2(1);
+  vME_ID                  MAT.ME_ID%TYPE;
+  vOutputMat_L            gloDefPrj.typMatPrjRec_L;
+  vGroupedOutputMat_L     gloDefPrj.typMatPrjRec_L;
+BEGIN
+
+  -- sort input mat list if required
+  L_sortByChargingOrderWithParam (
+    pi_ME_IDList  => pi_MEIDList
+   ,pi_EC         => pio_EK
+   ,po_ME_IDList  => vSortedMEIDList
+  );
+
+  -- NOOFPIECES is a mandatory field
+  vrPPar := entPParPES.getPPAR(entPParPES.PARAMETER_NOOFPIECES, pio_TPPar);
+  vOutMatCount := vrPPar.ValueAct;
+  IF vOutMatCount IS NULL THEN
+    GloErr4PES.RaiseParameterFehlt(
+      pi_PARAMETER => gloPESprj.lookUpDDONL4DisplayName('MAT','ANZ_STUECKE')
+    );
+  END IF;
+
+  -- Set FLAGCOMPLETE. Default is N if not filled
+  vrPPar := entPParPES.getPPAR(entPParPES.PARAMETER_FLAGCOMPLETE, pio_TPPar);
+  vFlagComplete := NVL(vrPPar.SValueAct, glo.FLAG_NO);
+
+  -- Set the output material count in every output material to 1
+  -- Otherwise the output material piece count will be assigned the
+  -- number of output materials per input material, which is wrong
+  FOR viPPar IN 1..pio_TPPar.COUNT
+  LOOP
+    IF pio_TPPar(viPPar).PARAMETER = entPParPES.PARAMETER_NOOFPIECES THEN
+      pio_TPPar(viPPar).VALUEACT := 1;
+    END IF;
+  END LOOP;
+
+  -- book each group of output materials one-by-one
+  FOR viOutMat IN 1..vOutMatCount
+  LOOP
+
+    -- Book a new event with a new SubsystemId
+    -- Disable the check for different Subsystem/Id in kmpOPEventPESPrj
+    kmpOPEventPES.addParameter(
+      pi_ParamKey   => kmpOPEventPES.PARAM_SKIP_CHECK_SUBSYSTEMID
+     ,pi_ParamValue => glo.to_varchar(TRUE)
+    );
+
+    -- Get a fresh copy of the original Event Context
+    vEK := pio_EK;
+
+    -- if FlagComplete was set from outside, we will use its value to set the flag for the last output
+    -- material processed. The first output materials will get FlagComplete=N regardless.
+    IF viOutMat < vOutMatCount THEN
+      FOR viPPar IN 1..pio_TPPar.COUNT
+      LOOP
+        IF pio_TPPar(viPPar).PARAMETER = entPParPES.PARAMETER_FLAGCOMPLETE THEN
+          pio_TPPar(viPPar).SVALUEACT := glo.FLAG_NO;
+        END IF;
+      END LOOP;
+    ELSE
+      FOR viPPar IN 1..pio_TPPar.COUNT
+      LOOP
+        IF pio_TPPar(viPPar).PARAMETER = entPParPES.PARAMETER_FLAGCOMPLETE THEN
+          pio_TPPar(viPPar).SVALUEACT := vFlagComplete;
+        END IF;
+      END LOOP;
+    END IF;
+
+    bookNx1To1Production (
+      pi_MEIDList             => vSortedMEIDList
+     ,pio_EK                  => vEK
+     ,pio_PParCatMask         => pio_PParCatMask
+     ,pio_PParRefMask         => pio_PParRefMask
+     ,pio_TPPar               => pio_TPPar
+     ,pi_MatFehler_L          => pi_MatFehler_L
+     ,pi_Scrap_L              => pi_Scrap_L
+     ,pi_LO                   => pi_LO
+     ,po_OutMatListPerInMat   => tOutMatListPerInMat
+    );
+
+    -- We want to generate a new SubsystemId for every new group of output materials
+    -- produced. This will allow PJ to easily find the related material events needed
+    -- for calculating a new PJ row and will allow each cutting operation to be
+    -- cancelled separately.
+    -- Changing this behaviour can have different implications to PJ and event cancellation.
+    -- Caution is advised!
+    vEK.SubSystemId := NULL;
+
+    -- Because every loop processes one split of each input material, the
+    -- output material list needs to be properly organized by input material ME_ID
+    -- So we group together all output materials produced from the same input material
+    vME_ID := tOutMatListPerInMat.FIRST;
+    WHILE vME_ID IS NOT NULL
+    LOOP
+
+      -- If an output material list for the ME_ID has been already created, take it
+      IF po_OutMatListPerInMat.EXISTS(vME_ID) THEN
+        vGroupedOutputMat_L := po_OutMatListPerInMat(vME_ID);
+      END IF;
+
+      -- Add more output materials to its respective group
+      vOutputMat_L := tOutMatListPerInMat(vME_ID);
+      FOR vi IN 1..vOutputMat_L.COUNT
+      LOOP
+        vGroupedOutputMat_L(vGroupedOutputMat_L.COUNT + 1) := vOutputMat_L(vi);
+      END LOOP;
+
+      -- Store results and prepare to process the output material list for the next input material
+      po_OutMatListPerInMat(vME_ID) := vGroupedOutputMat_L;
+      vGroupedOutputMat_L.DELETE();
+      vME_ID := tOutMatListPerInMat.NEXT(vME_ID);
+    END LOOP;
+
+  END LOOP;
+
+  pio_EK.SubsystemId := vEK.SubsystemId;
+
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    bookWeighing
+--
+-- DESCRIPTION:  A separate weighing event is booked.
+--               and set a new weight to material.
+--
+-- SEE: kmpProdPES.bookWeighing
+--
+-- HISTORY:     jlippke 2018-02-16 created
+
+-- ===========================================================================
+PROCEDURE bookWeighing(
+  pi_Anlage            IN     anlage%ROWTYPE
+ ,pio_MatPrjRec        IN OUT gloDefPrj.typMatPrjRec
+ ,pio_EK               IN OUT gloDefPrj.typEreigniskontextPrj
+ ,pi_PParCatMask       IN     gloDefPPAR.typPParCategoryMask
+ ,pi_PParRefMask       IN     gloDefPPAR.typPParReferenceMask
+ ,pio_TPPar            IN OUT TypTPPar
+)
+IS
+BEGIN
+  kmpProdPES.bookWeighing(
+    pi_Anlage        =>  pi_Anlage
+   ,pio_MatPrjRec    =>  pio_MatPrjRec
+   ,pio_EK           =>  pio_EK
+   ,pi_PParCatMask   =>  pi_PParCatMask
+   ,pi_PParRefMask   =>  pi_PParRefMask
+   ,pio_TPPar        =>  pio_TPPar );
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    bookScrap
+--
+-- DESCRIPTION:  partial scrap cutting via manual or automatic PDA
+--
+-- SEE: kmpProdPES.bookScrap
+--
+-- HISTORY:     jlippke 2018-02-16 created
+--
+-- ===========================================================================
+PROCEDURE bookScrap(
+  pi_Anlage            IN     anlage%ROWTYPE
+ ,pio_MatPrjRec        IN OUT gloDefPrj.typMatPrjRec
+ ,pio_EK               IN OUT gloDefPrj.typEreigniskontextPrj
+ ,pio_PParCatMask      IN OUT gloDefPPAR.typPParCategoryMask
+ ,pio_PParRefMask      IN OUT gloDefPPAR.typPParReferenceMask
+ ,pio_TPPar            IN OUT TypTPPar
+ ,pio_Scrap_L          IN OUT gloDefPES.typGeom_L
+ ,pi_LO                IN     gloDefPES.typLagerort := NULL
+)
+IS
+BEGIN
+  kmpProdPES.bookScrap(
+    pi_Anlage        =>  pi_Anlage
+   ,pio_MatPrjRec    =>  pio_MatPrjRec
+   ,pio_EK           =>  pio_EK
+   ,pio_PParCatMask  =>  pio_PParCatMask
+   ,pio_PParRefMask  =>  pio_PParRefMask
+   ,pio_TPPar        =>  pio_TPPar
+   ,pio_Scrap_L      =>  pio_Scrap_L
+   ,pi_LO            =>  pi_LO );
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    bookScrapMulti
+--
+-- DESCRIPTION:  partial scrap cutting via manual or automatic PDA, done
+--               one-by-one
+--
+-- HISTORY:      mbo 2019-02-29 created
+--
+-- ===========================================================================
+PROCEDURE bookScrapMulti(
+  pi_Anlage            IN     anlage%ROWTYPE
+ ,pio_MatPrjRec_L      IN OUT gloDefPrj.typMatPrjRec_L
+ ,pio_EK               IN OUT gloDefPrj.typEreigniskontextPrj
+ ,pio_PParCatMask      IN OUT gloDefPPAR.typPParCategoryMask
+ ,pio_PParRefMask      IN OUT gloDefPPAR.typPParReferenceMask
+ ,pio_TPPar            IN OUT TypTPPar
+ ,pio_Scrap_L          IN OUT gloDefPES.typGeom_L
+ ,pi_LO                IN     gloDefPES.typLagerort := NULL
+)
+IS
+  vPParCatMask    gloDefPPAR.typPParCategoryMask;
+  vPParRefMask    gloDefPPAR.typPParReferenceMask;
+  vScrap_L        gloDefPES.typGeom_L;
+BEGIN
+
+  FOR vi IN 1..pio_MatPrjRec_L.COUNT
+  LOOP
+
+    vScrap_L := pio_Scrap_L;
+
+    -- Set the event context for each material
+    pio_EK.FA_NR := pio_MatPrjRec_L(vi).vMat.FA_NR;
+    pio_EK.AG_ID := pio_MatPrjRec_L(vi).vMat.AG_ID;
+
+    -- Reset the PPars for every material
+    vPParCatMask := pio_PParCatMask;
+    vPParRefMask := pio_PParRefMask;
+
+    bookScrap(
+      pi_Anlage       => pi_Anlage
+     ,pio_MatPrjRec   => pio_MatPrjRec_L(vi)
+     ,pio_EK          => pio_EK
+     ,pio_PParCatMask => vPParCatMask
+     ,pio_PParRefMask => vPParRefMask
+     ,pio_TPPar       => pio_TPPar
+     ,pio_Scrap_L     => vScrap_L
+     ,pi_LO           => pi_LO
+    );
+
+  END LOOP;
+
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    bookMat2Scrap
+--
+-- DESCRIPTION:  Complete scrapping in the line
+--
+-- SEE: kmpProdPES.bookMat2Scrap
+--
+-- HISTORY:     jlippke 2018-02-16 created
+--
+-- ===========================================================================
+PROCEDURE bookMat2Scrap(
+  pi_Anlage            IN     anlage%ROWTYPE
+ ,pio_MatPrjRec        IN OUT gloDefPrj.typMatPrjRec
+ ,pio_EK               IN OUT gloDefPrj.typEreigniskontextPrj
+ ,pio_PParCatMask      IN OUT gloDefPPAR.typPParCategoryMask
+ ,pio_PParRefMask      IN OUT gloDefPPAR.typPParReferenceMask
+ ,pio_TPPar            IN OUT TypTPPar
+ ,pio_Scrap            IN OUT gloDefPES.typGeometrie
+)
+IS
+BEGIN
+  kmpProdPES.bookMat2Scrap(
+    pi_Anlage        =>  pi_Anlage
+   ,pio_MatPrjRec    =>  pio_MatPrjRec
+   ,pio_EK           =>  pio_EK
+   ,pio_PParCatMask  =>  pio_PParCatMask
+   ,pio_PParRefMask  =>  pio_PParRefMask
+   ,pio_TPPar        =>  pio_TPPar
+   ,pio_Scrap        =>  pio_Scrap );
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    bookMat2ScrapMulti
+--
+-- DESCRIPTION:  Complete scrapping of a material in the line, done one-by-one
+--
+-- HISTORY:      mbo 2018-02-29 created
+--
+-- ===========================================================================
+PROCEDURE bookMat2ScrapMulti (
+  pi_Anlage            IN     ANLAGE%ROWTYPE
+ ,pio_MatPrjRec_L      IN OUT gloDefPrj.typMatPrjRec_L
+ ,pio_EK               IN OUT gloDefPrj.typEreigniskontextPrj
+ ,pio_PParCatMask      IN OUT gloDefPPAR.typPParCategoryMask
+ ,pio_PParRefMask      IN OUT gloDefPPAR.typPParReferenceMask
+ ,pio_TPPar            IN OUT TypTPPar
+ ,pio_Scrap            IN OUT gloDefPES.typGeometrie
+)
+IS
+  vPParCatMask    gloDefPPAR.typPParCategoryMask;
+  vPParRefMask    gloDefPPAR.typPParReferenceMask;
+  vScrap          gloDefPES.typGeometrie;
+BEGIN
+
+  FOR vi IN 1..pio_MatPrjRec_L.COUNT
+  LOOP
+
+    vScrap := pio_Scrap;
+
+    -- Set the event context for each material
+    pio_EK.FA_NR := pio_MatPrjRec_L(vi).vMat.FA_NR;
+    pio_EK.AG_ID := pio_MatPrjRec_L(vi).vMat.AG_ID;
+
+    -- Reset the PPars for every material
+    vPParCatMask := pio_PParCatMask;
+    vPParRefMask := pio_PParRefMask;
+
+    bookMat2Scrap(
+      pi_Anlage       => pi_Anlage
+     ,pio_MatPrjRec   => pio_MatPrjRec_L(vi)
+     ,pio_EK          => pio_EK
+     ,pio_PParCatMask => vPParCatMask
+     ,pio_PParRefMask => vPParRefMask
+     ,pio_TPPar       => pio_TPPar
+     ,pio_Scrap       => vScrap
+    );
+
+  END LOOP;
+
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   reclassifyScrap
+--
+-- DESCRIPTION: Reclassifictation of scrap after a production.
+--
+-- SEE: kmpProdPES.reclassifyScrap
+--
+-- HISTORY:     jli 2018-03-21 created
+--
+-- ===========================================================================
+PROCEDURE reclassifyScrap(
+  pi_MeIdMother        IN     MAT.ME_ID%TYPE,
+  pio_ECtx             IN OUT gloDefPrj.typEreigniskontextPrj,
+  pio_PParCatMask      IN OUT gloDefPPAR.typPParCategoryMask,
+  pio_PParRefMask      IN OUT gloDefPPAR.typPParReferenceMask,
+  pio_TPPar            IN OUT TypTPPar,
+  pio_Scrap_L          IN OUT gloDefPES.typGeom_L
+)
+IS
+BEGIN
+  kmpProdPES.reclassifyScrap(
+    pi_MeIdMother     =>  pi_MeIdMother,
+    pio_ECtx          =>  pio_ECtx,
+    pio_PParCatMask   =>  pio_PParCatMask,
+    pio_PParRefMask   =>  pio_PParRefMask,
+    pio_TPPar         =>  pio_TPPar,
+    pio_Scrap_L       =>  pio_Scrap_L );
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   updateProduction
+--
+-- DESCRIPTION: Update of a production.
+--
+-- SEE: kmpProdPES.updateProduction
+--
+-- HISTORY:     NL 2018-06-05 created
+--
+-- ===========================================================================
+PROCEDURE updateProduction(
+  pio_MatPrjRec    IN OUT gloDefPrj.typMatPrjRec
+ ,pio_ECtx         IN OUT gloDefPrj.typEreigniskontextPrj
+ ,pio_PParCatMask  IN OUT gloDefPPAR.typPParCategoryMask
+ ,pio_PParRefMask  IN OUT gloDefPPAR.typPParReferenceMask
+ ,pio_tPPar        IN OUT typTPPar
+)
+IS
+BEGIN
+  kmpProdPES.updateProduction(
+    pio_MatPrjRec   => pio_MatPrjRec
+   ,pio_ECtx        => pio_ECtx
+   ,pio_PParCatMask => pio_PParCatMask
+   ,pio_PParRefMask => pio_PParRefMask
+   ,pio_tPPar       => pio_tPPar
+   );
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   bookNoProcessing
+--
+-- DESCRIPTION: Skips the PO step where the material is allocated to and switches
+--   it to the next step.
+--
+-- SEE: kmpProdPES / kmpPES#MatNoProcessing for more information
+--
+-- HISTORY:     jlippke 2019-05-07 created
+--
+-- ===========================================================================
+PROCEDURE bookNoProcessing(
+  pio_MatPrjRec    IN OUT gloDefPrj.typMatPrjRec,
+  pio_ECtx         IN OUT gloDefPrj.typEreigniskontextPrj,
+  pi_LocationTgt   IN     gloDefPES.typLagerort    := NULL
+)
+IS
+BEGIN
+  kmpProdPES.bookNoProcessing(
+    pio_MatPrjRec   => pio_MatPrjRec,
+    pio_ECtx        => pio_ECtx,
+    pi_LocationTgt  => pi_LocationTgt );
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   bookOPSFinish
+--
+-- DESCRIPTION: Books FINISH for the OPS PO step.
+--              Material leaves the OPS area and can be processed on the next step (if exists)
+--              No material changes allowed in standard procedure -> API changed from material row to ME_ID
+--
+-- HISTORY:     nr 2019-08-25 created
+--              uwe 2020-06-02 API in kmpProdPES changed
+--
+-- ===========================================================================
+PROCEDURE bookOPSFinish(
+  pio_MatPrjRec    IN OUT gloDefPrj.typMatPrjRec,
+  pio_ECtx         IN OUT gloDefPrj.typEreigniskontextPrj,
+  pi_LocationTgt   IN     gloDefPES.typLagerort    := NULL
+)
+IS
+  vMatPrjRec  gloDefPrj.typMatPrjRec;
+BEGIN
+  kmpProdPES.bookOPSFinish(
+    pi_ME_ID        => pio_MatPrjRec.vMat.ME_ID
+   ,pio_ECtx        => pio_ECtx
+   ,pi_LocationTgt  => pi_LocationTgt
+   ,po_Mat          => vMatPrjRec.vMat );
+
+  pio_MatPrjRec.vMat := vMatPrjRec.vMat;
+END;
+
+
+-- ===========================================================================
+END kmpProdFlowPESPrj;

@@ -1,0 +1,2463 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: vishal.panwar $ $Date:: 2025-10-15 11:12:51 +0530 #$ $Revision: 29122 $
+kmpQMQDPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     kmpQMQDPrx
+--
+-- DESCRIPTION: Quality decision related actions, qualified, concession, deallocation
+--              and so on.
+--
+-- HISTORY:     zliu 2023-12-28 created
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'kmpQMQDPrx.';
+
+TSTCHARS    CONSTANT 	TYPTSTRING :=  TYPTSTRING ('YS2','YS5','YSH','YSL','UTS','ELONG');
+NTCHARS     CONSTANT 	TYPTSTRING :=  TYPTSTRING ('ENERGYSURF1','ENERGYSURF2','ENERGYSURF3','ENERGYSURFAV','ENERGY1','ENERGY2','ENERGY3','ENERGYAV');
+BENDCHARS   CONSTANT	TYPTSTRING :=  TYPTSTRING ('BENDRES');
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+
+-- ===========================================================================
+--
+-- FUNCTION:    getPoCharValue
+--
+-- DESCRIPTION: get PO char value.
+--
+-- HISTORY:     calvarez 2024-03-21 created
+--
+-- @param pi_ME_ID  MAT.ME_ID
+-- @return         found TypRGenericChar entry
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getPoCharValue (
+  pi_FA_NR        IN      FAU.FA_NR%TYPE
+ ,pi_CharName     IN      MATCHAR.CHARNAME%TYPE
+)
+RETURN TypRGenericChar
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getPoCharValue';
+  vPoCh               POCHAR%ROWTYPE := NULL;
+  vChar               TypRGenericChar;
+  vCharId             NUMBER;
+BEGIN
+  vChar := TypRGenericChar();
+
+  IF NOT tabFAU.exist(pi_FA_NR) THEN
+    RETURN vChar;
+  END IF;
+
+  SELECT MAX(CHARID) INTO vCharId FROM POCHAR WHERE POID = pi_FA_NR AND CHARNAME = pi_CharName;
+
+  IF vCharId IS NOT NULL THEN
+
+    tabPoChar.sel(vCharId, vPoCh);
+
+    vChar.CHARID     := vPoCh.CHARID;
+    vChar.CHARNAME   := vPoCh.CHARNAME;
+    vChar.VALUETYPE  := vPoCh.VALUETYPE;
+    vChar.RANGETYPE  := vPoCh.RANGETYPE;
+    vChar.CVALUE     := vPoCh.CVALUE;
+    vChar.CVALUEMIN  := vPoCh.CVALUEMIN;
+    vChar.CVALUEMAX  := vPoCh.CVALUEMAX;
+    vChar.NVALUE     := vPoCh.NVALUE;
+    vChar.NVALUEMIN  := vPoCh.NVALUEMIN;
+    vChar.NVALUEMAX  := vPoCh.NVALUEMAX;
+    vChar.DVALUE     := vPoCh.DVALUE;
+    vChar.DVALUEMIN  := vPoCh.DVALUEMIN;
+    vChar.DVALUEMAX  := vPoCh.DVALUEMAX;
+
+  END IF;
+
+  RETURN vChar;
+END getPoCharValue;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getMatCharValue
+--
+-- DESCRIPTION: get Mat char value.
+--
+-- HISTORY:     calvarez 2024-03-21 created
+--
+-- @param pi_ME_ID  MAT.ME_ID
+-- @return         found TypRGenericChar entry
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getMatCharValue (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+ ,pi_CharName     IN      MATCHAR.CHARNAME%TYPE
+)
+RETURN TypRGenericChar
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getMatCharValue';
+  vMatCh             MATCHAR%ROWTYPE := NULL;
+  vChar              TypRGenericChar;
+  vCharId            NUMBER;
+BEGIN
+  vChar := TypRGenericChar();
+
+  IF NOT tabMAT.exist(pi_ME_ID) THEN
+    RETURN vChar;
+  END IF;
+
+  SELECT MAX(CHARID) INTO vCharId FROM MATCHAR WHERE ME_ID = pi_ME_ID AND CHARNAME = pi_CharName;
+
+  IF vCharId IS NOT NULL THEN
+
+    tabMatChar.sel(vCharId, vMatCh);
+
+    vChar.CHARID     := vMatCh.CHARID;
+    vChar.CHARNAME   := vMatCh.CHARNAME;
+    vChar.VALUETYPE  := vMatCh.VALUETYPE;
+    vChar.RANGETYPE  := vMatCh.RANGETYPE;
+    vChar.CVALUE     := vMatCh.CVALUE;
+    vChar.CVALUEMIN  := vMatCh.CVALUEMIN;
+    vChar.CVALUEMAX  := vMatCh.CVALUEMAX;
+    vChar.NVALUE     := vMatCh.NVALUE;
+    vChar.NVALUEMIN  := vMatCh.NVALUEMIN;
+    vChar.NVALUEMAX  := vMatCh.NVALUEMAX;
+    vChar.DVALUE     := vMatCh.DVALUE;
+    vChar.DVALUEMIN  := vMatCh.DVALUEMIN;
+    vChar.DVALUEMAX  := vMatCh.DVALUEMAX;
+
+  END IF;
+
+  RETURN vChar;
+END getMatCharValue;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_findActiveQDbyMat
+--
+-- DESCRIPTION: Look for active QD entries the material is part of.
+--              Finished and released entries are ignored.
+--              PO reference must also match to qualify.
+--              Returns list of inspection lot ids of resulting QD lots.
+--
+-- @param pi_MatRefType   RefType for Matid (e.g. 'MAT')
+-- @param pi_MatId        Reference material used to collect quality results
+-- @param pi_poId         referenced PO related to material
+-- @param pi_ag_id        referenced PO step related to material
+-- @param pio_TInstrList    output list of QD lots
+--
+-- =========================================================================
+PROCEDURE L_findActiveQDbyMat(
+  pi_MatRefType    IN     QMTESTLOT.MATREFTYPE%TYPE,
+  pi_MatId         IN     QMTESTLOT.MATID%TYPE,
+  pi_PoId          IN     FAU.FA_NR%TYPE,
+  pi_ag_id         IN     FAG.AG_ID%TYPE,
+  pio_ILotId_L     IN OUT NOCOPY kmpInspectionLotPES.typILotId_L
+)
+IS
+  vPOStepRef      VARCHAR2(40);
+BEGIN
+  vPOStepRef := kmpQMQD.formatPoStepRef(pi_PoId, pi_ag_id);
+
+  SELECT DISTINCT il.InspectionLotId BULK COLLECT INTO pio_ILotId_L
+    FROM TestinstructionHead ti, QMTestLot qtl, InspectionLot il
+   WHERE qtl.InspectionLotId = il.InspectionLotId
+     AND qtl.TestinstructionId = ti.TestinstructionId
+     AND qtl.matid        = pi_MatId
+     AND qtl.matRefType   = pi_MatRefType
+     AND qtl.SYS_KZ       = gloDef.SYS_KZ_AKTIV
+     AND qtl.POStepRef    = vPOStepRef
+     AND il.InspecLotType IN (entInspectionLotPES.ILOTTYPE_QD, entInspectionLotPES.ILOTTYPE_QDTAC)
+     AND il.FLAGQDDONE    = Glo.FLAG_NO
+    --pre 5.09 AND  il.QDSTATUS NOT IN (kmpQMQD.QDSTA_RELEASED, kmpQMQD.QDSTA_FINISHED)
+     AND il.SYS_KZ        = gloDef.SYS_KZ_AKTIV
+     AND ti.SYS_KZ        = gloDef.SYS_KZ_AKTIV
+   ORDER BY il.InspectionLotId;
+
+END L_findActiveQDbyMat;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getQDJournal
+--
+-- DESCRIPTION: get last QD related QMJOURNAL entry.
+--
+-- HISTORY:     zliu 2024-03-20 created
+--
+-- ===========================================================================
+PROCEDURE L_getQDJournal (
+  pi_MatPrjRec    IN      gloDefPrj.typMatPrjRec
+ ,pi_QMAction     IN      VLQMACTIONCODE.ACTIONCODE%TYPE
+ ,po_QMJournal    OUT     NOCOPY QMJOURNAL%ROWTYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_getQDJournal';
+  vQMJournal         QMJOURNAL%ROWTYPE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  FOR vi IN (SELECT * FROM QMJOURNAL 
+              WHERE MATID = pi_MatPrjRec.vMAT.ME_ID 
+                AND MATREFTYPE = 'MAT' 
+                AND EVENTCODE = pi_QMAction 
+              ORDER BY QMJID DESC)
+  LOOP
+    vQMJournal := vi;
+    EXIT;
+  END LOOP;
+
+  po_QMJournal := vQMJournal;
+  gloLogPrj.traceOut('', LOCATION);
+END L_getQDJournal;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   settleWait4QDDefect
+--
+-- DESCRIPTION: settle wait4QD defect (blocking) after quality decision, qualified,
+--              concession, degrade, deallocation and so on.
+--
+-- HISTORY:     zliu 2024-01-24 created
+--
+-- @param pi_ME_ID  Material internal ID
+-- @param pio_EK    Event context
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE settleWait4QDDefect (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+ ,pio_EK          IN OUT  gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'settleWait4QDDefect';
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+  vMatPrjRecOrig     gloDefPrj.TypMatprjRec;
+  vMatFehler_L       gloDefPES.typMatFehler_L;
+  vMatFehlerOri_L    gloDefPES.typMatFehler_L;
+BEGIN
+  gloLogPrj.traceIn('SubSystem/SubSystemID ='||pio_EK.SubSystem||'/'||pio_EK.SubSystemID ||'. ME_ID: ' || pi_ME_ID, LOCATION);
+
+  entMAT.sel(
+    pi_ME_Id           => pi_ME_ID,
+    pio_MatPrjRec      => vMatPrjRec
+  );
+  vMatPrjRecOrig := vMatPrjRec;
+  kmpMatDefectUtils.getActiveDefects2Mat (
+    pi_ME_ID           => pi_ME_ID
+   ,po_MatDefect_L     => vMatFehler_L
+  );
+  SELECT * BULK COLLECT INTO vMatFehler_L 
+    FROM matfehler
+   WHERE me_id        = pi_ME_ID 
+     AND sys_kz       = gloDef.SYS_KZ_AKTIV 
+     AND flagIsActive = glo.FLAG_YES
+     AND FEHLERTYP    = kmpQMQDPrx.TYPE_WAIT4QD
+  ORDER BY lfd_nr ASC;
+  vMatFehlerOri_L := vMatFehler_L;
+
+  kmpPES.MatFehlerErledigen(
+        pio_MatPrjRec   => vMatPrjRec,
+        pio_EK          => pio_EK,
+        pio_MatFehler_L => vMatFehler_L
+  );
+  kmpMatFehlerPES.postDefectUpdate(vMatPrjRec, vMatPrjRecOrig,
+                                   vMatFehler_L, vMatFehlerOri_L, pio_EK);
+
+  gloLogPrj.traceOut('', LOCATION);
+END settleWait4QDDefect;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   initXMAT_QD
+--
+-- DESCRIPTION: initialize XMAT_QD%ROWTYPE and create inspection test result if not exist.
+--
+-- HISTORY:     calvarez 2024-01-31 created
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE initXMAT_QD(
+    pi_ME_ID    IN    XMAT_QD.ME_ID%TYPE
+  , po_XMatQD   OUT   XMAT_QD%ROWTYPE
+)
+IS
+  LOCATION CONSTANT   gloLog.typLocation := PACKNAME || 'initXMAT_QD';
+  vXMatQD           XMAT_QD%ROWTYPE;
+  vSampMat          SAMP_MAT%ROWTYPE;
+  vME_ID            XMAT_QD.ME_ID%TYPE := pi_ME_ID;
+  vCount            NUMBER;
+BEGIN
+  IF NOT tabXMAT_QD.exist(vME_ID) THEN
+    tabXMAT_QD.init(vXMatQD);
+    vXMatQD.ME_ID := vME_ID;
+    tabXMAT_QD.ins(vXMatQD);
+  END IF;
+  tabXMAT_QD.sel(vME_ID, vXMatQD);
+
+  SELECT COUNT (*) INTO vCount FROM SAMP_MAT WHERE SAMP_IDENT = vXMatQD.INSP_SAMP_IDENT
+  AND SYS_KZ = gloDef.SYS_KZ_AKTIV;
+
+  -- create surface inspection test result if not exist
+  IF vXMatQD.INSP_SAMP_IDENT IS NULL OR vCount = 0 THEN
+    gloLogPrj.trace('create inpsection instance', LOCATION);
+    kmpQMInspectionPesPrx.createInspection (
+      pi_ME_ID        => vXMatQD.ME_ID
+     ,pi_TestName     => kmpQMInspectionPesPrx.SUR_INSPECTION
+     ,po_SampMatID    => vSampMat.SampMatID
+    );
+    tabSAMP_MAT.sel(vSampMat.SampMatID, vSampMat);
+    vXMatQD.INSP_SAMP_IDENT  := vSampMat.SAMP_IDENT;
+    tabXMAT_QD.upd(vXMatQD);
+  END IF;
+
+  SELECT COUNT (*) INTO vCount FROM SAMP_MAT WHERE SAMP_IDENT = vXMatQD.SELFCON_SAMP_IDENT
+  AND SYS_KZ = gloDef.SYS_KZ_AKTIV;
+  -- create auto control inspection test result if not exist
+  IF vXMatQD.SELFCON_SAMP_IDENT  IS NULL OR vCount = 0 THEN
+    gloLogPrj.trace('create inpsection instance', LOCATION);
+    kmpQMInspectionPesPrx.createInspection (
+      pi_ME_ID        => vXMatQD.ME_ID
+     ,pi_TestName     => kmpQMInspectionPesPrx.QCH_INSPECTION
+     ,po_SampMatID    => vSampMat.SampMatID
+    );
+    tabSAMP_MAT.sel(vSampMat.SampMatID, vSampMat);
+    vXMatQD.SELFCON_SAMP_IDENT   := vSampMat.SAMP_IDENT;
+    tabXMAT_QD.upd(vXMatQD);
+  END IF;
+  po_XMatQD := vXMatQD;
+END initXMAT_QD;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   checkCoilDefect
+--
+-- DESCRIPTION: check coil defect information.
+--
+-- HISTORY:     zliu 2024-03-15 created
+--
+-- @param pi_ME_ID  Material internal ID
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE checkCoilDefect (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'checkCoilDefect';
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+  vMatFehler_L       gloDefPES.typMatFehler_L;
+  vCnt1A             PLS_INTEGER;
+  vCnt2A             PLS_INTEGER;
+  vCntRP             PLS_INTEGER;
+  vCnt3A             PLS_INTEGER;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  entMAT.sel(
+    pi_ME_Id           => pi_ME_ID,
+    pio_MatPrjRec      => vMatPrjRec
+  );
+
+  -- get all actived defects
+  FOR vi IN (SELECT * FROM MATFEHLER MF
+   			      WHERE MF.ME_ID = pi_ME_ID
+                AND SYS_KZ = gloDef.SYS_KZ_AKTIV
+				        AND DTSTORNO IS NULL
+				        AND DTLOESCHUNG IS NULL
+				        AND DTERLEDIGUNG IS NULL
+                AND FLAGISACTIVE = 'Y')
+  LOOP
+    tabMatFehler.sel(vi.ME_ID, vi.LFD_NR, vMatFehler_L(vMatFehler_L.COUNT() + 1));
+  END LOOP;
+
+  SELECT COUNT(*)
+    INTO vCnt1A
+    FROM TABLE(vMatFehler_L)
+   WHERE NVL(XFLAG_1ACHOICE, '-') = glo.FLAG_YES;
+
+  SELECT COUNT(*)
+    INTO vCnt2A
+    FROM TABLE(vMatFehler_L)
+   WHERE NVL(XFLAG_2ACHOICE, '-') = glo.FLAG_YES; 
+
+  SELECT COUNT(*)
+    INTO vCnt3A
+    FROM TABLE(vMatFehler_L) MF, VLFEHLERTYP FT
+   WHERE MF.FEHLERTYP = FT.FEHLERTYP
+   AND NVL(FT.KZZULSCHROTT, '-') = glo.FLAG_YES;
+
+  -- check just one kind of defect is allowed
+  IF (vCnt1A > 0 AND (vCnt2A > 0 OR vCnt3A > 0 )) OR 
+     (vCnt2A > 0 AND vCnt3A > 0) 
+  THEN
+    gloErr4PRJMD.raiseSameDefectProp(vMatPrjRec.vMat.BEZEICHNUNG);
+  END IF;
+  
+  gloLogPrj.traceOut('', LOCATION);
+END checkCoilDefect;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_checkQualified
+--
+-- DESCRIPTION: check whether qualified/concession are possible.
+--
+-- HISTORY:     zliu 2024-06-20 created
+--
+-- ===========================================================================
+PROCEDURE L_checkQualified (
+  pi_MatPrjRec        IN              gloDefPrj.typMatPrjRec
+ ,pi_FlagConcess      IN              VARCHAR2 := glo.FLAG_NO
+ ,pi_reason4Concess   IN              VLFEHLERTYP.FEHLERTYP%TYPE := NULL
+ ,po_ILotId_L             OUT NOCOPY  kmpInspectionLotPES.typILotId_L
+ ,po_FlagQual             OUT         BOOLEAN
+ ,po_NQChars              OUT         VARCHAR2 
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_checkQualified';
+  vtQMOP             tabQMOPERATION.typTabPK;
+  vtCharName         tabQMCHARACTERISTIC.typTabPK;
+  vError_L           gloList.typTabStrings; 
+  tMatFehler_L       gloDefPES.typMatFehler_L;
+  vDummy             PLS_INTEGER;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  L_findActiveQDbyMat(
+    pi_MatRefType    => gloDefQM.REFTYPE_MAT
+   ,pi_MatId         => pi_MatPrjRec.vMat.ME_ID
+   ,pi_PoId          => pi_MatPrjRec.vMat.FA_NR
+   ,pi_ag_id         => pi_MatPrjRec.vMat.ag_id
+   ,pio_ILotId_L     => po_ILotId_L
+  );
+
+  po_FlagQual := TRUE;
+
+  -- check the last QD ILot
+  IF po_ILotId_L.COUNT > 0 
+  AND entFAGPES.getAGTyp2AG(pi_MatPrjRec.vMat.FA_NR, pi_MatPrjRec.vMat.ag_id) IN
+  (entAgStammdatenPrx.POSTEPTYPE_FQC, entAgStammdatenPrx.POSTEPTYPE_PAC, entAgStammdatenPrx.POSTEPTYPE_RTS) THEN
+   
+    -- Check blocking defects
+    kmpMatDefectUtils.getActiveDefects2Mat(pi_ME_ID        => pi_MatPrjRec.vMat.ME_ID
+                                          ,po_MatDefect_L  => tMatFehler_L);
+    
+
+    FOR vi IN 1..tMatFehler_L.COUNT
+    LOOP
+
+      IF glo.equals(tMatFehler_L(vi).KZSPERRT, glo.FLAG_YES) 
+      AND NOT (glo.equals(pi_FlagConcess, glo.FLAG_YES) AND glo.equals(tMatFehler_L(vi).FEHLERTYP, pi_reason4Concess))
+      AND NOT glo.equals(tMatFehler_L(vi).FEHLERTYP, 'wait4QD')THEN
+
+        IF glo.equals(pi_FlagConcess, glo.FLAG_YES) THEN
+          gloErr4PRJMD.raiseConcessionReason(tMatFehler_L(vi).FEHLERTYP);
+
+        ELSE
+          po_FlagQual := FALSE;
+          po_NQChars := tMatFehler_L(vi).FEHLERTYP;
+        END IF;
+      END IF;
+
+    END LOOP;
+
+    --Check unqualified test results
+    IF po_FlagQual THEN
+      SELECT DISTINCT NVL(QMOPERATION.TESTCLASS, QMOPERATION.OPERATIONNUMBER) BULK COLLECT INTO vtQMOP
+        FROM INSPECTIONLOTCH ILOTCH, QMOPERATION
+      WHERE ILOTCH.InspectionLotId = po_ILotId_L(1)
+        AND ILOTCH.OPERATIONNUMBER = QMOPERATION.OPERATIONNUMBER
+        AND QMOPERATION.OPERATIONNUMBER <> 'QCH';
+      
+      FOR vi IN 1..vtQMOP.COUNT LOOP
+
+        vtCharName := kmpQMQDUtilPrx.getUnqualifiedChars (
+          pi_ME_ID        => pi_MatPrjRec.vMat.ME_ID
+        ,pi_TestClass     => vtQMOP(vi).OPERATIONNUMBER
+        ,pi_FlagConcess   => pi_FlagConcess
+        );
+        
+        FOR viChar IN 1..vtCharName.COUNT LOOP
+          vDummy  := gloList.add(vError_L, vtCharName(viChar).CHARACTERISTICNAME);
+        END LOOP;
+      END LOOP;
+      
+      IF vError_L.COUNT > 0 THEN
+        IF glo.equals(pi_FlagConcess, glo.FLAG_YES) THEN
+          gloErr4PRJMD.raiseUnableConcession(pi_MatPrjRec.vMat.BEZEICHNUNG, gloList.pack(vError_L, ','));
+        ELSE
+          po_FlagQual := FALSE;
+          po_NQChars := REPLACE(gloList.pack(vError_L, ',') , 'EL_', '');
+        END IF;
+      ELSE
+        -- If no chars out of target in concession, blocking defect must be selected as reason
+        po_FlagQual := TRUE;
+      END IF;
+    END IF;
+  ELSE
+    po_FlagQual := FALSE;
+  END IF;
+  
+  gloLogPrj.traceOut('', LOCATION);
+END L_checkQualified;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   bookQualified
+--
+-- DESCRIPTION: book the material as qualified, reference to DLGQMTARGETSPESPRJ.releaseQD
+--
+-- HISTORY:     zliu 2023-12-28 created
+--
+-- @param pi_ME_ID  Material internal ID
+-- @param pio_EK    Event context
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE bookQualified (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+ ,pio_EK          IN OUT  gloDefPrj.typEreigniskontextPrj
+ ,po_IsQual       OUT     BOOLEAN
+ ,po_NQChars      OUT     VARCHAR2
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'bookQualified';
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+  vILotId_L          kmpInspectionLotPES.typILotId_L;
+  vILotRec           InspectionLot%ROWTYPE;
+  vFlagQualified     BOOLEAN;
+  VNQChars           VARCHAR2 (200 CHAR); 
+  vNull_CCMM          MATCHAR.CVALUE%TYPE := kmpCharAuxPrx.getMatChar(pi_ME_ID, 'NULL_CCMM').CVALUE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+  pio_EK.Ausloeser := 'QDRELEASE';
+  pio_EK.QMInternalInfo2 := NULL;
+  gloLogPrj.dbg('The EK date before qualified is <'||pio_EK.DTBEGINN||'>', LOCATION);
+
+  -- get QD inspection lot ID from ME_ID
+  entMAT.sel(
+    pi_ME_Id           => pi_ME_ID,
+    pio_MatPrjRec      => vMatPrjRec
+  );
+  
+  L_checkQualified(
+    pi_MatPrjRec    => vMatPrjRec
+   ,pi_FlagConcess  => glo.FLAG_NO
+   ,po_ILotId_L     => vILotId_L
+   ,po_FlagQual     => vFlagQualified
+   ,po_NQChars      => VNQChars   
+  );
+
+  IF vFlagQualified AND glo.equals(vNull_CCMM, glo.FLAG_NO) THEN
+    FOR viLotId IN 1..vILotId_L.COUNT LOOP
+      kmpQMQDStub.releaseQD(vILotId_L(viLotId), pio_EK);
+
+      tabInspectionLot.sel(vILotId_L(viLotId), vILotRec);
+      vILotRec.SYS_KZ              := gloDef.SYS_KZ_GELOESCHT;
+      tabInspectionLot.upd(vILotRec);
+    END LOOP;
+
+    -- settle wait4QD defect
+    settleWait4QDDefect(pi_ME_ID, pio_EK);
+
+    gloLogPrj.dbg('The EK date after qualified is <'||pio_EK.DTBEGINN||'>', LOCATION);
+  ELSE
+    po_NQChars := VNQChars;
+  END IF;
+  po_IsQual := vFlagQualified;
+  gloLogPrj.traceOut('', LOCATION);
+END bookQualified;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   bookConcession
+--
+-- DESCRIPTION: book the material as concession.
+--
+-- HISTORY:     zliu 2023-12-28 created
+--
+-- @param pi_ME_ID  Material internal ID
+-- @param pio_EK    Event context
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE bookConcession (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+ ,pi_Reason       IN      VLFEHLERTYP.FEHLERTYP%TYPE
+ ,pio_EK          IN OUT  gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'bookConcession';
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+  vILotId_L          kmpInspectionLotPES.typILotId_L;
+  vILotRec           InspectionLot%ROWTYPE;
+  vQMJournal         QMJOURNAL%ROWTYPE;
+  vDummyFlag         BOOLEAN;
+  vDummyChars        VARCHAR2 (200); 
+  vNull_CCMM          MATCHAR.CVALUE%TYPE := kmpCharAuxPrx.getMatChar(pi_ME_ID, 'NULL_CCMM').CVALUE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+  pio_EK.Ausloeser := QM_ACTION_CODE_CONCESSION;
+  pio_EK.QMInternalInfo2 := 'Concession reason =' || pi_Reason;
+
+  -- get QD inspection lot ID from ME_ID
+  entMAT.sel(
+    pi_ME_Id           => pi_ME_ID,
+    pio_MatPrjRec      => vMatPrjRec
+  );
+  L_checkQualified(
+    pi_MatPrjRec      => vMatPrjRec
+   ,pi_FlagConcess    => glo.FLAG_YES
+   ,pi_reason4Concess => pi_Reason
+   ,po_ILotId_L       => vILotId_L
+   ,po_FlagQual       => vDummyFlag
+   ,po_NQChars        => vDummyChars
+  );
+
+  IF pi_Reason IS NOT NULL THEN
+    entMatFehlerPrx.settleDefect( vMatPrjRec, pi_Reason, pio_EK );
+	  gloLogPrj.trace( pi_Reason || ' will be settled as it is reason for concession', LOCATION );
+  END IF;
+  
+  IF glo.equals(vNull_CCMM, glo.FLAG_NO) THEN
+    -- settle wait4QD defect
+    settleWait4QDDefect(pi_ME_ID, pio_EK);
+
+    FOR viLotId IN 1..vILotId_L.COUNT LOOP
+      kmpQMQDStub.releaseQD(vILotId_L(viLotId), pio_EK);
+
+      tabInspectionLot.sel(vILotId_L(viLotId), vILotRec);
+      vILotRec.SYS_KZ              := gloDef.SYS_KZ_GELOESCHT;
+      tabInspectionLot.upd(vILotRec);
+    END LOOP;
+
+    -- Update MAT from database
+    entMAT.sel(
+      pi_ME_Id           => pi_ME_ID,
+      pio_MatPrjRec      => vMatPrjRec
+    );
+
+    -- update QMJournal, do workaround for QMJournal, change the QMACTIONCODE to MATCONCESSIONQM
+    L_getQDJournal(
+      pi_MatPrjRec    => vMatPrjRec,
+      pi_QMAction     => QM_ACTION_CODE_QUALIFIED,
+      po_QMJournal    => vQMJournal
+    );
+    vQMJournal.EVENTCODE := QM_ACTION_CODE_CONCESSION;
+    vQMJournal.PRIMARYDEFECT := pi_Reason;
+    tabQMJOURNAL.upd(vQMJournal);
+  ELSE
+    gloErr4PrjMD.raiseConcessionNotAllowed( vMatPrjRec.vMAT.BEZEICHNUNG );
+  END IF;
+
+  gloLogPrj.traceOut('', LOCATION);
+END bookConcession;
+
+-- ===========================================================================
+-- PROCEDURE:   L_checkFlagsReasson4NA
+--
+-- DESCRIPTION: cleans defects reason for NA flags 
+--
+-- HISTORY:     calvarez 2024-12-17 created
+--
+-- ===========================================================================
+PROCEDURE L_checkFlagsReasson4NA (
+  pi_ME_ID        IN    MAT.ME_ID%TYPE,
+  pi_FehlerTyp    IN    MATFEHLER.FEHLERTYP%TYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_checkFlagsReasson4NA';
+  vMatFehler         MATFEHLER%ROWTYPE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  -- check no other existing defect is checked as reason for NA
+  FOR cv IN (SELECT * FROM XQD_DEFECT_VD WHERE ME_ID = pi_ME_ID)
+  LOOP
+    IF cv.FEHLERTYP <> pi_FehlerTyp AND
+      (cv.XFLAG_1ACHOICE = glo.FLAG_YES OR cv.XFLAG_2ACHOICE = glo.FLAG_YES) 
+    THEN
+      tabMatFehler.sel(cv.ME_ID, cv.LFD_NR, vMatFehler , pi_ForUpdate => TRUE);
+      vMatFehler.XFLAG_1ACHOICE := glo.FLAG_NO;
+      vMatFehler.XFLAG_2ACHOICE := glo.FLAG_NO;
+      tabMatFehler.upd(vMatFehler);
+    END IF;
+  END LOOP;
+
+  gloLogPrj.traceOut('', LOCATION);
+END L_checkFlagsReasson4NA;
+-- ===========================================================================
+--
+-- PROCEDURE:   bookDowngrade
+--
+-- DESCRIPTION: book the material as downgrade.
+--
+-- HISTORY:     zliu 2023-12-28 created
+--
+-- @param pi_ME_ID  Material internal ID
+-- @param pio_EK    Event context
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE bookDowngrade (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+ ,pi_Reason       IN      VLFEHLERTYP.FEHLERTYP%TYPE
+ ,pio_EK          IN OUT  gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'bookDowngrade';
+  vME_ID             MAT.ME_ID%TYPE := pi_ME_ID;
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+  vMatFehler_L       gloDefPES.typMatFehler_L;
+  vDefectType        VLFEHLERTYP%ROWTYPE;  
+  vXMatQD            XMAT_QD%ROWTYPE;
+  vQMJournal         QMJOURNAL%ROWTYPE;
+  vInitialDispo      MAT.BEWERTUNGTECHNISCH%TYPE; 
+BEGIN
+  gloLogPrj.traceIn('pi_ME_ID = '||pi_ME_ID, LOCATION);
+
+  IF pi_reason IS NULL THEN
+    gloErr4PrjMD.raiseDowngradeReasonNotSet();
+  END IF;
+
+  entMat.sel(pi_ME_ID, vMatPrjRec);
+
+  vInitialDispo := vMatPrjRec.vMat.BEWERTUNGTECHNISCH;
+  pio_EK.Ausloeser := 'MATDEGRADEQM';
+  pio_EK.QMInternalInfo2 := 'PRIMARY DEFECT=' || pi_Reason;
+  pio_EK.FA_NR := vMatPrjRec.vMat.FA_NR;
+  pio_EK.AG_ID := vMatPrjRec.vMat.AG_ID;
+
+  kmpQMQDPrx.checkCoilDefect(vME_ID);
+
+    -- get reason for downgrade
+  FOR vi IN (SELECT * FROM MATFEHLER MF
+   			      WHERE MF.ME_ID = vME_ID
+                AND MF.SYS_KZ = gloDef.SYS_KZ_AKTIV
+				        AND MF.DTSTORNO IS NULL
+				        AND MF.DTLOESCHUNG IS NULL
+				        AND MF.DTERLEDIGUNG IS NULL
+                AND (NVL(MF.XFLAG_2ACHOICE,'-') = glo.FLAG_YES OR
+                      MF.FEHLERTYP IN (SELECT FT.FEHLERTYP FROM VLFEHLERTYP FT
+                                       WHERE FT.XFLAG_2ACHOICE = glo.FLAG_YES)))
+  LOOP
+    tabMatFehler.sel(vi.ME_ID, vi.LFD_NR, vMatFehler_L(vMatFehler_L.COUNT + 1));
+  END LOOP;
+
+  IF vMatFehler_L.COUNT = 0 THEN
+    gloErr4PES.raiseNoGradeDefects();
+  END IF;
+
+  -- do downgrade
+  kmpMatQmPes.Downgrade (
+    pio_MatPrjRec          => vMatPrjRec
+   ,pio_MatFehler_L        => vMatFehler_L
+   ,pi_BewertungTechnisch  => kmpQMQDPrx.DOWNGRADE_2A
+   ,pi_ERPMaterialNr       => vMatPrjRec.vMAT.ERPMaterialNr
+   ,pi_Deallocate          => TRUE
+   ,pio_EK                 => pio_EK
+  );
+
+  --update matfehler
+  vMatFehler_L(1).XFLAG_2ACHOICE := 'Y';
+  tabMatFehler.upd(vMatFehler_L(1));
+  L_checkFlagsReasson4NA(vMatFehler_L(1).ME_ID, vMatFehler_L(1).FEHLERTYP); 
+
+  initXMAT_QD(
+      pi_ME_ID      => vME_ID
+    , po_XMatQD     => vXMatQD
+  );
+
+  tabXMAT_QD.sel(vME_ID, vXMatQD);
+  gloLogPrj.trace('Change quality decsion result to downgrade, update table XMAT_QD', LOCATION);
+  vXMatQD.REASON4NA_MAIN       := pi_Reason;
+  vXMatQD.FLAG_DOWNGRADE       := glo.FLAG_YES;
+  vXMatQD.QDCODE               :=  kmpQMQDPrx.QM_ACTION_CODE_DOWNGRADE;
+  tabXMAT_QD.upd(vXMatQD);
+
+  -- MESSE-531: update QMJournal, do workaround for QMJournal, store initial disposition as remark
+  L_getQDJournal(
+    pi_MatPrjRec    => vMatPrjRec,
+    pi_QMAction     => QM_ACTION_CODE_DOWNGRADE,
+    po_QMJournal    => vQMJournal
+  );
+  vQMJournal.REMARK := 'INITIAL DISPOSITION:' || vInitialDispo;
+  vQMJournal.PRIMARYDEFECT := pi_Reason;
+  tabQMJOURNAL.upd(vQMJournal);
+
+  -- settle wait4QD defect
+  settleWait4QDDefect(pi_ME_ID, pio_EK);
+
+  gloLogPrj.traceOut('', LOCATION);
+END bookDowngrade;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   bookDeallocate
+--
+-- DESCRIPTION: book the material as de-allocate.
+--
+-- HISTORY:     zliu 2023-12-28 created
+--
+-- @param pi_ME_ID  Material internal ID
+-- @param pio_EK    Event context
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE bookDeallocate (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+ ,pi_Reason       IN      VLFEHLERTYP.FEHLERTYP%TYPE := NULL
+ ,pio_EK          IN OUT  gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'bookDeallocate';
+  vME_ID             MAT.ME_ID%TYPE := pi_ME_ID;
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+  vMatFehler_L       gloDefPES.typMatFehler_L;
+  vXMatQD            XMAT_QD%ROWTYPE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  IF pi_reason IS NULL THEN
+    gloErr4PrjMD.raiseDeallocateReasonNotSet();
+  END IF;  
+
+  entMat.sel(vME_ID, vMatPrjRec);
+  pio_EK.Ausloeser := 'MATDEALLOCATEQM';
+  pio_EK.QMInternalInfo2 := 'PRIMARY DEFECT=' || pi_Reason;
+  pio_EK.FA_NR := vMatPrjRec.vMat.FA_NR;
+  pio_EK.AG_ID := vMatPrjRec.vMat.AG_ID;
+
+  kmpQMQDPrx.checkCoilDefect(vME_ID);
+
+    -- get reason for deallocate
+  FOR vi IN (SELECT * FROM MATFEHLER MF
+   			      WHERE MF.ME_ID = vME_ID
+                AND MF.SYS_KZ = gloDef.SYS_KZ_AKTIV
+				        AND MF.DTSTORNO IS NULL
+				        AND MF.DTLOESCHUNG IS NULL
+				        AND MF.DTERLEDIGUNG IS NULL
+                AND (NVL(MF.XFLAG_1ACHOICE,'-') = glo.FLAG_YES OR
+                      MF.FEHLERTYP IN (SELECT FT.FEHLERTYP FROM VLFEHLERTYP FT
+                                       WHERE FT.XFLAG_1ACHOICE = glo.FLAG_YES)))
+  LOOP
+    tabMatFehler.sel(vi.ME_ID, vi.LFD_NR, vMatFehler_L(vMatFehler_L.COUNT + 1));
+  END LOOP;
+
+  IF vMatFehler_L.COUNT = 0 THEN
+    gloErr4PrjMD.raiseNoDeallocateDefect();
+  END IF;
+
+  kmpMatQmPes.deallocate(
+    pio_MatPrjRec          => vMatPrjRec
+   ,pio_MatFehler_L        => vMatFehler_L
+   ,pio_EK                 => pio_EK
+  );
+  pio_EK.FA_NR := NULL;
+  pio_EK.AG_ID := NULL;
+  entMat.upd(vMatPrjRec);
+
+  --Update flag reasson4NA 
+  vMatFehler_L(1).XFLAG_1ACHOICE := 'Y';
+  tabMatFehler.upd(vMatFehler_L(1));
+  L_checkFlagsReasson4NA(vMatFehler_L(1).ME_ID, vMatFehler_L(1).FEHLERTYP); 
+
+  initXMAT_QD(
+      pi_ME_ID      => vME_ID
+    , po_XMatQD     => vXMatQD
+  );
+
+  tabXMAT_QD.sel(vME_ID, vXMatQD);
+  gloLogPrj.trace('Change quality decsion result to deallocate, update table XMAT_QD', LOCATION);
+  vXMatQD.REASON4NA_MAIN       := vMatFehler_L(1).FEHLERTYP;
+  vXMatQD.FLAG_DEALLOCATE      := glo.FLAG_YES;
+  vXMatQD.QDCODE             :=  kmpQMQDPrx.QM_ACTION_CODE_DEALLOCATE;
+  tabXMAT_QD.upd(vXMatQD);
+
+  -- settle wait4QD defect
+  settleWait4QDDefect(pi_ME_ID, pio_EK);
+
+  gloLogPrj.traceOut('', LOCATION);
+END bookDeallocate;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   markAsScrap
+--
+-- DESCRIPTION: change material disposition to 3A to be scrapped.
+--
+-- HISTORY:     calvarez 2024-09-02 created
+--
+-- @param pi_ME_ID  Material internal ID
+-- @param pio_EK    Event context
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE markAsScrap (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+ ,pi_Reason       IN      VLFEHLERTYP.FEHLERTYP%TYPE
+ ,pio_EK          IN OUT  gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'markAsScrap';
+  vME_ID             MAT.ME_ID%TYPE := pi_ME_ID;
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+  vMatFehler_L       gloDefPES.typMatFehler_L;
+  vDefectType        VLFEHLERTYP%ROWTYPE;  
+  vXMatQD            XMAT_QD%ROWTYPE;
+BEGIN
+  gloLogPrj.traceIn('pi_ME_ID = '||pi_ME_ID, LOCATION);
+
+  IF pi_reason IS NULL THEN
+    gloErr4PrjMD.raiseScrapReasonNotSet();
+  END IF;
+
+  entMat.sel(pi_ME_ID, vMatPrjRec);
+  pio_EK.Ausloeser := kmpQMQDPrx.QM_ACTION_CODE_SCRAP;
+  pio_EK.QMInternalInfo2 := 'PRIMARY DEFECT=' || pi_Reason;
+  pio_EK.FA_NR := vMatPrjRec.vMat.FA_NR;
+  pio_EK.AG_ID := vMatPrjRec.vMat.AG_ID;
+
+  kmpQMQDPrx.checkCoilDefect(vME_ID);
+
+    -- get reason for scrap
+  FOR vi IN (SELECT * FROM MATFEHLER MF
+   			      WHERE MF.ME_ID = vME_ID
+                AND MF.SYS_KZ = gloDef.SYS_KZ_AKTIV
+				        AND MF.DTSTORNO IS NULL
+				        AND MF.DTLOESCHUNG IS NULL
+				        AND MF.DTERLEDIGUNG IS NULL
+                AND MF.FEHLERTYP IN (SELECT FT.FEHLERTYP FROM VLFEHLERTYP FT
+                                       WHERE FT.KZZULSCHROTT = glo.FLAG_YES))
+  LOOP
+    tabMatFehler.sel(vi.ME_ID, vi.LFD_NR, vMatFehler_L(1));
+  END LOOP;
+
+  IF vMatFehler_L.COUNT = 0 THEN
+    gloErr4PES.raiseNoScrapDefects();
+  END IF;
+
+  -- do downgrade
+  kmpMatQmPes.Downgrade (
+    pio_MatPrjRec          => vMatPrjRec
+   ,pio_MatFehler_L        => vMatFehler_L
+   ,pi_BewertungTechnisch  => kmpQMQDPrx.DOWNGRADE_3A
+   ,pi_ERPMaterialNr       => vMatPrjRec.vMAT.ERPMaterialNr
+   ,pi_Deallocate          => TRUE
+   ,pio_EK                 => pio_EK
+  );
+
+  gloLogPrj.traceOut('', LOCATION);
+END markAsScrap;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   bookScrap
+--
+-- DESCRIPTION: book the material as scrap.
+--
+-- HISTORY:     zliu 2023-12-28 created
+--
+-- @param pi_ME_ID  Material internal ID
+-- @param pio_EK    Event context
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE bookScrap (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+ ,pio_EK          IN OUT  gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'bookScrap';
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+  vMatFehler_L       gloDefPES.typMatFehler_L;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  entMat.sel(pi_ME_ID, vMatPrjRec);
+  pio_EK.Ausloeser := 'MATSCRAPQM';
+  pio_EK.QMInternalInfo2 := 'Scrap';
+
+  kmpMatQmPes.scrap(
+    pio_MatPrjRec     => vMatPrjRec
+   ,pi_ErpMaterialNr  => vMatPrjRec.vMat.ErpMaterialNr
+   ,pio_EK            => pio_EK
+  );
+
+  gloLogPrj.traceOut('', LOCATION);
+END bookScrap;
+
+-- ===========================================================================
+--
+-- FUNCTION:   isWait4QD
+--
+-- DESCRIPTION: return the material is waiting for quality decision or not.
+--
+-- HISTORY:     zliu 2023-12-28 created
+--
+-- @param pi_ME_ID  Material internal ID
+-- @return          return true is material is waiting for QD, otherwise false.
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION isWait4QD (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+RETURN BOOLEAN
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'isWait4QD';
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+  vResult            BOOLEAN;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  entMat.sel(pi_ME_ID, vMatPrjRec);
+  vResult := entMatFehlerPesPrj.hasMatDefect(
+    pi_ME_ID             => pi_ME_ID
+   ,pi_FehlerTyp         => kmpQMQDPrx.TYPE_WAIT4QD
+   ,pi_FehlerVerursacher => NULL
+  );
+
+  RETURN vResult;
+
+  gloLogPrj.traceOut('', LOCATION);
+END isWait4QD;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getPendingQDState
+--
+-- DESCRIPTION: get pending state of coil.
+--
+-- HISTORY:     zliu 2024-03-19 created
+--
+-- @param pi_ME_ID  Material internal ID
+-- @return          return Y is material is pending for QD, otherwise false.
+--
+-- ===========================================================================
+FUNCTION getPendingQDState (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getPendingQDState';
+  vResult            BOOLEAN;
+BEGIN
+  vResult := entMatFehlerPesPrj.hasMatDefect(
+    pi_ME_ID             => pi_ME_ID
+   ,pi_FehlerTyp         => kmpQMQDPrx.TYPE_WAIT4QD
+   ,pi_FehlerVerursacher => NULL
+  );
+  RETURN glo.TO_VARCHAR(vResult);
+END getPendingQDState;
+
+-- =========================================================================
+--
+-- PROCEDURE:   createWait4QDBlock
+--
+-- DESCRIPTION: create wait4QD blocking after QD created or unreleased, precedure
+--              will be called in glo_handler(QMAction/postQMAction).
+--
+-- @param pio_QMActionCtx   Context information about the quality related
+--                          event
+--
+-- @throws assertion failed
+-- =========================================================================
+PROCEDURE createWait4QDBlock(
+  pio_QMActionCtx  IN OUT NOCOPY  gloDefQM.typQMActionCtx
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'createWait4QDBlock';
+	vMatFehler         			 MATFEHLER%ROWTYPE;
+BEGIN
+  gloLogPrj.traceIn('create wait4QD block for ME_ID <'||pio_QMActionCtx.MatPrjRec.vMat.ME_ID||'>', LOCATION);
+  --
+  -- some checks
+  -- -----------
+  IF pio_QMActionCtx.EventCode IS NULL THEN
+    gloErr4Glo.raiseNotNullColumn('pio_QMActionCtx.EventCode');
+  ELSIF pio_QMActionCtx.EventCode NOT IN (gloDefQM.QMJ_EVENT_QDLOTCREATION, gloDefQM.QMJ_EVENT_QDUNRELEASE) THEN
+    gloErr4glo.raiseConfirmationParamInvalid(pio_QMActionCtx.EventCode, 'pio_QMActionCtx.EventCode', 'pio_QMActionCtx.EventCode IN (gloDefQM.QMJ_EVENT_QDLOTCREATION, gloDefQM.QMJ_EVENT_QDUNRELEASE)');
+  END IF;
+
+  -- settle current wait4QD blocking due to the output material may have wait4qd defect for rework
+  -- but the create is not current step
+  settleWait4QDDefect(pio_QMActionCtx.MatPrjRec.vMat.ME_ID, pio_QMActionCtx.EK);
+
+  entMat.sel(pio_QMActionCtx.MatPrjRec.vMat.ME_ID, pio_QMActionCtx.MatPrjRec);
+
+  vMatFehler.ME_ID := pio_QMActionCtx.MatPrjRec.vMat.ME_ID;
+  vMatFehler.FEHLERTYP := kmpQMQDPrx.TYPE_WAIT4QD;
+  vMatFehler.FEHLERVERURSACHER := 'SYS';
+  vMatFehler.BLOCKMODE := gloDefQM.BLOCKMODE_IMMEDIATE;
+  vMatFehler.KZSPERRT := glo.Flag_Yes;
+
+  entMatFehlerPrx.createDefect (pi_MatPrjRec  => pio_QMActionCtx.MatPrjRec,
+                                pi_MatFehler		 => vMatFehler,
+                                pio_EK           => pio_QMActionCtx.EK); 
+
+  gloLogPrj.traceOut('', LOCATION);
+END createWait4QDBlock;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_undoQD
+--
+-- DESCRIPTION: undo quality decision for FQD, the mateiral is allocated to intermediate
+--              production steps, including PAC, RTS, FQC.
+--
+-- HISTORY:     zliu 2024-01-26 created
+--
+-- ===========================================================================
+PROCEDURE L_undoQD (
+  pi_MatPrjRec    IN      gloDefPrj.typMatPrjRec
+ ,pi_AgTyp        IN      FAG.AGTYP%TYPE
+ ,pio_EK          IN OUT  gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_undoQD';
+  vMatPrjRec         gloDefPrj.typMatPrjRec := pi_MatPrjRec;
+  vFag               FAG%ROWTYPE;
+  vQMActionCtx       gloDefQM.typQMActionCtx;
+  vQDRequest         kmpQMQD.typQDRequest;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  vQMActionCtx.EventCode := gloDefQM.QMJ_EVENT_QDUNRELEASE;
+  vQMActionCtx.MatPrjRec := pi_MatPrjRec;
+  vQMActionCtx.EK        := pio_EK;
+  kmpQMQDPrx.createWait4QDBlock(
+    pio_QMActionCtx   => vQMActionCtx
+  );
+
+  IF pi_Agtyp = entAgStammdatenPrx.POSTEPTYPE_FQC THEN
+    -- find FAG step, raise error if not found
+    vFag := entFagPrx.getFagFromAgtyp(vMatPrjRec.vMat.FA_NR, pi_AgTyp, pi_raise => TRUE);
+
+    -- create inspection lot
+    vQDRequest.TriggerEvent   := kmpQMQD.TRGEVT_PROD;
+    vQDRequest.MatRefType     := gloDefQM.REFTYPE_MAT;
+    vQDRequest.MatId          := vMatPrjRec.vMat.ME_ID;
+    vQDRequest.Fa_Nr          := vFag.FA_NR;
+    vQDRequest.AG_Id          := vFag.AG_ID;
+    IF pi_AgTyp = entAgStammdatenPrx.POSTEPTYPE_FQC THEN
+      vQDRequest.PrStepRel      := gloDefQM.PRSTEPREL_BEFORE;
+    ELSE
+      vQDRequest.PrStepRel      := gloDefQM.PRSTEPREL_AFTER;
+    END IF;
+    vQDRequest.ProcessContext := NULL;
+
+    kmpQMQDStd.initAndExecQD(
+      pi_QDRequest       => vQDRequest,
+      pio_EK             => pio_EK
+    );
+
+  END IF;
+  gloLogPrj.traceOut('', LOCATION);
+END L_undoQD;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   undoQD
+--
+-- DESCRIPTION: undo quality decision and material will entry wait4QD state.
+--              the material must be allocated to PO, not in APA, not in PG.
+--
+-- HISTORY:     zliu 2023-12-28 created
+--
+-- @param pi_ME_ID  Material internal ID
+-- @param pio_EK    Event context
+--
+-- @throws assertion failed
+--
+-- ===========================================================================
+PROCEDURE undoQD (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+ ,po_undone       OUT     BOOLEAN 
+ ,pio_EK          IN OUT  gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'undoQD';
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+  vFag               FAG%ROWTYPE;
+  vPG_ID             PGZ.PG_ID%TYPE;
+  vLFD_ZEILE         PGZ.LFD_ZEILE%TYPE;
+  vLFD_ZEILE_SUB     PGZ.LFD_ZEILE_SUB%TYPE;
+  vErrorText         gloTxt.TypText;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  po_undone := FALSE;
+
+  entMat.sel(pi_ME_ID, vMatPrjRec);
+
+  -- Check whether undo QD is possible or not
+  IF vMatPrjRec.vMat.FA_NR IS NULL THEN
+    -- the material is not allocated
+    gloErr4PrjMD.raiseUndoQDNotAllowedDealloc();
+  ELSIF entFauPES.isReworkOrder(vMatPrjRec.vMat.FA_NR) THEN
+    -- the material is in rework
+    gloErr4PrjMD.raiseUndoQDNotAllowedReworkPO();
+  ELSIF kmpQMQDPrx.isWait4QD(vMatPrjRec.vMat.ME_ID) THEN
+    -- the material is waiting for QD
+    gloErr4PrjMD.raiseUndoQDNotAllowedWait4QD();
+  ELSIF vMatPrjRec.vMat.XAPADATE IS NOT NULL THEN
+    -- the material is in APA
+    gloErr4PrjMD.raiseUndoQDNotAllowedAPA();
+  ELSIF kmpCheckPESprj.isMatgeplant4PG (pi_Mat           => vMatPrjRec.vMat,
+                                        po_PG_ID         => vPG_ID,
+                                        po_LFD_ZEILE     => vLFD_ZEILE,
+                                        po_LFD_ZEILE_SUB => vLFD_ZEILE_SUB) THEN
+    -- the material is scheduled in a program
+    gloErr4PrjMD.raiseUndoQDNotAllowedScheduled();
+
+  END IF; -- A couple more checks to go
+
+  -- check material Not charged in line for production
+  kmpCheckPES.checkMatNotInAnyLine (vMatPrjRec.vMat, vErrorText, pi_RaiseExc => FALSE);
+  IF vErrorText IS NOT NULL THEN
+    gloErr4PrjMD.raiseUndoQDNotAllowedInLine();
+  END IF;
+
+  -- Check material allocated to an AGTYP that allows Undo QD. If yes, proceed (L_UndoQD)
+  tabFag.sel(vMatPrjRec.vMat.FA_NR, vMatPrjRec.vMat.AG_ID, vFag);
+
+  CASE vFag.AGTYP
+    -- For the following PO steps, Undo QD IS allowed
+    WHEN entAgStammdatenPrx.POSTEPTYPE_PAC THEN
+      L_undoQD(vMatPrjRec, entAgStammdatenPrx.POSTEPTYPE_FQC, pio_EK);
+    WHEN entAgStammdatenPrx.POSTEPTYPE_RTS THEN
+      L_undoQD(vMatPrjRec, entAgStammdatenPrx.POSTEPTYPE_FQC, pio_EK);
+    WHEN entAgStammdatenPrx.POSTEPTYPE_PL  THEN
+      L_undoQD(vMatPrjRec, entAgStammdatenPrx.POSTEPTYPE_HR, pio_EK);
+    WHEN entAgStammdatenPrx.POSTEPTYPE_TL  THEN
+      L_undoQD(vMatPrjRec, entAgStammdatenPrx.POSTEPTYPE_HR, pio_EK);
+
+    -- For the following PO steps, Undo QD is NOT allowed
+    WHEN entAgStammdatenPrx.POSTEPTYPE_IQC THEN
+      gloErr4PrjMD.raiseUndoQDNotAllowedForAGTYP(vFag.AGTYP);
+    WHEN entAgStammdatenPrx.POSTEPTYPE_FQC THEN
+      gloErr4PrjMD.raiseUndoQDNotAllowedForAGTYP(vFag.AGTYP);
+    WHEN entAgStammdatenPrx.POSTEPTYPE_REP THEN
+      gloErr4PrjMD.raiseUndoQDNotAllowedForAGTYP(vFag.AGTYP);
+    WHEN entAgStammdatenPrx.POSTEPTYPE_CC  THEN
+      gloErr4PrjMD.raiseUndoQDNotAllowedForAGTYP(vFag.AGTYP);
+    WHEN entAgStammdatenPrx.POSTEPTYPE_HR  THEN
+      gloErr4PrjMD.raiseUndoQDNotAllowedForAGTYP(vFag.AGTYP);
+    ELSE
+      gloErr4core.raiseAGTypNotExist(vFag.AGTYP);
+  END CASE;
+
+  po_undone := TRUE;
+  gloLogPrj.traceOut('', LOCATION);
+END undoQD;
+
+-- ===========================================================================
+--
+-- FUNCTION:   isReworkOrder
+--
+-- DESCRIPTION: return the PO is reowrk order to not
+--
+-- HISTORY:     zliu 2023-12-28 created
+--
+-- @param pi_Fa_Nr  Production order
+-- @return          return Y if rework PO, otherwise N.
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION isReworkOrder (
+  pi_Fa_Nr IN fau.fa_nr%TYPE
+)
+RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'isReworkOrder';
+  vResult            VARCHAR2(1);
+BEGIN
+  vResult := glo.TO_VARCHAR(entFauPES.isReworkOrder(pi_Fa_Nr));
+  gloLogPrj.traceOut('Flag is rework order <'||pi_Fa_Nr||'> is <'||vResult||'>', LOCATION);
+  RETURN vResult;
+END isReworkOrder;
+
+-- ===========================================================================
+--
+-- Procedure:    getNextAGTYP
+--
+-- BESCHREIBUNG: finds type of next fag
+--               see getNextAG
+--
+-- EXCEPTIONS:   no exceptions, if there is no next fag, return-values is null
+--
+-- HISTORIE:     zliu 2023-12-28 created
+--
+-- ===========================================================================
+FUNCTION getNextAGTYP (
+  pi_FA_NR              IN      FAG.FA_NR%TYPE,
+  pi_AG_ID              IN      FAG.AG_ID%TYPE
+)
+RETURN FAG.AGTYP%TYPE
+IS
+  vResult            FAG.AGTYP%TYPE;
+  vNextFA_NR         FAG.FA_NR%TYPE;
+  vNextAG_ID         FAG.AG_ID%TYPE;
+BEGIN
+  entPOLPoStep.getNextAG(pi_FA_Nr, pi_AG_ID, vNextFA_Nr, vNextAG_ID, NULL, FALSE);
+  IF vNextFA_Nr IS NULL AND entPOL.isReworkOrder(pi_FA_NR) THEN
+    BEGIN
+      SELECT FA_NR_REF, AG_ID_REF INTO vNextFA_NR, vNextAG_ID
+        FROM FAUZ
+       WHERE FA_NR  = pi_FA_Nr
+         AND LFD_NR = (SELECT MAX(LFD_NR) FROM FAUZ WHERE FA_NR = pi_FA_NR);
+
+    EXCEPTION
+      WHEN NO_DATA_FOUND THEN
+        vNextFA_NR := NULL;
+        vNextAG_ID := NULL;
+      END;
+  END IF;
+
+  IF vNextFA_NR IS NOT NULL THEN
+    vResult := entFagPES.getAGTYP2AG(vNextFA_NR, vNextAG_ID);
+  END IF;
+
+  RETURN vResult;
+END getNextAGTYP;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    createQD4ReworkProd
+--
+-- DESCRIPTION:  callback
+--               to be called after production of a PO step
+--
+-- PARAMETER:    pio_MatInPrjRec_L is the list of input materials
+--               pio_MatOutPrjRec_L is the list of produced materials
+--               pio_EK is the event context of the caller
+--
+-- HISTORY:      zliu 2023-12-28 created
+--
+-- ===========================================================================
+PROCEDURE createQD4ReworkProd(
+  pio_MatInPrjRec_L     IN OUT NOCOPY gloDefPrj.typMatPrjRec_L,
+  pio_MatOutPrjRec_L    IN OUT NOCOPY gloDefPrj.typMatPrjRec_L,
+  pio_EK                IN OUT NOCOPY gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'createQD4ReworkProd';
+  vQDRequest         kmpQMQD.typQDRequest;
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+  vFag               FAG%ROWTYPE;
+BEGIN
+  FOR vi IN 1..pio_MatOutPrjRec_L.COUNT LOOP
+    entMat.sel(pio_MatOutPrjRec_L(vi).vMat.me_id, vMatPrjRec);
+    IF entPOL.isReworkOrder(pio_EK.FA_NR) AND 
+      NOT glo.equals(pio_EK.FA_NR, vMatPrjRec.vMAT.FA_NR) 
+    THEN
+      -- get previous AGTYP before rework
+      entFagPES.getPrevAG (
+        pi_FA_NR              => vMatPrjRec.vMAT.FA_NR
+       ,pi_AG_ID              => vMatPrjRec.vMAT.AG_ID
+       ,po_FA_NR              => vFag.FA_NR
+       ,po_AG_ID              => vFag.AG_ID
+      );
+
+
+      vQDRequest.TriggerEvent  := kmpQMQD.TRGEVT_PROD;
+      vQDRequest.MatRefType    := gloDefQM.REFTYPE_MAT;
+      vQDRequest.MatId         := vMatPrjRec.vMat.me_id;
+      vQDRequest.Fa_Nr         := vFag.FA_NR;
+      vQDRequest.AG_Id         := vFag.AG_ID;
+      vQDRequest.PrStepRel     := entQMInstrPes.PrStepRel_AFTER;
+      vQDRequest.ProcessContext:= NULL;
+      kmpQMQDStd.initAndExecQD(
+        pi_QDRequest       => vQDRequest
+       ,pio_EK             => pio_EK
+      );
+    END IF;
+  END LOOP;
+END createQD4ReworkProd;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getQDILotStatus
+--
+-- DESCRIPTION: get QD inspection lot status.
+--
+-- HISTORY:     zliu 2024-03-26 created
+--
+-- @param pi_ME_ID  Material internal ID
+-- @return          QD inspection lot status.
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getQDILotStatus (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+RETURN INSPECTIONLOT.QDSTATUS%TYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getQDILotStatus';
+  vILot              INSPECTIONLOT%ROWTYPE;
+BEGIN
+  FOR vi IN (SELECT ILot.*
+               FROM INSPECTIONLOT ILot, QMTESTLOT QTL
+              WHERE 1=1
+                AND QTL.INSPECTIONLOTID = ILot.INSPECTIONLOTID
+                AND QTL.MATID = pi_ME_ID
+                AND ILot.REFTYPE = 'FAU'
+                AND ILot.INSPECLOTTYPE = 'QD'
+                AND ILot.SYS_KZ = 'A'
+               ORDER BY ILot.INSPECTIONLOTID DESC )
+  LOOP
+    vILot := vi;
+    EXIT;
+  END LOOP;
+
+  RETURN vILot.QDSTATUS;
+END getQDILotStatus;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    flag4downgrade
+--
+-- DESCRIPTION: get flag the material can be downgraded or not.
+--
+-- HISTORY:     zliu 2024-03-26 created
+--
+-- @param pi_ME_ID  Material internal ID
+-- @return          'Y' is can be downgraded, otherwise 'N'.
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION flag4downgrade (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'flag4downgrade';
+  vtMatFehler        gloDefPES.typMatFehler_L;
+  vResult            VARCHAR2(1) := glo.FLAG_NO;    
+BEGIN
+  kmpMatFehlerPES.getActMatFehler(pi_ME_ID, vtMatFehler);
+
+  FOR vi IN 1..vtMatFehler.COUNT LOOP
+    IF vtMatFehler(vi).FEHLERTYP LIKE 'SE_1%' THEN
+      vResult := glo.FLAG_YES;
+      EXIT;
+    END IF;
+  END LOOP;
+
+  RETURN vResult;
+END flag4downgrade;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getElementsOutOfRange
+--
+-- DESCRIPTION: get elements out of range and returns them comma separated.
+--
+-- HISTORY:     calvarez 2024-05-29 created
+--
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getElementsOutOfRange (
+  pi_ME_ID                  IN      MAT.ME_ID%TYPE,  
+  pi_TESTINSTRUCTIONID      IN      TESTINSTRUCTIONHEAD.TESTINSTRUCTIONID%TYPE
+)
+RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getElementsOutOfRange';
+  vElems             tabQMCHARACTERISTIC.typTabPK;
+  vResult            VARCHAR2 (1000 CHAR); 
+BEGIN
+	gloLogPrj.traceIn('', LOCATION);
+
+  SELECT  LISTAGG (DISTINCT(QMC.TEXT2), ',')
+  INTO vResult
+  FROM  MAT M, FAU F, QMTESTLOT TL, INSPECTIONPLANCH IP, QMCHARACTERISTIC QMC,
+        TABLE(dlgQMTargetsPESPrj.getEvalutatedILotCH(pi_TESTINSTRUCTIONID, TL.INSPECTIONLOTID)) RS
+  WHERE 1=1
+  AND M.FA_NR = F.FA_NR
+  AND (M.ME_ID = TL.MATID OR (M.XHRCOILID IS NOT NULL AND entmat.getME_ID4LocalId(M.XHRCOILID) = TL.MATID))
+  AND M.ME_ID = pi_ME_ID
+  AND RS.QUALIFIED = 'N'
+  AND IP.REFKEY  = F.MASTERPOID  
+  AND IP.REFTYPE = 'FAU'
+  AND IP.OPERATIONNUMBER IN (SELECT OPERATIONNUMBER FROM QMOPERATION WHERE NVL(TESTCLASS, OPERATIONNUMBER) = 'CHEM')
+  AND NVL(IP.TESTCHARNAME, IP.CHARACTERISTICNAME) = QMC.CHARACTERISTICNAME
+  AND QMC.FLAGENTERRESULT = glo.FLAG_YES;
+
+
+  RETURN vResult;
+  gloLogPrj.traceOut('' , LOCATION);  
+
+END getElementsOutOfRange;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getElementsOutOfRange
+--
+-- DESCRIPTION: get elements out of range and returns them comma separated.
+--
+-- HISTORY:     calvarez 2024-05-29 created
+--
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getElementsOutOfRange (
+  pi_ME_ID                  IN      MAT.ME_ID%TYPE,
+  pi_SAMPMATID               IN     SAMP_MAT.SAMPMATID%TYPE
+)
+RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getElementsOutOfRange';
+  vSerno             NUMBER;  
+  vResult            VARCHAR2 (1000 CHAR);  
+  vtCharName         tabQMCHARACTERISTIC.typTabPK;
+  vSampResRec        SAMP_RESULT%ROWTYPE;
+  vTInstrRec         TESTINSTRUCTIONHEAD%ROWTYPE;
+  vQMOperation       QMOPERATION%ROWTYPE;
+  vError_L           gloList.typTabStrings; 
+  vDummy             PLS_INTEGER;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+  
+  SELECT MAX(SERNO) INTO vSerno FROM SAMP_RESULT WHERE SAMPMATID = pi_SAMPMATID AND VALID = glo.FLAG_YES;
+
+  tabSamp_Result.sel(pi_SampMatID, vSerno, vSampResRec);
+  tabTestinstructionHead.sel(vSampResRec.TestInstructionId, vTInstrRec);
+  tabQMOperation.sel(vTInstrRec.QMOperation, vQMOperation);
+
+  vtCharName := kmpQMQDUtilPrx.getUnqualifiedChars (
+         pi_ME_ID        => pi_ME_ID
+        ,pi_TestClass    => NVL(vQMOperation.TestClass, vQMOperation.OperationNumber)
+        ,pi_FlagConcess  => 'N'
+        );
+        
+  FOR viChar IN 1..vtCharName.COUNT LOOP
+    vDummy  := gloList.add(vError_L, vtCharName(viChar).CHARACTERISTICNAME);
+  END LOOP;
+
+  IF vError_L.COUNT > 0 THEN
+    vResult := REPLACE(gloList.pack(vError_L, ',') , 'EL_', '');
+  ELSE 
+    vResult := '';
+  END IF; 
+
+  /*
+  SELECT  LISTAGG (DISTINCT(QMC.TEXT2), ',')
+  INTO vResult
+  FROM  SAMPRESULTCH_VD SRCV, QMCHARACTERISTIC QMC
+  WHERE 1=1
+  AND SRCV.SAMPMATID = pi_SAMPMATID
+  AND SRCV.SERNO = vSerno
+  AND SRCV.OPERATIONDISPLAY LIKE 'CHEM%'
+  AND SRCV.INDICATION in ('Low', 'High', 'Required')
+  AND SRCV.CHARACTERISTICNAME IN (SELECT NVL(IP.TESTCHARNAME, IP.CHARACTERISTICNAME) FROM INSPECTIONPLANCH)
+  AND IP.REFKEY  = F.MASTERPOID  
+  AND IP.REFTYPE = 'FAU'
+  AND IP.OPERATIONNUMBER IN (SELECT OPERATIONNUMBER FROM QMOPERATION WHERE NVL(TESTCLASS, OPERATIONNUMBER) = 'CHEM') 
+  AND SRCV.CHARACTERISTICNAME = QMC.CHARACTERISTICNAME
+  AND QMC.FLAGENTERRESULT = glo.FLAG_YES;
+  */
+
+  RETURN vResult;
+  
+  gloLogPrj.traceOut('' , LOCATION);  
+
+END getElementsOutOfRange;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getElementsOutOfRangeDCPC
+--
+-- DESCRIPTION: get elements out of range according to DCPC 
+--              and returns them comma separated.
+--
+-- HISTORY:     slara 2025-09-30 created
+--
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getElementsOutOfRangeDCPC (
+  pi_ME_ID                  IN     MAT.ME_ID%TYPE,
+  pi_SAMPMATID              IN     SAMP_MAT.SAMPMATID%TYPE
+)
+RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getElementsOutOfRangeDCPC';
+  vResult            VARCHAR2 (1000 CHAR) := ' '; 
+  vQuery             VARCHAR2 (1000 CHAR);
+  vColumn            VARCHAR2 (10 CHAR);
+  vFAU               FAU%ROWTYPE;
+  vFA_NR             FAU.FA_NR%TYPE;
+  vMatPrjRec         gloDefPrj.typMatPrjRec;   
+BEGIN
+	gloLogPrj.traceIn('', LOCATION);
+
+  entMat.sel(pi_ME_ID, vMatPrjRec);
+  tabFAU.sel(vMatPrjRec.vMAT.FA_NR, vFAU, pi_raise => FALSE);
+  vFA_NR := NVL(vFAU.MASTERPOID,vMatPrjRec.vMAT.FA_NR);
+
+  IF vFA_NR IS NULL OR entFauPES.isReworkOrder(vFA_NR) THEN
+    vFA_NR := kmpCharAuxPrx.getMatChar(pi_ME_ID, 'HR_FA_NR').CVALUE;
+  END IF;
+
+  vgMinTgt := NULL;
+  vgMaxTgt := NULL;
+
+  FOR vr in (SELECT ILC.CURRENTVALUENUM, ILC.CHARACTERISTICNAME    
+                FROM  QMTESTLOT TL, INSPECTIONLOTCH ILC, QMCHARACTERISTIC QMCH,  TESTINSTRUCTIONHEAD TH
+                  WHERE 1=1
+                  AND TH.SAMPMATID = pi_SAMPMATID
+                  AND TH.TESTINSTRUCTIONID = TL.TESTINSTRUCTIONID 
+                  AND TL.INSPECTIONLOTID = ILC.INSPECTIONLOTID 
+                  AND ILC.CHARACTERISTICNAME = QMCH.CHARACTERISTICNAME
+                  AND QMCH.CHARACTERISTICNAME LIKE 'EL_%'
+                  AND QMCH.FLAGENTERRESULT = glo.FLAG_YES
+                  AND TL.SERNO = (SELECT MAX (SERNO) FROM QMTESTLOT WHERE TESTINSTRUCTIONID = TL.TESTINSTRUCTIONID )
+                  ORDER BY ILC.CHARACTERISTICNAME) LOOP
+
+    vColumn := REGEXP_SUBSTR(vr.CHARACTERISTICNAME, 'EL_(.+?)\.',1,1,NULL,1);
+
+    IF vFA_NR IS NOT NULL AND tabDD_ATTR.exist('FAUANALYSIS', vColumn) THEN
+
+      vQuery := 'BEGIN SELECT MAX(' || vColumn || ') INTO kmpQMQDPrx.vgMinTgt FROM FAUANALYSIS WHERE FA_NR = ''' || vFA_NR || ''' AND ANAREF = ''MIN''; END;';
+      GLOLOGPRJ.TRACE('QUERY TO EXECUTE: ' || vQuery , LOCATION);
+      EXECUTE IMMEDIATE vQuery;
+      vQuery := 'BEGIN SELECT MAX(' || vColumn || ') INTO kmpQMQDPrx.vgMaxTgt FROM FAUANALYSIS WHERE FA_NR = ''' || vFA_NR || ''' AND ANAREF = ''MAX''; END;';
+      EXECUTE IMMEDIATE vQuery;
+
+      IF((vgMinTgt IS NOT NULL OR vgMaxTgt IS NOT NULL) AND vr.CURRENTVALUENUM IS NULL)
+        OR vr.CURRENTVALUENUM < vgMinTgt OR vr.CURRENTVALUENUM > vgMaxTgt THEN
+        vResult := CASE vResult WHEN ' ' THEN vColumn ELSE vResult || ',' || vColumn END;
+      END IF;
+
+    END IF;
+  END LOOP;
+  RETURN vResult;
+  gloLogPrj.traceOut('' , LOCATION);  
+
+END getElementsOutOfRangeDCPC;
+
+-- ===========================================================================
+--
+-- FUNCTION:    suitsConcession
+--
+-- DESCRIPTION: checks if any characteristic is marked as suitbale for conession
+--               for a given test type and insepction lot id. Returns Y/N
+--
+-- HISTORY:     calvarez 2024-06-05 created
+--
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION suitsConcession (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE,
+  pi_FA_NR        IN      MAT.FA_NR%TYPE,
+  pi_Operation    IN      QMOPERATION.OPERATIONNUMBER%TYPE
+)
+RETURN VARCHAR2 
+IS
+  LOCATION  CONSTANT  gloLog.typLocation := PACKNAME||'suitsConcession';
+  vCharsList          TYPTSTRING;
+  vCount              NUMBER; 
+BEGIN
+	gloLogPrj.traceIn('', LOCATION);
+
+  vCharsList := CASE WHEN pi_Operation LIKE 'TST%' THEN TSTCHARS
+                     WHEN pi_Operation LIKE 'NT%' THEN NTCHARS
+                     WHEN pi_Operation LIKE 'BEND%' THEN BENDCHARS
+                     ELSE NULL END;
+
+  SELECT COUNT(*)
+   INTO vCount
+  FROM XMAT2CHARCONCESS MCC , QMCHARACTERISTIC QCH
+  WHERE 1=1
+  AND MCC.ME_ID = pi_ME_ID
+  AND MCC.FA_NR = NVL(pi_FA_NR, '-')
+  AND MCC.CHARNAME = QCH.CHARACTERISTICNAME
+  AND QCH.TESTCHARNAME MEMBER OF vCharsList
+  AND QCH.OPERATIONNUMBER = pi_Operation
+  AND MCC.FLAG_CONCESS = 'Y';
+
+  IF vCount > 0 THEN
+    RETURN 'Y';
+  END IF;
+  RETURN 'N';
+  gloLogPrj.traceOut('' , LOCATION); 
+END suitsConcession;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    changeConcessionSuit
+--
+-- DESCRIPTION: changes flag suitable for concession for the given ILotId and
+--              test name.
+--              If flag is checked, INSPECTIONLOTCH is updated to 'Y' for 
+--              non qualified characteristics related to test.
+--              If flag is unchecked, INSPECTIONLOTCH is updated  to 'N' 
+--              for all characteristics related to test.
+--
+-- HISTORY:     calvarez 2024-06-05 created
+--
+--
+-- ===========================================================================
+PROCEDURE changeConcessionSuit (
+  pi_Operation        IN      QMOPERATION.OPERATIONNUMBER%TYPE,
+  pi_CharName         IN      XMAT2CHARCONCESS.CHARNAME%TYPE,
+  pi_ME_ID            IN      XMAT2CHARCONCESS.ME_ID%TYPE,
+  pi_suitConcessFlag  IN      VARCHAR
+) 
+IS
+  LOCATION  CONSTANT  gloLog.typLocation := PACKNAME||'changeConcessionSuit';
+  vMat                MAT%ROWTYPE;
+  vCharsList          TYPTSTRING;          
+  vMat2CharConcess    XMAT2CHARCONCESS%ROWTYPE;
+BEGIN
+	gloLogPrj.traceIn('', LOCATION);
+
+  tabMat.Sel(pi_ME_ID, vMat);
+
+  vMat2CharConcess.ME_ID := vMat.ME_ID;
+  vMat2CharConcess.FA_NR := NVL(vMat.FA_NR, '-');
+  vMat2CharConcess.FLAG_CONCESS := pi_suitConcessFlag;
+
+  IF pi_CharName IS NOT NULL THEN
+  -- CHEM UPDATE
+
+    vMat2CharConcess.CHARNAME := pi_CharName;
+
+    tabXMat2CharConcess.upd (
+      pi_Row       =>      vMat2CharConcess,
+      pi_Insert    =>      TRUE
+    );
+
+  ELSE
+
+  -- MECH UPDATE
+    vCharsList := CASE WHEN pi_Operation LIKE 'TST%' THEN TSTCHARS
+                      WHEN pi_Operation LIKE 'NT%' THEN NTCHARS
+                      WHEN pi_Operation LIKE 'BEND%' THEN BENDCHARS
+                      ELSE NULL END;
+
+
+    FOR vi IN 1..vCharsList.COUNT LOOP
+
+      SELECT MAX(QCH.CHARACTERISTICNAME)
+        INTO vMat2CharConcess.CHARNAME
+      FROM  QMCHARACTERISTIC QCH
+      WHERE 1=1
+      AND QCH.OPERATIONNUMBER = pi_Operation
+      AND QCH.TESTCHARNAME = vCharsList(vi);
+
+      IF vMat2CharConcess.CHARNAME IS NOT NULL THEN
+
+        tabXMat2CharConcess.upd (
+          pi_Row       =>      vMat2CharConcess,
+          pi_Insert    =>      TRUE
+        );
+
+      END IF;
+
+    END LOOP;
+
+  END IF;
+
+  gloLogPrj.traceOut('' , LOCATION); 
+END changeConcessionSuit;
+-- ===========================================================================
+--
+-- FUNCTION:    getELasticLimit
+--
+-- DESCRIPTION: gets elastic limit related to the PO and checks if it has to
+--              be changed before displaying on QD screen
+--
+-- HISTORY:     calvarez 2024-06-05 created
+--              vp  2025-10-15, Need to change TP_XXX parameters for CP_XXX
+--
+-- ===========================================================================
+FUNCTION getELasticLimit (
+  pi_ME_ID            IN      MAT.ME_ID%TYPE,
+  pi_Rp5              IN      NUMBER,
+  pi_Rp2              IN      NUMBER,  
+  pi_ReH              IN      NUMBER,
+  pi_ReL              IN      NUMBER 
+) RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT  gloLog.typLocation := PACKNAME||'getELasticLimit';
+  vFA_NR              FAU.FA_NR%TYPE;
+  vELasticLimit       VARCHAR2 (1 CHAR);
+  vScreenEL           VARCHAR2 (16 CHAR);
+  vFlagNoResults      BOOLEAN;
+BEGIN
+	gloLogPrj.traceIn('ME_ID: '|| pi_ME_ID, LOCATION);
+
+  SELECT MAX(MASTERPOID) INTO vFA_NR FROM FAU, MAT
+  WHERE FAU.FA_NR = MAT.FA_NR AND MAT.ME_ID = pi_ME_ID;
+ 
+  -- if MASTERPOID is a rework order get original order
+  IF entFAUPES.isReworkOrder(vFA_NR) THEN
+    vFA_NR := kmpCharAuxPrx.getMatChar(pi_ME_ID, 'HR_FA_NR').CVALUE;
+  ELSE
+    vFA_NR := NVL (vFA_NR, kmpCharAuxPrx.getMatChar(pi_ME_ID, 'HR_FA_NR').CVALUE); 
+  END IF;
+
+  vELasticLimit := NVL(kmpCharAuxPrx.getPoChar(vFA_NR, 'CP_YSMEASTCOND_1').CVALUE,   --MESSE-811
+                       kmpCharAuxPrx.getPoChar(vFA_NR, 'TP_YSMEASTCOND_1').CVALUE);  
+  
+  -- MESSE-1114 When a coil does not have a real order behind, type of Re should go according to PE_DUMMY_CALIDAD DT 
+  -- Taking the first 4 digits of class of final quality with these digits, go to PE_DUMMY_CALIDAD 
+  -- to the line of that grade and take the type of Re that is with value
+  IF vELasticLimit IS NULL THEN
+    SELECT CP_YSMEASTCOND_1 INTO vELasticLimit
+     FROM XPEDUMMYCALIDAD
+    WHERE HEATGRADE = ( SELECT SUBSTR(XCALIDAD,1 ,4)  FROM MAT 
+                          WHERE ME_ID = pi_ME_ID AND ROWNUM = 1);
+  END IF; 
+
+  vFlagNoResults := pi_Rp5 IS NULL AND pi_Rp2 IS NULL AND
+                    pi_ReH IS NULL AND pi_ReL IS NULL;
+
+
+  vScreenEL := CASE WHEN vELasticLimit = 'H' AND (pi_ReH IS NOT NULL OR vFlagNoResults) THEN 'ReH' 
+                     WHEN vELasticLimit = 'L' AND (pi_ReL IS NOT NULL OR vFlagNoResults) THEN 'ReL' 
+                     WHEN vELasticLimit = '5' AND (pi_Rp5 IS NOT NULL OR vFlagNoResults) THEN 'Rp 0,5' 
+                     WHEN vELasticLimit IS NULL THEN NULL
+                     ELSE 'Rp 0,2' END;
+
+  RETURN vScreenEL;
+  gloLogPrj.traceOut('' , LOCATION); 
+END getELasticLimit;
+
+--===========================================================================
+--
+-- PROCEDURE:    checkReworkPrimaryAllowed
+--
+-- DESCRIPTION:  check if defect can be set as rework primary on a material.
+--
+-- EXCEPTION:    none
+--
+-- HISTORY:      calvarez 2024-07-12 created
+--
+--===========================================================================
+PROCEDURE checkReworkPrimaryAllowed (
+  pi_ME_ID          IN  MAT.ME_ID%TYPE,
+  pi_DefectType     IN  VLFEHLERTYP.FEHLERTYP%TYPE
+)
+IS
+vCount    NUMBER;
+vDefectMD VLFEHLERTYP%ROWTYPE;
+BEGIN
+
+  tabVLFEHLERTYP.sel(pi_DefectType, vDefectMD);
+
+  IF glo.equals(glo.FLAG_NO, vDefectMD.KZZULNACHARBEIT) THEN
+    gloErr4PRJMD.raiseDefectReworkNotAllowed(vDefectMD.FEHLERTYP); 
+  END IF;
+
+END checkReworkPrimaryAllowed;
+
+--===========================================================================
+--
+-- PROCEDURE:    checkReason4DeallocAllowed
+--
+-- DESCRIPTION:  check if defect can be set as rework primary on a material.
+--
+-- EXCEPTION:    none
+--
+-- HISTORY:      calvarez 2024-09-11 created
+--
+--===========================================================================
+PROCEDURE checkReason4DeallocAllowed (
+  pi_ME_ID          IN  MAT.ME_ID%TYPE,
+  pi_DefectType     IN  VLFEHLERTYP.FEHLERTYP%TYPE
+)
+IS
+  vDefectMD      VLFEHLERTYP%ROWTYPE;  
+  vMat           MAT%ROWTYPE;
+  vFau           FAU%ROWTYPE;
+  vFAUMaster     FAU%ROWTYPE;
+BEGIN
+  -- check defects has flag 1a checked in Master Data
+  tabVLFEHLERTYP.sel(pi_DefectType, vDefectMD);
+
+  IF NOT glo.equals(glo.FLAG_YES, vDefectMD.XFLAG_1ACHOICE) THEN
+    gloErr4PRJMD.raiseReason4DeallocNotAllowed(vDefectMD.FEHLERTYP); 
+  ELSE
+    -- MESSE-1367
+    tabMat.sel(pi_ME_ID, vMat);
+    tabFAU.sel(vMat.FA_NR, vFAU, FALSE, FALSE);
+    tabFAU.sel(vFAU.MASTERPOID, vFAUMaster, FALSE, FALSE);
+    IF (vFAU.AUFTRAGSART = gloDefPrx.DUMMY_ORDER OR vFAUMaster.AUFTRAGSART = gloDefPrx.DUMMY_ORDER) 
+       AND (pi_DefectType IN ('1999', '1B99')) THEN
+      gloErr4PRJMD.raiseReason4DeallocNotAllowed(vDefectMD.FEHLERTYP); 
+    END IF;
+  END IF;
+
+END checkReason4DeallocAllowed;
+
+--===========================================================================
+--
+-- PROCEDURE:    checkReason4DowngradeAllowed
+--
+-- DESCRIPTION:  check if defect can be set as rework primary on a material.
+--
+-- EXCEPTION:    none
+--
+-- HISTORY:      calvarez 2024-09-11 created
+--
+--===========================================================================
+PROCEDURE checkReason4DowngradeAllowed (
+  pi_ME_ID          IN  MAT.ME_ID%TYPE,
+  pi_DefectType     IN  VLFEHLERTYP.FEHLERTYP%TYPE
+)
+IS
+  vDefectMD VLFEHLERTYP%ROWTYPE;
+BEGIN
+  -- check defects has flag 2a checked in Master Data
+  tabVLFEHLERTYP.sel(pi_DefectType, vDefectMD);
+
+  IF NOT glo.equals(glo.FLAG_YES, vDefectMD.XFLAG_2ACHOICE) THEN
+    gloErr4PRJMD.raiseReason4DowngrNotAllowed(vDefectMD.FEHLERTYP); 
+  END IF;
+
+END checkReason4DowngradeAllowed;
+--===========================================================================
+--
+-- PROCEDURE:    checkReason4NA
+--
+-- DESCRIPTION:  check if defect can be set as rework primary on a material.
+--
+-- EXCEPTION:    none
+--
+-- HISTORY:      calvarez 2024-09-11created
+--
+--===========================================================================
+PROCEDURE checkReason4NA (
+  pi_ME_ID         IN  MAT.ME_ID%TYPE,
+  pi_DefectType    IN  MATFEHLER.FEHLERTYP%TYPE,
+  pi_flag_FNA      IN  BOOLEAN := FALSE
+)
+IS
+  LOCATION      CONSTANT gloLog.typLocation := PACKNAME || 'checkReason4NA';
+  vtDefect  tabMatFehler.typTabRow;
+  vExists   BOOLEAN := pi_flag_FNA;
+BEGIN
+    gloLogPrj.traceIn('ME_ID = '||pi_ME_ID || ' New reason for NA = ' ||pi_DefectType, LOCATION);
+  -- check no other existing defect is checked as reason for deallocation
+  FOR cv IN (SELECT * FROM XQD_DEFECT_VD WHERE ME_ID = pi_ME_ID)
+  LOOP
+    IF cv.FEHLERTYP <> pi_DefectType AND
+      (cv.XFLAG_1ACHOICE = glo.FLAG_YES OR cv.XFLAG_2ACHOICE = glo.FLAG_YES) 
+    THEN
+      IF vExists THEN
+        gloErr4PRJMD.raiseOnly1Reason4NAAllowed;
+      ELSE   
+        vExists := TRUE;
+      END IF;
+    END IF;
+  END LOOP;
+  gloLogPrj.traceOut('', LOCATION);
+END checkReason4NA;
+--===========================================================================
+--
+-- PROCEDURE:    updNAReason
+--
+-- DESCRIPTION:  Check if QD exists for material and if so, updates NA reason.
+--
+-- EXCEPTION:    none
+--
+-- HISTORY:      calvarez 2024-09-11 created
+--
+--===========================================================================
+PROCEDURE updNAReason (
+  pi_ME_ID          IN  MAT.ME_ID%TYPE,
+  pi_DefectType     IN  VLFEHLERTYP.FEHLERTYP%TYPE,
+  pi_Downgrade      IN  BOOLEAN := FALSE
+)
+IS
+  LOCATION      CONSTANT gloLog.typLocation := PACKNAME || 'updNAReason';
+  vtDefect      tabMatFehler.typTabRow;
+  vExists       BOOLEAN := FALSE;
+  vXMatQD       XMAT_QD%ROWTYPE;
+  vQMJournal    QMJOURNAL%ROWTYPE;
+  vQMJid        QMJOURNAL.QMJID%TYPE;
+BEGIN
+  gloLogPrj.traceIn('ME_ID = '||pi_ME_ID, LOCATION);
+
+  IF tabXMAT_QD.exist(pi_ME_ID) THEN
+    tabXMAT_QD.sel(pi_ME_ID, vXMatQD);
+    IF (vXMatQD.FLAG_DOWNGRADE = glo.FLAG_YES AND pi_Downgrade)
+     OR (vXMatQD.FLAG_DEALLOCATE = glo.FLAG_YES AND NOT pi_Downgrade) THEN
+
+      gloLogPrj.trace('Change REASON4NA_MAIN TO ' || pi_DefectType , LOCATION);
+
+      vXMatQD.REASON4NA_MAIN := pi_DefectType;
+      tabXMAT_QD.upd(vXMatQD);
+
+      SELECT MAX (QMJID) INTO vQMJid
+        FROM QMJOURNAL 
+        WHERE MATID = pi_ME_ID 
+        AND MATREFTYPE = 'MAT' 
+        AND (EVENTCODE = QM_ACTION_CODE_DOWNGRADE OR EVENTCODE = QM_ACTION_CODE_DEALLOCATE);
+
+      IF vQMJid IS NOT NULL THEN
+        tabQMJOURNAL.sel (
+          pi_QMJID         =>    vQMJid,
+          po_Row           =>    vQMJournal,
+          pi_ForUpdate     =>    TRUE
+        );
+
+        vQMJournal.PRIMARYDEFECT := pi_DefectType;
+
+        kmpQMJournalStd.correctQMJOURNAL(vQMJournal);
+      END IF;
+
+    END IF;
+  END IF;
+
+  gloLogPrj.traceOut('', LOCATION);
+END updNAReason;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    bookUnqualified
+--
+-- DESCRIPTION:  called after production of a Tension Leveling PO step
+--               Resets the AutoControlTech and QualityTech flags
+--
+-- PARAMETER:    pio_MatInPrjRec_L is the list of input materials
+--               pio_MatOutPrjRec_L is the list of produced materials
+--               pio_EK is the event context of the caller
+--
+-- ===========================================================================
+PROCEDURE bookUnqualified(
+  pio_MatInPrjRec_L     IN OUT NOCOPY gloDefPrj.typMatPrjRec_L,
+  pio_MatOutPrjRec_L    IN OUT NOCOPY gloDefPrj.typMatPrjRec_L,
+  pio_EK                IN OUT NOCOPY gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'bookUnqualified';
+  vQDRequest         kmpQMQD.typQDRequest;
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+  vFag               FAG%ROWTYPE;
+
+  vILotCh_L          tabINSPECTIONLOTCH.typTabRow;
+  vILotCh            INSPECTIONLOTCH%ROWTYPE;
+  vXMatQD            XMAT_QD%ROWTYPE;
+BEGIN
+  
+  gloLogPrj.traceIn(' ', LOCATION);
+  FOR vi IN 1..pio_MatOutPrjRec_L.COUNT LOOP
+    
+    entMat.sel(pio_MatOutPrjRec_L(vi).vMat.me_id, vMatPrjRec);
+
+    initXMAT_QD(
+        pi_ME_ID      => vMatPrjRec.vMAT.ME_ID
+      , po_XMatQD     => vXMatQD
+    );
+
+    vILotCh_L := tabINSPECTIONLOTCH.typTabRow();
+
+    vILotCh := NULL;
+    vILotCh.CHARACTERISTICNAME   := 'AutoControlTech';
+    vILotCh.CHARACTERISTICTYPE   := 'C';
+    vILotCh.CURRENTVALUE         := 'N';
+    vILotCh_L(vILotCh_L.COUNT+1) := vILotCh;
+
+    vILotCh := NULL;
+    vILotCh.CHARACTERISTICNAME   := 'QualityTech';
+    vILotCh.CHARACTERISTICTYPE   := 'C';
+    vILotCh.CURRENTVALUE         := 'N';
+    vILotCh_L(vILotCh_L.COUNT+1) := vILotCh;
+
+    kmpQMInspectionPesPrx.updateInspection (
+      pi_SAMP_IDENT   => vXMatQD.SELFCON_SAMP_IDENT,
+      pi_ILotCh_L     => vILotCh_L
+    );  
+
+    tabXMAT_QD.sel(vMatPrjRec.vMAT.ME_ID, vXMatQD);
+    vXMatQD.QDCODE             := NULL;
+    tabXMAT_QD.upd(vXMatQD);
+
+  END LOOP;
+
+   gloLogPrj.traceOut(' ', LOCATION);
+
+END bookUnqualified;
+
+-- ===========================================================================
+--
+-- FUNCTION:    isSamplePlanned
+--
+-- DESCRIPTION: checks if a sample is planned for a coil and test .
+--
+-- HISTORY:     calvarez 2024-09-25 created
+--
+-- ===========================================================================
+FUNCTION isSamplePlanned (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE,
+  pi_TestName     IN      QMOPERATION.OPERATIONNUMBER%TYPE
+)
+RETURN VARCHAR2
+IS
+  LOCATION    CONSTANT gloLog.typLocation := PACKNAME||'isSamplePlanned';
+  vIsSamplePlanned    VARCHAR2(1 CHAR);
+BEGIN
+	gloLogPrj.traceIn('ME_ID: ' || pi_ME_ID, LOCATION);
+
+  SELECT MAX(tpd.SAMPLEMARK) INTO vIsSamplePlanned
+  FROM  TESTPLANNINGDECISION tpd, TESTREQUIREMENT tr 
+  WHERE tr.TESTREQUIREMENTID = tpd.TESTREQUIREMENTID 
+  AND  tpd.matrefkey = pi_ME_ID
+  AND tr.QMOPERATION LIKE pi_TestName || '%'
+  AND tpd.TPDTYPE = 'L';
+
+  IF vIsSamplePlanned IS NULL THEN
+    SELECT MAX(QTL.FLAGKEYMAT) INTO vIsSamplePlanned
+    FROM  QMTESTLOT QTL
+    WHERE MATID LIKE pi_ME_ID
+    AND TESTINSTRUCTIONID LIKE '%' || pi_TestName || '%';
+  END IF;
+
+  RETURN vIsSamplePlanned;
+  gloLogPrj.traceOut(''  , LOCATION);  
+END isSamplePlanned;
+
+--===========================================================================
+--
+-- PROCEDURE:    checkSettleDefectAllowedForUser
+--
+-- DESCRIPTION:  check if current user is allowed to settle  defect.
+--
+-- EXCEPTION:    NotAuthorizedSettleDefect
+--
+--===========================================================================
+PROCEDURE checkSettleDefectAllowedForUser (
+  pi_DefectType     IN  VLFEHLERTYP.FEHLERTYP%TYPE
+)
+IS
+  LOCATION          CONSTANT gloLog.typLocation := PACKNAME||'checkSettleDefectAllowedForUser';
+  vCurrentUser      VARCHAR2(128) := gloEnv.userName;
+  vRoleCount        NUMBER;
+  vUserCount        NUMBER;
+  vFagSettlePoss    VARCHAR2(1);
+BEGIN
+
+  IF pi_DefectType IN (entMatFehlerPrx.DEFECTTYPE_INVALIDCOMMERCIALWEIGHT) THEN
+    gloErr4PRJMD.raiseCommercialWeightDefect(pi_DefectType);
+  END IF;
+
+  SELECT MAX(FLAGREMOVEALLOWED) INTO vFagSettlePoss 
+  FROM VLFEHLERTYP WHERE FEHLERTYP = pi_DefectType;
+
+  IF glo.equals(vFagSettlePoss, glo.FLAG_NO) THEN    
+    gloErr4PRJMD.raiseNotAuthorizedSettleDefect(vCurrentUser, pi_DefectType);
+  END IF;  
+
+  SELECT COUNT(*) INTO vRoleCount
+    FROM XDEFECTROLE_VD WHERE FEHLERTYP = pi_DefectType;
+
+  -- The defect is not assigned to any role then there is no restriction.
+  IF vRoleCount <> 0 THEN     
+
+    SELECT COUNT(*) INTO vUserCount
+      FROM XAUTHUSERROLE_VD
+      JOIN XDEFECTROLE_VD ON XDEFECTROLE_VD.ROLE = XAUTHUSERROLE_VD.ROLE
+     WHERE FEHLERTYP = pi_DefectType
+       AND UPPER(XAUTHUSERROLE_VD.USERNAME) = UPPER(vCurrentUser);
+
+    IF vUserCount = 0 THEN
+      gloErr4PRJMD.raiseNotAuthorizedSettleDefect(vCurrentUser, pi_DefectType);
+    END IF;
+  END IF;  
+
+END checkSettleDefectAllowedForUser;
+
+--===========================================================================
+--
+-- PROCEDURE:    checkDeleteDefectAllowedForUser
+--
+-- DESCRIPTION:  check if current user is allowed to delete defect.
+--
+-- EXCEPTION:    NotAuthorizedDeleteDefect
+--
+--===========================================================================
+PROCEDURE checkDeleteDefectAllowedForUser (
+  pi_DefectType     IN  VLFEHLERTYP.FEHLERTYP%TYPE
+)
+IS
+  LOCATION          CONSTANT gloLog.typLocation := PACKNAME||'checkDeleteDefectAllowedForUser';
+  vCurrentUser      VARCHAR2(128) := gloEnv.userName;
+  vRoleCount        NUMBER;
+  vUserCount        NUMBER;
+BEGIN
+
+  IF pi_DefectType IN (entMatFehlerPrx.DEFECTTYPE_INVALIDCOMMERCIALWEIGHT) THEN
+    gloErr4PRJMD.raiseCommercialWeightDefect(pi_DefectType);
+  END IF;
+
+  SELECT COUNT(*) INTO vRoleCount
+    FROM XDEFECTROLE_VD WHERE FEHLERTYP = pi_DefectType;
+
+  -- The defect is not assigned to any role then there is no restriction.
+  IF vRoleCount <> 0 THEN     
+
+    SELECT COUNT(*) INTO vUserCount
+      FROM XAUTHUSERROLE_VD
+      JOIN XDEFECTROLE_VD ON XDEFECTROLE_VD.ROLE = XAUTHUSERROLE_VD.ROLE
+     WHERE FEHLERTYP = pi_DefectType
+       AND UPPER(XAUTHUSERROLE_VD.USERNAME) = UPPER(vCurrentUser);
+
+    IF vUserCount = 0 THEN
+      gloErr4PRJMD.raiseNotAuthorizedDeleteDefect(vCurrentUser, pi_DefectType);
+    END IF;
+  END IF;  
+
+END checkDeleteDefectAllowedForUser;
+
+-- =========================================================================
+--
+-- PROCEDURE:    checkNull_CCMM
+--
+-- DESCRIPTION:  Checks null mechanical characteristics.
+--
+-- EXCEPTIONS:   none
+--
+-- HISTORY:      calvarez   16.11.2023 created
+--
+--==========================================================================
+PROCEDURE checkNull_CCMM(
+  pio_MatPrjRec      IN OUT   gloDefPrj.TypMatprjRec
+) 
+IS
+  LOCATION  CONSTANT      gloLog.typLocation := PACKNAME||'checkNull_CCMM';
+  vtIlotID                tabINSPECTIONLOT.typTabPK;
+  vtILotChpk              tabINSPECTIONLOTCH.typTabPK;
+  vtILotCh                tabINSPECTIONLOTCH.typTabRow;  
+  vFlagNull_CCMM          BOOLEAN :=  FALSE;
+  vMatChar                MATCHAR%ROWTYPE;
+  vtCharName              tabQMCHARACTERISTIC.typTabPK;
+  vFAU                    FAU%ROWTYPE;
+  vRefKey_FA_NR           INSPECTIONPLANCH.REFKEY%TYPE;
+  vMatFehler              MATFEHLER%ROWTYPE;
+  vFehlerTyp              VLFEHLERTYP.FEHLERTYP%TYPE;
+BEGIN
+	gloLogPrj.traceIn('ME_ID:' || pio_MatPrjRec.vMat.ME_ID,  LOCATION);
+    -- TODO remove comments
+    /* 
+    -- get all inspection lot related to material
+    SELECT QTL.INSPECTIONLOTID BULK COLLECT INTO vtIlotID
+      FROM QMTESTLOT QTL
+     WHERE MATID = pio_MatPrjRec.vMat.ME_ID;
+
+    SELECT INSPECTIONLOTID, CHARACTERISTICNAME BULK COLLECT INTO vtILotChPk
+      FROM (
+         SELECT t.*,
+           ROW_NUMBER() OVER (PARTITION BY t.CHARACTERISTICNAME ORDER BY t.INSPECTIONLOTID DESC) AS rn
+           FROM INSPECTIONLOTCH t, TABLE(vtIlotID) PKs
+          WHERE t.INSPECTIONLOTID = PKs.INSPECTIONLOTID
+     ) subquery
+    WHERE subquery.rn = 1;
+
+    
+    SELECT CH.* BULK COLLECT INTO vtILotCh
+      FROM INSPECTIONLOTCH CH, QMCHARACTERISTIC QMCH, QMOPERATION QMO, TABLE(vtILotChPk) PKs
+     WHERE 1=1
+       AND CH.CHARACTERISTICNAME = PKs.CHARACTERISTICNAME
+       AND CH.INSPECTIONLOTID    = PKs.INSPECTIONLOTID
+       AND CH.CHARACTERISTICNAME = QMCH.CHARACTERISTICNAME
+       AND QMCH.OPERATIONNUMBER = QMO.OPERATIONNUMBER
+       AND QMO.TESTCLASS IN ('TST', 'NT', 'BEND');
+
+    
+    FOR vi IN 1..vtILotCh.COUNT LOOP
+      IF vtILotCh(vi).CURRENTVALUENUM IS NULL THEN
+        gloLogPrj.trace('CCMM ' || vtILotCh(vi).CHARACTERISTICNAME || 
+        ' null for material ' || pio_MatPrjRec.vMat.ME_ID, LOCATION);
+
+        vFlagNull_CCMM := TRUE;
+
+      END IF;
+    END LOOP;
+    */
+    
+    /* MESSE-905 BEGIN */
+    ------------------------------------------------------------------------------------------------
+    --  When it comes to check NULL_CCMM there are three scenarios:
+    --  1. Deallocated coils:  To check MMCC against planned PO 
+    --  2. Allocated coils to regular PO: To check MMCC against actual PO 
+    --  TODO 3. Allocated coils to dummy PO: To check MMCC against DTs PE_DUMMY_CALIDAD and TEST_DUMMY_ELONG
+    ------------------------------------------------------------------------------------------------
+    tabFAU.sel(pio_MatPrjRec.vMat.FA_NR, vFAU, pi_raise => FALSE);
+
+    IF pio_MatPrjRec.vMat.FA_NR IS NULL THEN
+      vRefKey_FA_NR := NVL(kmpCharAuxPrx.getMatChar(pio_MatPrjRec.vMat.ME_ID, 'HR_FA_NR').CVALUE, '');
+    ELSIF entFAUPES.isReworkOrder(vFAU.FA_NR) OR vFAU.FA_NR = vFAU.MASTERPOID THEN
+      vRefKey_FA_NR := vFAU.MASTERPOID;
+    END IF;
+
+    SELECT DISTINCT(IL.INSPECTIONLOTID) BULK COLLECT INTO vtIlotID
+      FROM INSPECTIONLOT IL, INSPECTIONLOTCH ILCH, QMOPERATION QMO
+    WHERE IL.INSPECTIONLOTID = ILCH.INSPECTIONLOTID
+      AND IL.REFTYPE = 'TEST'
+      AND ILCH.INSPECTIONLOTID in(SELECT QTL.INSPECTIONLOTID 
+                                 FROM QMTESTLOT QTL
+                                 WHERE MATID = pio_MatPrjRec.vMat.ME_ID)
+       AND ILCH.OPERATIONNUMBER = QMO.OPERATIONNUMBER
+       AND QMO.TESTCLASS IN ('TST'); 
+
+    FOR vi IN 1..vtIlotID.COUNT LOOP
+
+      SELECT IPlanCh.CHARACTERISTICNAME BULK COLLECT INTO vtCharName
+        FROM INSPECTIONPLANCH IPlanCh, 
+            INSPECTIONLOTCH SRC
+      WHERE IPlanCh.CHARACTERISTICNAME = SRC.CHARACTERISTICNAME(+)
+         AND SRC.INSPECTIONLOTID = vtIlotID(vi).INSPECTIONLOTID
+         AND IPlanCh.REFKEY = vRefKey_FA_NR
+         AND IPlanCh.INSPECPLNUSAGE = 'FINISHED_GOODS'
+         AND IPlanCh.KZMANDATORY = 'Y'         
+         AND (  -- TODO ELONG CALC?
+                ( SRC.CURRENTVALUENUM IS NULL
+                  OR (IPlanCh.TOLERANCEUPPER IS NOT NULL AND (SRC.CURRENTVALUENUM IS NULL OR SRC.CURRENTVALUENUM > IPlanCh.TOLERANCEUPPER))
+                  OR (IPlanCh.TOLERANCELOWER IS NOT NULL AND (SRC.CURRENTVALUENUM IS NULL OR SRC.CURRENTVALUENUM < IPlanCh.TOLERANCELOWER))
+                )
+              );
+      
+      gloLogPrj.traceOut('Chars found out-of-tolerance or empty <' || vtCharName.COUNT
+      || '> for InspectionLotID <'|| vtIlotID(vi).INSPECTIONLOTID
+      || '> / Fa_Nr <' || vRefKey_FA_NR || '>' , LOCATION);
+
+      IF vtCharName.COUNT > 0 THEN
+         vFlagNull_CCMM := TRUE;
+      END IF;
+    END LOOP;
+    /* MESSE-905 END */
+
+    SELECT MAX(CHARID) INTO vMatChar.CHARID FROM MATCHAR 
+      WHERE ME_ID = pio_MatPrjRec.vMat.ME_ID AND CHARNAME = 'NULL_CCMM';
+
+    vMatChar.ME_ID := pio_MatPrjRec.vMat.ME_ID;
+    vMatChar.CHARNAME := 'NULL_CCMM';
+    vMatChar.VALUETYPE := 'C';
+
+    IF vFlagNull_CCMM THEN
+      IF vMatChar.CVALUE = 'N' THEN 
+        IF pio_MatPrjRec.vMAT.DTBOOKEDOUT IS NOT NULL THEN
+          gloMsg4PRJMD.sendCoilShippedNullCCMMEmail(pio_MatPrjRec.vMat.BEZEICHNUNG);           
+        ELSIF pio_MatPrjRec.vMAT.XAPADATE IS NOT NULL THEN 
+          gloMsg4PRJMD.sendCoilAPANullCCMMEmail(pio_MatPrjRec.vMat.BEZEICHNUNG);     
+        END IF;       
+      END IF;
+      IF NOT entMatFehlerPrx.hasDefectOfType(pio_MatPrjRec.vMat.ME_ID, '58CM') AND pio_MatPrjRec.vMAT.XAPADATE IS NULL THEN
+        vMatFehler.ME_ID := pio_MatPrjRec.vMat.ME_ID;
+        vMatFehler.FEHLERTYP := '58CM';
+       -- entMatFehlerPrx.createDefect (pi_MatPrjRec      => pio_MatPrjRec,
+       --                               pi_MatFehler      => vMatFehler,
+       --                               pio_EK            => pio_Ek);                                     
+      END IF;
+      vMatChar.CVALUE := 'Y';        
+    ELSE
+      vMatChar.CVALUE := 'N';
+    END IF;
+
+    tabMatChar.ins (
+        pi_Row        =>   vMatChar,
+        pi_Update     =>   TRUE
+    );
+
+  gloLogPrj.traceOut('' , LOCATION);  
+END checkNull_CCMM;
+
+
+-- ===========================================================================
+--
+-- PROCEDURE:   coilAPAUpdate
+--
+-- DESCRIPTION: Handler configured in GLO_HANDLERLIST as postQMAction.
+-- Reviews the status of the coil and tries to set it to APA according
+-- to rules defined in MESSE-1311. This way, if the event originating this call is
+-- settling a defect or modifying AutoControl/Quality Tech flags 
+-- {pio_QMActionCtx.EventCode} IN ( gloDefQM.QMJ_EVENT_RESULTAPPROVAL, gloDefQM.QMJ_EVENT_DEFECTUNBLOCK )
+-- we try to set the coil to APA by calling entMatPrx.setAPA, which does an internal 
+-- call to entMatPrx.validateAPA to see if all the conditions are met, but it is
+-- called in a way that no exceptions are raised if coil can't be set to APA.
+--
+-- HISTORY:     aperez 2025-09-24 created
+--
+-- @param pio_QMActionCtx
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE coilAPAUpdate (
+  pio_QMActionCtx    IN OUT  gloDefQM.typQMActionCtx
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'coilAPAUpdate';
+  vMatPrjRec         gloDefPrj.typMatPrjRec; 
+  vEK                gloDefPrj.typEreigniskontextPrj := pio_QMActionCtx.EK;
+BEGIN
+  gloLogPrj.TraceIn('', LOCATION);
+
+  --<< MESSE-1515 - Skip APA update during coil migration 
+  --                (PSI_L2_ARB is only used for migration) >>
+  IF gloenv.procName = 'PSI_L2_ARB' THEN
+    RETURN;
+  END IF;
+  --<< MESSE-1515 - END >>
+
+  -- Retouch parameters before calling setAPA  
+  IF pio_QMActionCtx.MatPrjRec.vMat.ME_ID IS NULL THEN
+    -- If ME_ID not provided, try to recover it from QJ entry
+    entMat.sel(pio_QMActionCtx.QMJournalRec.MATID, vMatPrjRec);
+  ELSE
+    vMatPrjRec := pio_QMActionCtx.MatPrjRec;
+  END IF;
+  gloLogPrj.Dbg('Checking if coil [' || vMatPrjRec.vMat.BEZEICHNUNG ||'] can be set to APA.', LOCATION);
+  
+  -- Fix EK in order to avoid a implicit reallocation
+  vEK.FA_NR     := vMatPrjRec.vMat.FA_NR;
+  vEK.AG_ID     := vMatPrjRec.vMat.AG_ID;  
+  vEK.SUBSYSTEM := gloDefPrj.SUBSYSTEM_OFFICE; -- Without this, setAPA will throw
+
+  -- Try to set APA (validateAPA is called from within setAPA)
+  entMatPrx.setAPA( pio_MatPrjRec => vMatPrjRec,
+                    pio_EK => vEK,
+                    pi_AllowWaitingQD => TRUE,
+                    pi_Raise => FALSE);
+
+  gloLogPrj.TraceOut('', LOCATION);
+END;
+
+-- ===========================================================================
+END kmpQMQDPrx;
+

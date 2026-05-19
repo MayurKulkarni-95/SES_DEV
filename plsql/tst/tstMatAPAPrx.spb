@@ -1,0 +1,192 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: mahmed $ $Date:: 2023-06-30 20:47:34 +0530 #$ $Revision: 373 $
+tstMatAPAPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     tstMatAPAPrx
+--
+-- DESCRIPTION: APA related tests 
+--
+-- HISTORY:     mahmed 2023-06-08 created
+--
+-- last update $Author: mahmed $ $Date:: 2023-06-30 20:47:34 +0530 #$ $Revision: 373 $
+--
+-- ===========================================================================
+-- local constants
+-- ---------------
+PACKNAME  CONSTANT gloLog.typLocation := 'tstMatAPAPrx.';
+-- local types
+-- -----------
+-- local variables
+-- ---------------
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstSetAPA
+--
+-- DESCRIPTION: Test creation for APA
+--
+-- ============================================================================
+PROCEDURE tstSetAPA
+IS
+  LOCATION    CONSTANT gloLog.typLocation := PACKNAME||'tstSetAPA';
+  vMat            MAT%ROWTYPE;
+  vCount int;
+BEGIN
+  vMat := tstDataGenPrx.createCoil;
+
+  entMatApaPrx.setAPA(vMat.ME_ID);
+    
+  SELECT COUNT(0) INTO vCount FROM MAT
+  WHERE XAPADATE IS NOT NULL
+  AND ME_ID = vMat.ME_ID; 
+
+  ut.expect (vCount).to_equal (1);
+
+END tstSetAPA;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstValidateSetAPA
+--
+-- DESCRIPTION: Test creation for Validating APA
+--
+-- ============================================================================
+PROCEDURE tstValidateSetAPA
+IS
+  LOCATION    CONSTANT gloLog.typLocation := PACKNAME||'tstValidateSetAPA';
+  vMat            MAT%ROWTYPE;
+  vMatPrjRec          gloDefPrj.typMatPrjRec;
+  vEK                 gloDefPrj.typEreigniskontextPrj;
+  vCount int;
+  vExceptionOccured BOOLEAN := FALSE;
+BEGIN
+  vMat := tstDataGenPrx.createCoil;
+  tabMat.sel(vMatPrjRec.vMat.me_id, vMatPrjRec.vMat );
+
+  tstHlpMatFehlerPES.createDefect(
+        pio_MatPrjRec => vMatPrjRec,
+        pio_ECtx      => vEK,
+        pi_DefectType => entMatFehlerPrx.DEFECTTYPE_INVALIDCOMMERCIALWEIGHT
+  );  
+  BEGIN
+    entMatApaPrx.validateSetApa(vMat.ME_ID);
+  EXCEPTION WHEN OTHERS THEN
+    vExceptionOccured := TRUE;
+  END;
+  ut.expect (vExceptionOccured).to_equal (TRUE);
+
+END tstValidateSetAPA;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstValidateRemoveAPA1
+--
+-- DESCRIPTION: Test removal for APA
+--
+-- ============================================================================
+PROCEDURE tstValidateRemoveAPA1
+IS
+  LOCATION    CONSTANT gloLog.typLocation := PACKNAME||'tstValidateRemoveAPA1';
+  vMat            MAT%ROWTYPE;
+  vExceptionOccured BOOLEAN := FALSE;
+
+BEGIN
+  vMat := tstDataGenPrx.createCoil;
+  BEGIN
+    entMatApaPrx.validateRemoveApa(vMat.ME_ID);
+  EXCEPTION WHEN OTHERS THEN
+    vExceptionOccured := TRUE;
+  END;
+  ut.expect (vExceptionOccured).to_equal (TRUE);
+
+END tstValidateRemoveAPA1;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstValidateRemoveAPA2
+--
+-- DESCRIPTION: Test removal for APA
+--
+-- ============================================================================
+PROCEDURE tstValidateRemoveAPA2
+IS
+  LOCATION    CONSTANT gloLog.typLocation := PACKNAME||'tstValidateRemoveAPA2';
+  vMat            MAT%ROWTYPE;
+  vExceptionOccured BOOLEAN := FALSE;
+
+BEGIN
+  vMat := tstDataGenPrx.createCoil;
+  entMatApaPrx.setApa(vMat.ME_ID);
+  vExceptionOccured := FALSE;
+  BEGIN
+    entMatApaPrx.validateRemoveApa(vMat.ME_ID);
+  EXCEPTION WHEN OTHERS THEN
+    vExceptionOccured := TRUE;
+  END;
+  ut.expect (vExceptionOccured).to_equal (TRUE);
+
+END tstValidateRemoveAPA2;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstValidateRemoveAPA3
+--
+-- DESCRIPTION: Test removal for APA
+--
+-- ============================================================================
+PROCEDURE tstValidateRemoveAPA3
+IS
+  LOCATION    CONSTANT gloLog.typLocation := PACKNAME||'tstValidateRemoveAPA3';
+  vMat            MAT%ROWTYPE;
+  vExceptionOccured BOOLEAN := FALSE;
+
+BEGIN
+  vMat := tstDataGenPrx.createCoil;
+  vMat.XOWNER := '6754'; 
+  tabMAT.upd(vMat);
+  vExceptionOccured := FALSE;
+  BEGIN
+    entMatApaPrx.validateRemoveApa(vMat.ME_ID);
+  EXCEPTION WHEN OTHERS THEN
+    vExceptionOccured := TRUE;
+  END;
+  ut.expect (vExceptionOccured).to_equal (TRUE);
+
+END tstValidateRemoveAPA3;
+
+-- ============================================================================
+--
+-- PROCEDURE:   END tstValidateRemoveAPA4;
+--
+-- DESCRIPTION: Test removal for APA
+--
+-- ============================================================================
+PROCEDURE tstValidateRemoveAPA4
+IS
+  LOCATION    CONSTANT gloLog.typLocation := PACKNAME||'tstValidateRemoveAPA4';
+  vMat            MAT%ROWTYPE;
+  vExceptionOccured BOOLEAN := FALSE;
+
+BEGIN
+  vMat := tstDataGenPrx.createCoil;
+  vMat.XOWNER := '9360'; 
+  tabMAT.upd(vMat);
+  entMatApaPrx.setApa(vMat.ME_ID);
+  vExceptionOccured := FALSE;
+  BEGIN
+    entMatApaPrx.validateRemoveApa(vMat.ME_ID);
+  EXCEPTION WHEN OTHERS THEN
+    vExceptionOccured := TRUE;
+  END;
+  ut.expect (vExceptionOccured).to_equal (FALSE);
+
+END tstValidateRemoveAPA4;
+-- =============================================================================
+END tstMatAPAPrx;
+
+
+
+

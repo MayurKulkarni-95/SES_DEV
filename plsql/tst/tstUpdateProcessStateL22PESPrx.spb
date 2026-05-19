@@ -1,0 +1,216 @@
+CREATE OR REPLACE PACKAGE BODY tstUpdateProcessStateL22PESPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2017 PSI Metals
+--
+-- PACKAGE:     tstUpdateProcessStateL22PESPrx
+--
+-- DESCRIPTION: Update Process State related tests 
+--
+-- HISTORY:     lgs 2023-10-23 created
+--
+-- last update $Author: lgoulart $ $Date:: 2023-10-24 07:30:04 +0530 #$ $Revision: 1267 $
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+PACKNAME  CONSTANT gloLog.typLocation := 'tstUpdateProcessStateL22PESPrx.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+
+-- ============================================================================
+--
+-- PROCEDURE:   L_fillHeatCreationData
+--
+-- DESCRIPTION: Fill Process State for Heat creation
+--
+-- ============================================================================
+PROCEDURE L_fillHeatCreationData(
+  pio_HeatProcessStateL22PES IN OUT tlgPESxL2.TProcessStateL22PES,
+  po_MatLocalId                 OUT MAT.BEZEICHNUNG%TYPE,
+  pi_PgId                    IN     PG.PG_ID%TYPE
+)
+IS
+  LOCATION CONSTANT            gloLog.typLocation := PACKNAME||'L_fillHeatCreationData';  
+  vHeatProcessStateL22PES      tlgPESxL2.TProcessStateL22PES;
+  vMatCount                    INTEGER;
+  vMatLocalId                  MAT.BEZEICHNUNG%TYPE;  
+  vTUNDISHSEQID                XHEAT.TUNDISHSEQID%TYPE;
+  vHEATPOSITION                XHEAT.HEATPOSITION%TYPE;
+
+BEGIN
+   
+  SELECT tstProductionPrx.GetNextHeatId INTO po_MatLocalId
+  FROM DUAL;
+
+  SELECT TUNDISHSEQID,HEATPOSITION INTO vTUNDISHSEQID,vHEATPOSITION
+  FROM XHEAT
+  WHERE PG_ID = pi_PgId
+    AND ROWNUM <= 1; 
+
+  vHeatProcessStateL22PES := pio_HeatProcessStateL22PES;
+  
+  vHeatProcessStateL22PES := tstDataGenPrx.getDefaultProcessStateL22PES('SE-ST-CCS1');
+  vHeatProcessStateL22PES.EventCode := 'HEAT';
+
+  vHeatProcessStateL22PES.ParameterList(vHeatProcessStateL22PES.ParameterList.COUNT + 1).ParameterName := 'HEAT_ID';
+  vHeatProcessStateL22PES.ParameterList(vHeatProcessStateL22PES.ParameterList.COUNT).ParameterValueString := po_MatLocalId;
+
+  vHeatProcessStateL22PES.ParameterList(vHeatProcessStateL22PES.ParameterList.COUNT + 1).ParameterName := 'WEIGHT';
+  vHeatProcessStateL22PES.ParameterList(vHeatProcessStateL22PES.ParameterList.COUNT).ParameterValueNumber := 33000;
+
+  vHeatProcessStateL22PES.ParameterList(vHeatProcessStateL22PES.ParameterList.COUNT + 1).ParameterName := 'STEELGRADE';
+  vHeatProcessStateL22PES.ParameterList(vHeatProcessStateL22PES.ParameterList.COUNT).ParameterValueString := 'G1';
+
+  vHeatProcessStateL22PES.ParameterList(vHeatProcessStateL22PES.ParameterList.COUNT + 1).ParameterName := 'PLAN_SEQU_ID';
+  vHeatProcessStateL22PES.ParameterList(vHeatProcessStateL22PES.ParameterList.COUNT).ParameterValueString := vTUNDISHSEQID;
+
+  vHeatProcessStateL22PES.ParameterList(vHeatProcessStateL22PES.ParameterList.COUNT + 1).ParameterName := 'PLAN_HEAT_POS';
+  vHeatProcessStateL22PES.ParameterList(vHeatProcessStateL22PES.ParameterList.COUNT).ParameterValueString := vHEATPOSITION;
+
+
+  vHeatProcessStateL22PES.CountEventParameter := vHeatProcessStateL22PES.ParameterList.COUNT;
+
+  pio_HeatProcessStateL22PES := vHeatProcessStateL22PES;
+  
+END L_fillHeatCreationData;
+
+-- ============================================================================
+--
+--  NAME:        beforeEach
+--
+--  DESCRIPTION: setup the environment before each tests
+--
+---- ============================================================================
+PROCEDURE beforeEach
+IS
+BEGIN
+  DBMS_OUTPUT.ENABLE(buffer_size => null);
+END;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstHeatUpdateCharacteristics
+--
+-- DESCRIPTION: Test Process State for Heat Update verifying its characteristics
+--
+-- ============================================================================
+PROCEDURE tstHeatUpdateCharacteristics
+IS
+  LOCATION CONSTANT            gloLog.typLocation := PACKNAME||'tstHeatUpdateCharacteristics';  
+  vHeatProcessStateL22PES      tlgPESxL2.TProcessStateL22PES;
+  vMatCount                    INTEGER;
+  vIdxCrewIdDelete             INTEGER := -1;
+  vMatLocalId                  MAT.BEZEICHNUNG%TYPE;
+  vPgId                        PG.PG_ID%TYPE;
+  vCrewIdValue CONSTANT        VARCHAR2(10) := '123';
+  vCrewIdValueDB               VARCHAR2(10);
+  vCrewIdCount                 INTEGER;
+  vSteelGradeNew               MATCHAR.CVALUE%TYPE := 'SGAA';
+  vSteelGradeDB                MATCHAR.CVALUE%TYPE;
+BEGIN
+
+  -- Part I - Heat Creation ------------------
+  -- Create Line Seq
+  vPgId := tstLineSeqDataToMesPrx.sndLineSeqDataToMES(
+    pi_LineId           => entAnlagePrx.LINE_SE_HR_HRM1,
+    pi_LineSequenceId   => 'TST' || LPAD(PG_ID_SQ.NextVal, 6, '0'),
+    pi_NumTundishes     => 2,
+    pi_HeatsPerTundish  => 1,
+    pi_SlabsPerHeat     => 2,
+    pi_Grades           => '9051;8888;7777',
+    pi_widths           => '1400;1500;1600',
+    pi_Thicknesses      => '3;4', 
+    pi_Weights          => '14000;14500', 
+    pi_POIDs            => ';'
+  );
+
+  -- Fill the Heat Process State Telegram
+  L_fillHeatCreationData(
+    pio_HeatProcessStateL22PES => vHeatProcessStateL22PES,
+    po_MatLocalId              => vMatLocalId,
+    pi_PgId                    => vPgId
+  );
+  vHeatProcessStateL22PES.ParameterList(vHeatProcessStateL22PES.ParameterList.COUNT + 1).ParameterName    := 'CREW_ID_EAF';
+  vHeatProcessStateL22PES.ParameterList(vHeatProcessStateL22PES.ParameterList.COUNT).ParameterValueString := vCrewIdValue;
+  vHeatProcessStateL22PES.CountEventParameter := vHeatProcessStateL22PES.ParameterList.COUNT;
+
+  -- Process the Heat Process State Telegram for Heat Creation
+  tstHlpL2PES.doProcessStateL22PES(vHeatProcessStateL22PES);  
+
+  -- The heat must exist
+  SELECT COUNT(*) INTO vMatCount
+  FROM  MAT 
+  WHERE BEZEICHNUNG = vMatLocalId;
+  
+  ut.expect(vMatCount).to_equal(1); 
+
+  -- The 'CREW_ID_EAF' characteristic must exist and it's value must be set as expected
+  SELECT MATCHAR.CVALUE INTO vCrewIdValueDB
+  FROM  MATCHAR
+    INNER JOIN MAT ON MATCHAR.ME_ID=MAT.ME_ID
+  WHERE MAT.BEZEICHNUNG  = vMatLocalId
+    AND MATCHAR.CHARNAME ='CREW_ID_EAF';
+  
+  ut.expect(vCrewIdValueDB).to_equal(vCrewIdValue);
+
+
+  -- Part II - Heat Update ------------------
+  -- Now a new process state telegram with UPDATE eventcode is send
+  vHeatProcessStateL22PES.EventCode := 'UPDATE';
+  vHeatProcessStateL22PES.MatId.LocalID := vMatLocalId;
+
+  FOR viIdx IN 1..vHeatProcessStateL22PES.CountEventParameter LOOP
+
+    IF vHeatProcessStateL22PES.ParameterList(viIdx).ParameterName = 'STEELGRADE' THEN
+
+      vHeatProcessStateL22PES.ParameterList(viIdx).ParameterValueString := vSteelGradeNew;
+
+    ELSIF vHeatProcessStateL22PES.ParameterList(viIdx).ParameterName = 'CREW_ID_EAF' THEN
+
+      vIdxCrewIdDelete := viIdx;
+
+    END IF;
+
+  END LOOP;
+
+  IF vIdxCrewIdDelete BETWEEN 0 AND  vHeatProcessStateL22PES.CountEventParameter THEN
+    vHeatProcessStateL22PES.ParameterList.Delete(vIdxCrewIdDelete);
+    vHeatProcessStateL22PES.CountEventParameter := vHeatProcessStateL22PES.CountEventParameter - 1;    
+  END IF;
+
+  -- Process the Heat Process State Telegram for Heat Update
+  tstHlpL2PES.doProcessStateL22PES(vHeatProcessStateL22PES);  
+
+  -- The heat must exist
+  tstCommon.logGiven('Heat', LOCATION);
+  tstCommon.logWhen ('Heat Process State received with ''UPDATE'' EventCode', LOCATION);
+  tstCommon.logThen ('Heat properly updated', LOCATION);
+
+  -- The 'CREW_ID_EAF' characteristic must not exist 
+  SELECT COUNT(1) INTO vCrewIdCount
+  FROM  MATCHAR
+    INNER JOIN MAT ON MATCHAR.ME_ID = MAT.ME_ID
+  WHERE MAT.BEZEICHNUNG  = vMatLocalId
+    AND MATCHAR.CHARNAME = 'CREW_ID_EAF';
+  
+  ut.expect(vCrewIdCount).to_equal(0);
+
+  -- The 'STEELGRADE' characteristic must be updated
+  SELECT MATCHAR.CVALUE INTO vSteelGradeDB
+  FROM  MATCHAR
+    INNER JOIN MAT ON MATCHAR.ME_ID = MAT.ME_ID
+  WHERE MAT.BEZEICHNUNG  = vMatLocalId
+    AND MATCHAR.CHARNAME = 'STEELGRADE';
+
+  ut.expect(vSteelGradeDB).to_equal(vSteelGradeNew);
+
+END tstHeatUpdateCharacteristics;
+
+-- ===========================================================================
+END tstUpdateProcessStateL22PESPrx;

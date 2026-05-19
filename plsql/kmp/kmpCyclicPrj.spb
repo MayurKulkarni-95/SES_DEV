@@ -1,0 +1,110 @@
+create or replace PACKAGE BODY
+-- (PRJ) last update $Author: msarkar $ $Date:: 2024-11-11 12:07:50 +0530 #$ $Revision: 12388 $
+-- (STD) last update #Author: WFritze # #Date:: 2014-05-06 07:48:36 +0200 ## #Revision: 72360 #
+kmpCyclicPrj AS
+-- =========================================================================
+--               Copyright (C) 2009 PSI BT
+--
+-- PACKAGE:      kmpCyclicPrj
+--
+-- DESCRIPTION:  IPC consumer for handling cyclic functions
+--
+-- HISTORY:     wfritze 2009-04-23$
+--
+-- =========================================================================
+--
+--- local constants
+-- ------------------
+PACKNAME CONSTANT gloLog.typLocation := 'kmpCyclicPrj.';
+
+-- constants for GLO_IPCDISP.IPCCODE
+-- =============================
+--
+-- constants to clean up database
+-- ------------------------------
+CLEANUP_DB              CONSTANT  GLO_IPCDISP.IPCCODE%TYPE := 'CLEANUP_DB';
+
+
+-- constants L2 interface related
+-- ------------------------------
+XX          CONSTANT  GLO_IPCDISP.IPCCODE%TYPE := ' ';
+
+
+-- other constant
+-- --------------
+AUTO_APA     CONSTANT  GLO_IPCDISP.IPCCODE%TYPE := 'AUTO_APA';
+SEND2REAPER  CONSTANT  GLO_IPCDISP.IPCCODE%TYPE := 'SEND2REAPER';
+
+
+-- local types
+-- -------------
+--
+-- local variables
+-- -----------------
+
+
+-- =========================================================================
+-- PROCEDURE:   dispatch
+--
+-- DESCRIPTION: dispatcher for pi_Code = GLO_IPC code e.g. GLO_TIMER.NAME
+--
+-- EXCEPTION:   none
+--
+-- HISTORY:     wf 2009-04-24 created
+--
+-- =========================================================================
+PROCEDURE dispatch(
+  pi_Id        IN INTEGER,
+  pi_Code      IN gloIPC.typMesgCode,
+  pi_Data      IN gloIPC.typMesgBuf,
+  pi_Sender    IN gloIPC.typIpcName,
+  pi_Prio      IN INTEGER,
+  pi_DTCreated IN DATE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'dispatch';
+
+  vStartTimeLocal     DATE;
+  vNextExecutionLocal DATE;
+  vNextExecutionUtc   DATE;
+BEGIN
+  gloLogPRJ.TraceIn(
+     'dispatch called to code <'|| pi_Code || '> sender <'||pi_Sender ||
+     '> date <'||to_date(pi_DTCreated, 'YYYY-MM-DD HH24:MI:SS')||'>', LOCATION);
+
+  CASE (pi_Code)
+
+  -- clean up DB -----------------------------------------------------------
+  WHEN CLEANUP_DB                     THEN
+    null; -- <<< PRJ-CUSTOMIZE >>>
+
+
+  -- L2  interface ---------------------------------------------------------
+  WHEN XX                             THEN
+    null;
+
+
+
+    -- << AUTOMATIC SET MAT TO APA ------ ---------------------------------------------------------
+  WHEN AUTO_APA                       THEN  
+    vStartTimeLocal := gloTimePrj.toLocalTimeZone(pi_DTCreated);
+    kmpPESPrx.SetCoilsToAPA();
+    vNextExecutionLocal := vStartTimeLocal + INTERVAL '8' HOUR;
+    vNextExecutionUtc := gloTimePrj.toUtctimezone(vNextExecutionLocal); 
+    UPDATE GLO_TIMER SET DTSTART = vNextExecutionUtc WHERE NAME = AUTO_APA;
+    
+  -- << REAPER >> START
+  WHEN SEND2REAPER THEN
+    kmpREAPERMATERIALGenCallAMTmpl.callSendReaper(100);
+    kmpREAPERORDERGenCallAMTmpl.callSendplants(100);
+  -- << REAPER >> END
+  
+  ELSE
+    gloLogPrj.err('unknown IPC code <' || pi_Code ||'>', LOCATION);
+    -- gloErr4GLO.raiseUnknownMsgCode(pi_MSGCODE => pi_Code);
+  END CASE;
+
+  gloLogPrj.traceOut(' ', LOCATION);
+END dispatch; --============================================================
+-- =========================================================================
+END kmpCyclicPrj;

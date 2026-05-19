@@ -1,0 +1,856 @@
+CREATE OR REPLACE PACKAGE BODY 
+-- last update $Author: vishal.panwar $ $Date:: 2025-10-17 13:46:36 +0530 #$ $Revision: 29236 $
+kmpQMQDUtilPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2024 PSI Metals
+--
+-- PACKAGE:     kmpQMQDUtilPrx
+--
+-- DESCRIPTION: Utilities for quality decision.
+--
+-- HISTORY:     zliu 2024-06-14 created
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'kmpQMQDUtilPrx.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+
+-- =========================================================================
+--
+-- PROCEDURE:   findActiveQDbyMat
+--
+-- DESCRIPTION: Look for active QD entries the material is part of.
+--              Finished and released entries are ignored.
+--              PO reference must also match to qualify.
+--              Returns list of inspection lot ids of resulting QD lots.
+--
+-- @param pi_MatRefType   RefType for Matid (e.g. 'MAT')
+-- @param pi_MatId        Reference material used to collect quality results
+-- @param pi_poId         referenced PO related to material
+-- @param pi_ag_id        referenced PO step related to material
+-- @param pio_TInstrList    output list of QD lots
+--
+-- =========================================================================
+PROCEDURE findActiveQDbyMat(
+  pi_MatRefType    IN     QMTESTLOT.MATREFTYPE%TYPE,
+  pi_MatId         IN     QMTESTLOT.MATID%TYPE,
+  pi_PoId          IN     FAU.FA_NR%TYPE,
+  pi_ag_id         IN     FAG.AG_ID%TYPE,
+  pio_ILotId_L     IN OUT NOCOPY kmpInspectionLotPES.typILotId_L
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'findActiveQDbyMat';
+  vPOStepRef      VARCHAR2(40);
+  vAg_id          FAG.AG_ID%TYPE;
+BEGIN
+  vAg_id := pi_ag_id;
+  -- IF pi_PoId IS NOT NULL THEN
+  --   IF entFagPes.getAGTyp2AG (pi_PoId, pi_ag_id) = entAgStammdatenPrx.POSTEPTYPE_PL THEN
+  --     -- if allocated to Pickling, then get the HR step
+  --     entFagPes.getAG2AGTYP(pi_PoId, entAgStammdatenPrx.POSTEPTYPE_HR, vAg_id);
+  --   ELSE
+  --     -- if no FQD, then get the FQC step
+  --     entFagPes.getAG2AGTYP(pi_PoId, entAgStammdatenPrx.POSTEPTYPE_FQC, vAg_id);
+  --   END IF;
+  -- END IF;
+  vPOStepRef := kmpQMQD.formatPoStepRef(pi_PoId, vAg_id);
+
+  -- don't check Inspectionlot FLAGQDDONE and SYS_KZ, due to the procedure will be
+  -- used after QD is done.
+  SELECT DISTINCT il.InspectionLotId BULK COLLECT INTO pio_ILotId_L
+    FROM TestinstructionHead ti, QMTestLot qtl, InspectionLot il
+   WHERE qtl.InspectionLotId = il.InspectionLotId
+     AND qtl.TestinstructionId = ti.TestinstructionId
+     AND qtl.matid        = pi_MatId
+     AND qtl.matRefType   = pi_MatRefType
+     AND qtl.SYS_KZ       = gloDef.SYS_KZ_AKTIV
+     AND qtl.POStepRef    = vPOStepRef
+     AND il.InspecLotType IN (entInspectionLotPES.ILOTTYPE_QD, entInspectionLotPES.ILOTTYPE_QDTAC)
+     AND ti.SYS_KZ        = gloDef.SYS_KZ_AKTIV
+   ORDER BY il.InspectionLotId;
+
+  gloLogPrj.trace('Found InspectionLotId number <'||pio_ILotId_L.COUNT||'>', LOCATION);
+END findActiveQDbyMat;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getEditableSample
+--
+-- DESCRIPTION: get editable sample. Get sample with higher origin and seq no.
+--
+-- HISTORY:     calvarez 2024-09-25 created
+--
+-- ===========================================================================
+FUNCTION getEditableSample (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+RETURN SAMP_MAT.SAMPMATID%TYPE
+IS
+  LOCATION    CONSTANT gloLog.typLocation := PACKNAME||'getEditableSample';
+  vSampMatId  SAMP_MAT.SAMPMATID%TYPE;
+  vMaxOrder   NUMBER;
+BEGIN
+	gloLogPrj.traceIn('ME_ID: ' || pi_ME_ID, LOCATION);
+
+  SELECT MAX(gloTXT.StringToNumber(SUBSTR(SAMP_IDENT, LENGTH(SAMP_IDENT) - 2)))
+    INTO vMaxOrder
+    FROM XQD_HEAT_ANALYSIS_VD
+    WHERE ME_ID = pi_ME_ID
+    AND REGEXP_LIKE(SUBSTR(SAMP_IDENT, LENGTH(SAMP_IDENT) - 2), '^\d+(\.\d+)?$');
+
+  IF vMaxOrder IS NOT NULL THEN
+    -- Coil results
+    SELECT MAX(SAMPMATID) INTO vSampMatId
+    FROM XQD_HEAT_ANALYSIS_VD
+    WHERE ME_ID = pi_ME_ID
+    AND REGEXP_LIKE(SUBSTR(SAMP_IDENT, LENGTH(SAMP_IDENT) - 2), '^\d+(\.\d+)?$')
+    AND gloTXT.StringToNumber(SUBSTR(SAMP_IDENT, LENGTH(SAMP_IDENT) - 2)) = vMaxOrder;
+  ELSE
+    -- Heat results
+    SELECT MAX(SAMPMATID) INTO vSampMatId
+    FROM XQD_HEAT_ANALYSIS_VD
+    WHERE ME_ID = pi_ME_ID;
+  END IF;
+
+  gloLogPrj.traceOut('Editable sample: '||vSampMatId  , LOCATION);
+
+RETURN vSampMatId;
+
+END getEditableSample;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getValidSample
+--
+-- DESCRIPTION: get valid sample for a material and a qmoperation .
+--
+-- HISTORY:     calvarez 2024-09-25 created
+--
+-- ===========================================================================
+FUNCTION getValidSample (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE,
+  pi_Test         IN      QMOPERATION.OPERATIONNUMBER%TYPE
+)
+RETURN SAMP_MAT.SAMPMATID%TYPE
+IS
+  LOCATION          CONSTANT gloLog.typLocation := PACKNAME||'getValidSample';
+  vSampMatId        SAMP_MAT.SAMPMATID%TYPE;
+BEGIN
+	gloLogPrj.traceIn('ME_ID: ' || pi_ME_ID, LOCATION);
+
+
+  CASE REGEXP_SUBSTR(pi_Test,'[^.]+',1,1)
+  WHEN 'CHEM' THEN vSampMatId := getEditableSample(pi_ME_ID);
+  WHEN 'TST' THEN  SELECT MAX(SAMPMATID) INTO vSampMatId FROM XQD_MECH_TENSILE_VD WHERE ME_ID = pi_ME_ID;
+  WHEN 'NT' THEN SELECT MAX(SAMPMATID) INTO vSampMatId FROM XQD_MECH_TOUGHNESS_VD WHERE ME_ID = pi_ME_ID;
+  WHEN 'BEND' THEN SELECT MAX(SAMPMATID) INTO vSampMatId FROM XQD_MECH_BENDING_VD WHERE ME_ID = pi_ME_ID;
+  ELSE NULL;
+  END CASE;
+  RETURN vSampMatId;
+
+  gloLogPrj.traceOut('' , LOCATION);
+  END getValidSample;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getValidSamples4QD
+--
+-- DESCRIPTION: get valid samples for quality decision a material and a qmoperation based on test requirements.
+--
+-- HISTORY:     calvarez 2024-09-25 created
+--
+-- ===========================================================================
+FUNCTION getValidSamples4QD (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE,
+  pi_Test         IN      QMOPERATION.OPERATIONNUMBER%TYPE
+)
+RETURN gloDefPrj.typPrjElements
+IS
+  LOCATION          CONSTANT gloLog.typLocation := PACKNAME||'getValidSamples4QD';
+  vtSampMatId       gloDefPrj.typPrjElements := gloDefPrj.typPrjElements();
+  vtQmOperation     gloDefPrj.typPrjElements;
+  vMatPrjRec        gloDefPrj.typMatPrjRec;
+  vSampMatID        SAMP_MAT.SAMPMATID%TYPE;
+BEGIN
+	gloLogPrj.traceIn('ME_ID: ' || pi_ME_ID, LOCATION);
+
+  vMatPrjRec.vMAT.ME_ID := pi_ME_ID;
+  entMat.sel(vMatPrjRec);
+
+  SELECT tr.QMOPERATION BULK COLLECT INTO vtQmOperation
+  FROM  TESTREQUIREMENT tr
+  WHERE IPLAN_REFTYPE = 'FAU'
+  AND IPLAN_REFKEY =  vMatPrjRec.vMAT.FA_NR
+  AND IPLAN_USAGE = 'FINISHED_GOODS'
+  AND tr.QMOPERATION LIKE pi_Test || '%';
+
+  FOR Qmo in 1..vtQmOperation.COUNT LOOP
+    CASE REGEXP_SUBSTR(vtQmOperation(Qmo),'[^.]+',1,1)
+      WHEN 'CHEM' THEN  vSampMatID := getEditableSample(pi_ME_ID);
+                        IF vSampMatID IS NOT NULL THEN
+                          vtSampMatId.EXTEND;
+                          vtSampMatId(vtSampMatId.COUNT) := vSampMatID;
+                        END IF;
+      WHEN 'TST'  THEN  SELECT MAX(SAMPMATID) INTO vSampMatID FROM XQD_MECH_TENSILE_VD WHERE ME_ID = pi_ME_ID AND QMOPERATION = vtQmOperation(Qmo);
+                        IF vSampMatID IS NOT NULL THEN
+                          vtSampMatId.EXTEND;
+                          vtSampMatId(vtSampMatId.COUNT) := vSampMatID;
+                        END IF;
+      WHEN 'NT'   THEN  SELECT MAX(SAMPMATID) INTO vSampMatID FROM XQD_MECH_TOUGHNESS_VD WHERE ME_ID = pi_ME_ID AND QMOPERATION = vtQmOperation(Qmo);
+                        IF vSampMatID IS NOT NULL THEN
+                          vtSampMatId.EXTEND;
+                          vtSampMatId(vtSampMatId.COUNT) := vSampMatID;
+                        END IF;
+      WHEN 'BEND' THEN  SELECT MAX(SAMPMATID) INTO vSampMatID FROM XQD_MECH_BENDING_VD WHERE ME_ID = pi_ME_ID AND QMOPERATION = vtQmOperation(Qmo);
+                        IF vSampMatID IS NOT NULL THEN
+                          vtSampMatId.EXTEND;
+                          vtSampMatId(vtSampMatId.COUNT) := vSampMatID;
+                        END IF;
+      ELSE NULL;
+    END CASE;
+  END LOOP;
+
+  gloLogPrj.traceOut('' , LOCATION);
+
+  RETURN vtSampMatId;
+
+  END getValidSamples4QD;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getValidSample4Certificates
+--
+-- DESCRIPTION: get valid samples for quality decision a material and a qmoperation
+-- based on test requirements. If the test requirement says to use Statistical results,
+-- we search that sample.
+--
+-- HISTORY:     aperez 2025-03-31 created
+--
+-- ===========================================================================
+FUNCTION getValidSample4Certificates (
+  pi_ME_ID          IN    MAT.ME_ID%TYPE,
+  pi_Test           IN    QMOPERATION.OPERATIONNUMBER%TYPE,
+  po_is_statistical OUT   VARCHAR2)
+RETURN SAMP_MAT.SAMPMATID%TYPE
+IS
+  LOCATION    CONSTANT gloLog.typLocation := PACKNAME||'getValidSample4Certificates';
+  vFreqCode   TESTREQUIREMENT.FREQCODE%TYPE;
+  vMat        MAT%ROWTYPE;
+  vSampMatID  SAMP_MAT.SAMPMATID%TYPE;
+  vtSampMatId gloDefPrj.typPrjElements := gloDefPrj.typPrjElements();
+
+BEGIN
+	gloLogPrj.traceIn('ME_ID: ' || pi_ME_ID, LOCATION);
+
+  tabMat.sel(pi_ME_ID, vMat);
+
+  SELECT MAX(FREQCODE) INTO vFreqCode
+  FROM TESTREQUIREMENT
+  WHERE 1 = 1
+  AND IPLAN_REFTYPE = 'FAU'
+  AND IPLAN_REFKEY = vMat.FA_NR
+  AND QMOPERATION = pi_Test;
+
+  -- According to specification, statistical samples apply only for 3 chars that
+  -- are associated to TST, therefore we filter by TST.
+  IF glo.equals(vFreqCode, 'YEAR-MONTH-GRADE') AND UPPER(pi_Test) LIKE 'TST%' THEN
+
+    SELECT MAX(SAMPMATID) INTO vSampMatID
+    FROM SAMP_MAT
+    WHERE 1 = 1
+    AND SAMPKIND = 'C'
+    AND XGRADE = vMat.GRADE
+    AND TRUNC(entMatPrx.getProductionDate(vMat.ME_ID), 'MM') <= DTTAKEN
+    AND DTTAKEN < TRUNC(ADD_MONTHS(entMatPrx.getProductionDate(vMat.ME_ID), 1), 'MM');
+
+    IF vSampMatID IS NULL THEN
+      gloErr4PrjMD.raiseNoStatSampleForGradeDate(vMat.GRADE, TO_CHAR(entMatPrx.getProductionDate(vMat.ME_ID), 'YYYY-MM'));
+    END IF;
+
+    po_is_statistical := glo.FLAG_YES;
+  ELSE
+    -- If Statistical sample does not exist, check actual result samples
+    po_is_statistical := glo.FLAG_NO;
+    vtSampMatId := getValidSamples4QD(pi_me_id, pi_Test);
+    IF vtSampMatId.COUNT >= 1 THEN
+      vSampMatID := vtSampMatId(1);
+    END IF;
+  END IF;
+
+  gloLogPrj.traceOut('Sample ID: ' || vSampMatID || '; Is statistical sample: ' || po_is_statistical , LOCATION);
+  RETURN vSampMatID;
+END getValidSample4Certificates;
+
+-- ===========================================================================
+--
+-- FUNCTION:    isStatistical4Certificates
+--
+-- DESCRIPTION: get  Statistical flag for quality decision from  material and a qmoperation
+-- based on test requirements. 
+--
+-- HISTORY:     mkoziel 2025-10-06 created
+--
+-- ===========================================================================
+FUNCTION isStatistical4Certificates (
+  pi_ME_ID          IN    MAT.ME_ID%TYPE,
+  pi_Test           IN    QMOPERATION.OPERATIONNUMBER%TYPE)
+  RETURN VARCHAR2
+IS
+  LOCATION       CONSTANT gloLog.typLocation := PACKNAME||'isStatistical4Certificates';
+  vSampMatID     SAMP_MAT.SAMPMATID%TYPE;
+  vIsStatistical VARCHAR2(1);
+BEGIN
+  vSampMatId := kmpQMQDUtilPrx.getValidSample4Certificates(pi_ME_ID => pi_ME_ID,
+                                                           pi_Test => pi_Test,
+                                                           po_is_statistical => vIsStatistical);
+  RETURN vIsStatistical;
+END isStatistical4Certificates;
+-- ===========================================================================
+--
+-- FUNCTION:    HasPendingMechanicalChars
+--
+-- DESCRIPTION: checks if the material has pending Mechanical Characteristics or
+-- not. FOr this purpose, we check the TST test chars expected in the inspection
+-- plan and check if they have been tested and are associated to a sample.
+-- If we don't find a sample, or there is 1 or more missing char, we consider
+-- that the CCMM are pendingnd return TRUE. Else, all the chars are present, we
+-- return FALSE.
+--
+-- HISTORY:     aperez 2025-07-08 created
+--
+-- @param pi_ME_ID ID of the coil.
+-- @return         TRUE/FALSE according to description above.
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION HasPendingMechanicalChars (
+  pi_ME_ID     IN      MAT.ME_ID%TYPE
+)
+RETURN BOOLEAN
+IS
+  LOCATION      CONSTANT gloLog.typLocation := PACKNAME||'HasPendingMechanicalChars';
+  vPendingCCMM  BOOLEAN := TRUE;
+  vMat          MAT%ROWTYPE;
+  vFau          FAU%ROWTYPE;
+  vtIPlanCh     tabINSPECTIONPLANCH.typTabRow;
+  vtSampMatId   gloDefPrj.typPrjElements;
+  vCount        INTEGER;
+BEGIN
+	gloLogPrj.traceIn('', LOCATION);
+
+  -- Load MAT and FAU (if rework PO, load MasterPOID)
+  tabMat.sel(pi_ME_ID, vMat);
+  vFAU := kmpFauPrx.getMasterPO(vMat.FA_NR);
+  gloLogPrj.Dbg('Considered FAU: <' || vFAU.FA_NR || '>', LOCATION);
+
+  -- Load mandatory inspection plan chars for TST tests
+  SELECT * BULK COLLECT INTO vtIPlanCh
+    FROM INSPECTIONPLANCH
+  WHERE REFTYPE = 'FAU'
+    AND REFKEY  = vFau.FA_NR
+    AND INSPECPLNUSAGE = 'FINISHED_GOODS'
+    AND OPERATIONNUMBER IN (SELECT OPERATIONNUMBER FROM QMOPERATION WHERE NVL(TESTCLASS, OPERATIONNUMBER) = 'TST')
+    AND KZMANDATORY = glo.FLAG_YES;
+
+  -- If MAT is not a coil, coil is deallocated, or there are no mandatory TST chars in the inspection, return HAS PENDING = FALSE
+  IF vMat.TYP <> entMat.TYPE_COIL OR entMatPrx.isDeallocated(vMat) = glo.FLAG_YES OR vtIPlanCh IS NULL OR vtIPlanCh.COUNT = 0 THEN
+    gloLogPrj.Dbg('This is not a coil, or it is deallocated, or no mandatory TST chars', LOCATION);
+    vPendingCCMM := FALSE;
+
+  ELSE
+    -- Load Samples associated to the latest valid TST tests (any variant)
+    SELECT DISTINCT SAMPMATID
+    BULK COLLECT INTO vtSampMatId
+    FROM XQD_MECH_TENSILE_VD
+    WHERE
+      ME_ID = vMat.ME_ID
+      AND QMOPERATION LIKE 'TST%';
+
+    FOR i IN 1..vtSampMatId.COUNT LOOP
+      gloLogPrj.Dbg('SAMPMATID ' || i || ': <' || vtSampMatId(i) || '>', LOCATION);
+    END LOOP;
+
+    -- Compare expected chars in Inspection Plan (vtIPlanCH) against actually tested chars in all the samples
+    vPendingCCMM := FALSE; -- init
+    FOR i IN 1..vtIPlanCh.COUNT LOOP
+      -- Check if the expected CCMM chars in the Inspection Plan exist in the SAMP_RESULT_CH table.
+      SELECT COUNT(*)
+      INTO vCount
+      FROM SAMP_RESULT_CH src
+      WHERE
+        src.SAMPMATID IN (SELECT * FROM TABLE(vtSampMatId))
+        AND src.SERNO = (SELECT MAX(SERNO)  FROM SAMP_RESULT WHERE SAMPMATID = src.SAMPMATID AND VALID = glo.FLAG_YES)
+        AND src.CHARACTERISTICNAME = vtIPlanCh(i).CHARACTERISTICNAME;
+
+      IF vCount = 0 THEN
+        -- If one char is missing, then Pending CCMM = true and no need to go on testing
+        gloLogPrj.Dbg('Char <' || vtIPlanCh(i).CHARACTERISTICNAME || '> NOT found', LOCATION);
+        vPendingCCMM := TRUE;
+        EXIT;
+      ELSE
+        gloLogPrj.Dbg('Char <' || vtIPlanCh(i).CHARACTERISTICNAME || '> found', LOCATION);
+      END IF;
+    END LOOP; -- For each char
+  END IF;
+
+	gloLogPrj.traceOut(glo.to_varchar(vPendingCCMM), LOCATION);
+  RETURN vPendingCCMM;
+END HasPendingMechanicalChars;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getUnqualifiedChars
+--
+-- DESCRIPTION: get unqualified characteristics name list.
+--
+-- HISTORY:     zliu 2024-05-29 created
+--
+-- @param pi_ME_ID       Material internal ID
+-- @param pi_TestClass   Test name without variant, e.g. CHEM
+-- @param pi_FlagConcess The concession flag to care or not, if 'N' or empty, just
+--                       taken consider of qualified flag, otherwise the characteristics
+--                       that marked as FlagConcess = 'Y' will not returned.
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getUnqualifiedChars (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+ ,pi_TestClass    IN      QMOPERATION.TESTCLASS%TYPE
+ ,pi_FlagConcess  IN      XMAT2CHARCONCESS.FLAG_CONCESS%TYPE
+)
+RETURN tabQMCHARACTERISTIC.typTabPK
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getUnqualifiedChars';
+  vILotId_L          kmpInspectionLotPES.typILotId_L;
+  vILot              INSPECTIONLOT%ROWTYPE;
+  vtIPlanCh          tabINSPECTIONPLANCH.typTabRow;
+  vtQMChar           tabQMCHARACTERISTIC.typTabPK;
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+  vtSampMatId        gloDefPrj.typPrjElements;
+  vNullCCMM          MATCHAR.CVALUE%TYPE := kmpCharAuxPrx.getMatChar(pi_ME_ID, 'NULL_CCMM').CVALUE;
+
+BEGIN
+	gloLogPrj.traceIn('', LOCATION);
+  tabMat.sel(pi_ME_ID, vMatPrjRec.vMat);
+
+  SELECT * BULK COLLECT INTO vtIPlanCh
+    FROM INSPECTIONPLANCH
+   WHERE REFTYPE = 'FAU'
+     AND REFKEY  = vMatPrjRec.vMat.FA_NR
+     AND INSPECPLNUSAGE = 'FINISHED_GOODS'
+     AND OPERATIONNUMBER IN (SELECT OPERATIONNUMBER FROM QMOPERATION WHERE NVL(TESTCLASS, OPERATIONNUMBER) = pi_TestClass);
+
+  kmpQMQDUtilPrx.findActiveQDbyMat(
+    pi_MatRefType    => gloDefQM.REFTYPE_MAT
+   ,pi_MatId         => pi_ME_ID
+   ,pi_PoId          => vMatPrjRec.vMat.FA_NR
+   ,pi_ag_id         => vMatPrjRec.vMat.AG_ID
+   ,pio_ILotId_L     => vILotId_L
+  );
+
+  IF vILotId_L.COUNT > 0 THEN
+
+    tabINSPECTIONLOT.sel(vILotId_L(1), vILot);
+
+    vtSampMatId := getValidSamples4QD(pi_ME_ID, pi_TestClass);
+
+    -- If no sample all required chars are unqualified
+    IF vtSampMatId.COUNT = 0 /*AND (pi_TestClass LIKE 'CHEM%' OR NOT glo.equals(vNullCCMM, glo.FLAG_NO)) */ THEN
+      SELECT DISTINCT NVL(IPlanCh.TESTCHARNAME, IPlanCh.CHARACTERISTICNAME) AS CHARACTERISTICNAME BULK COLLECT INTO vtQMChar
+      FROM TABLE(vtIPlanCh) IPlanCh;
+    END IF;
+
+    IF NVL(pi_FlagConcess, glo.FLAG_NO) = glo.FLAG_NO THEN
+
+      FOR vi IN 1..vtSampMatId.COUNT LOOP
+
+        SELECT DISTINCT NVL(IPlanCh.TESTCHARNAME, IPlanCh.CHARACTERISTICNAME) AS CHARACTERISTICNAME BULK COLLECT INTO vtQMChar
+        FROM TABLE(vtIPlanCh) IPlanCh,
+            SAMP_RESULT_CH SRC
+        WHERE IPlanCh.CHARACTERISTICNAME = SRC.CHARACTERISTICNAME(+)
+         AND SRC.SAMPMATID = vtSampMatId(vi)
+         AND SRC.SERNO = (SELECT MAX(SERNO)  FROM SAMP_RESULT WHERE SAMPMATID = vtSampMatId(vi) AND VALID = glo.FLAG_YES)
+         AND IPlanCh.INSPECPLNUSAGE = vILot.USAGE
+         AND (
+                (SRC.CHARACTERISTICNAME NOT LIKE 'ELONG%'
+                AND ((IPlanCh.TOLERANCEUPPER IS NOT NULL AND (SRC.NUMVALUE IS NULL OR SRC.NUMVALUE > IPlanCh.TOLERANCEUPPER))
+                  OR (IPlanCh.TOLERANCELOWER IS NOT NULL AND (SRC.NUMVALUE IS NULL OR SRC.NUMVALUE < IPlanCh.TOLERANCELOWER)))
+                )
+                OR
+                (SRC.CHARACTERISTICNAME LIKE 'ELONG%'
+                  AND ((IPlanCh.TOLERANCEUPPER IS NOT NULL AND (SRC.NUMVALUE IS NULL OR calcElongation(vMatPrjRec.vMat.ME_ID, vtSampMatId(vi), SRC.NUMVALUE) > IPlanCh.TOLERANCEUPPER))
+                    OR (IPlanCh.TOLERANCELOWER IS NOT NULL AND (SRC.NUMVALUE IS NULL OR calcElongation(vMatPrjRec.vMat.ME_ID, vtSampMatId(vi), SRC.NUMVALUE) < IPlanCh.TOLERANCELOWER)))
+                )
+              )
+        UNION SELECT * FROM TABLE(vtQMChar);
+
+      END LOOP;
+
+    ELSE
+      FOR vi IN 1..vtSampMatId.COUNT LOOP
+
+        SELECT DISTINCT NVL(IPlanCh.TESTCHARNAME, IPlanCh.CHARACTERISTICNAME) AS CHARACTERISTICNAME BULK COLLECT INTO vtQMChar
+          FROM TABLE(vtIPlanCh) IPlanCh, SAMP_RESULT_CH SRC, SAMP_MAT SM
+        WHERE IPlanCh.CHARACTERISTICNAME = SRC.CHARACTERISTICNAME(+)
+          AND SM.SAMPMATID = vtSampMatId(vi)
+          AND SRC.SAMPMATID = SM.SAMPMATID
+          AND SRC.SERNO = (SELECT MAX(SERNO)  FROM SAMP_RESULT WHERE SAMPMATID = vtSampMatId(vi) AND VALID = glo.FLAG_YES)
+          AND IPlanCh.INSPECPLNUSAGE = vILot.USAGE
+          AND (SELECT COUNT (*) FROM XMAT2CHARCONCESS WHERE ME_ID = vMatPrjRec.vMat.ME_ID AND FA_NR = vMatPrjRec.vMat.FA_NR AND CHARNAME = IPlanCh.CHARACTERISTICNAME AND FLAG_CONCESS = glo.FLAG_YES) = 0
+          AND (
+                (SRC.CHARACTERISTICNAME NOT LIKE 'ELONG%'
+                AND ((IPlanCh.TOLERANCEUPPER IS NOT NULL AND (SRC.NUMVALUE IS NULL OR SRC.NUMVALUE > IPlanCh.TOLERANCEUPPER))
+                  OR (IPlanCh.TOLERANCELOWER IS NOT NULL AND (SRC.NUMVALUE IS NULL OR SRC.NUMVALUE < IPlanCh.TOLERANCELOWER)))
+                )
+                OR
+                (SRC.CHARACTERISTICNAME LIKE 'ELONG%'
+                  AND ((IPlanCh.TOLERANCEUPPER IS NOT NULL AND (SRC.NUMVALUE IS NULL OR calcElongation(vMatPrjRec.vMat.ME_ID, vtSampMatId(vi), SRC.NUMVALUE) > IPlanCh.TOLERANCEUPPER))
+                    OR (IPlanCh.TOLERANCELOWER IS NOT NULL AND (SRC.NUMVALUE IS NULL OR calcElongation(vMatPrjRec.vMat.ME_ID, vtSampMatId(vi), SRC.NUMVALUE) < IPlanCh.TOLERANCELOWER)))
+                )
+              )
+        UNION SELECT * FROM TABLE(vtQMChar);
+
+      END LOOP;
+
+    END IF;
+
+  ELSE
+
+    SELECT DISTINCT NVL(TESTCHARNAME, CHARACTERISTICNAME) AS CHARACTERISTICNAME BULK COLLECT INTO vtQMChar
+      FROM TABLE(vtIPlanCh);
+
+  END IF;
+
+  gloLogPrj.traceOut('Found unquialifed characteristic number <'||vtQMChar.COUNT||'> for test <'||
+    pi_TestClass||'>' , LOCATION);
+
+  RETURN vtQMChar;
+
+END getUnqualifiedChars;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    getUnqualifiedChars
+--
+-- DESCRIPTION: get unqualified characteristics name list.
+--
+-- HISTORY:     zliu 2024-05-29 created
+--
+-- @param pi_ME_ID       Material internal ID
+-- @param pi_FlagConcess The concession flag to care or not, if 'N' or empty, just
+--                       taken consider of qualified flag, otherwise the characteristics
+--                       that marked as FlagConcess = 'Y' will not returned.
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getUnqualifiedChars (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+ ,pi_FlagConcess  IN      XMAT2CHARCONCESS.FLAG_CONCESS%TYPE
+)
+RETURN tabQMCHARACTERISTIC.typTabPK
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getUnqualifiedChars';
+  vtQMOP             tabQMOPERATION.typTabPK;
+  vtQMChar           tabQMCHARACTERISTIC.typTabPK;
+  vtQMCharTmp        tabQMCHARACTERISTIC.typTabPK;
+  vtQMCharTmp2       tabQMCHARACTERISTIC.typTabPK;
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+BEGIN
+	gloLogPrj.traceIn('', LOCATION);
+  tabMat.sel(pi_ME_ID, vMatPrjRec.vMat);
+
+  SELECT DISTINCT NVL(QMOPERATION.TESTCLASS, QMOPERATION.OPERATIONNUMBER) BULK COLLECT INTO vtQMOP
+    FROM INSPECTIONPLANCH IPLANCH, QMOPERATION
+   WHERE IPLANCH.REFTYPE = 'FAU'
+     AND IPLANCH.REFKEY  = vMatPrjRec.vMat.FA_NR
+     AND IPLANCH.OPERATIONNUMBER = QMOPERATION.OPERATIONNUMBER;
+
+  FOR vi IN 1..vtQMOP.COUNT LOOP
+    vtQMCharTmp := getUnqualifiedChars(pi_ME_ID, vtQMOP(vi).OPERATIONNUMBER, pi_FlagConcess);
+
+    SELECT CHARACTERISTICNAME BULK COLLECT INTO vtQMCharTmp2
+      FROM (SELECT CHARACTERISTICNAME
+              FROM TABLE(vtQMCharTmp)
+             UNION
+            SELECT CHARACTERISTICNAME
+              FROM TABLE(vtQMChar));
+
+    vtQMChar := vtQMCharTmp2;
+
+  END LOOP;
+  gloLogPrj.traceOut('Found unquialifed characteristic number <'||vtQMChar.COUNT||'>' , LOCATION);
+
+  RETURN vtQMChar;
+
+END getUnqualifiedChars;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getDateResultSecTreat
+--
+-- DESCRIPTION: get last secondary treatment analisys date .
+--
+-- HISTORY:     calvarez 2024-09-25 created
+--
+-- ===========================================================================
+FUNCTION getDateResultSecTreat (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+RETURN SAMP_RESULT.DTRESULT%TYPE
+IS
+  LOCATION    CONSTANT gloLog.typLocation := PACKNAME||'getDateResultSecTreat';
+  vDate       SAMP_RESULT.DTRESULT%TYPE;
+BEGIN
+	gloLogPrj.traceIn('ME_ID: ' || pi_ME_ID, LOCATION);
+
+  SELECT ANALYSIS_DATE INTO vDate
+  FROM XQD_HEAT_ANALYSIS_VD
+  WHERE ME_ID = pi_ME_ID
+  AND SUBSTR(SAMP_IDENT, LENGTH(SAMP_IDENT) - 2, 1) IN ('3', '4')
+  ORDER BY SUBSTR(SAMP_IDENT, LENGTH(SAMP_IDENT) - 2) DESC
+  FETCH FIRST ROW ONLY;
+
+  RETURN vDate;
+  gloLogPrj.traceOut(''  , LOCATION);
+END getDateResultSecTreat;
+-- ===========================================================================
+--
+-- FUNCTION:    isSamplePlanned
+--
+-- DESCRIPTION: checks if a sample is planned for a coil and test .
+--
+-- HISTORY:     calvarez 2024-09-25 created
+--
+-- ===========================================================================
+FUNCTION isSamplePlanned (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE,
+  pi_TestName     IN      QMOPERATION.OPERATIONNUMBER%TYPE
+)
+RETURN VARCHAR2
+IS
+  LOCATION    CONSTANT gloLog.typLocation := PACKNAME||'isSamplePlanned';
+  vIsSamplePlanned    VARCHAR2(1 CHAR);
+BEGIN
+	gloLogPrj.traceIn('ME_ID: ' || pi_ME_ID, LOCATION);
+
+  SELECT MAX(tpd.SAMPLEMARK) INTO vIsSamplePlanned
+  FROM  TESTPLANNINGDECISION tpd, TESTREQUIREMENT tr
+  WHERE tr.TESTREQUIREMENTID = tpd.TESTREQUIREMENTID
+  AND  tpd.matrefkey = pi_ME_ID
+  AND tr.QMOPERATION LIKE pi_TestName || '%'
+  AND tpd.TPDTYPE = 'L';
+
+  RETURN vIsSamplePlanned;
+  gloLogPrj.traceOut(''  , LOCATION);
+END isSamplePlanned;
+
+-- ===========================================================================
+--
+-- FUNCTION:    calcElongation
+--
+-- DESCRIPTION: calculates elongation for not tested materials based on their
+--              thickness and the thickness of the tested material.
+--              This calculation only happens if:
+--              	Tested coil thickness < 3 mm and untested coil thickness >= 3mm.
+--                Tested coil thickness >= 3 mm and untested coil thickness < 3mm.
+--
+-- HISTORY:     calvarez 2024-09-25 created
+--
+-- ===========================================================================
+FUNCTION calcElongation (
+  pi_ME_ID          IN      MAT.ME_ID%TYPE,
+  pi_SAMPMATID      IN      SAMP_MAT.SAMPMATID%TYPE,
+  pi_Elongation     IN      NUMBER
+) RETURN NUMBER
+IS
+  LOCATION              CONSTANT gloLog.typLocation := PACKNAME||'calcElongation';
+  vMatprjRec            gloDefPrj.TypMatprjRec;
+  vSampThickness        SAMP_MAT.SAMP_THICKNESS%TYPE;
+  vTestedElongation     NUMBER := pi_Elongation;
+  vCalcElongation       NUMBER;
+  vParam                NUMBER;
+BEGIN
+	gloLogPrj.traceIn('Elongation will be calculated for Mat: ' || pi_ME_ID || ' based on SampMat: ' || pi_SAMPMATID, LOCATION);
+
+  vMatprjRec.vMAT.ME_ID := pi_ME_ID;
+  entMAT.sel(vMatprjRec);
+
+  SELECT MAX(SAMP_THICKNESS) INTO vSampThickness FROM SAMP_MAT WHERE SAMPMATID = pi_SAMPMATID;
+
+  -- If no calculation is needed elongation of tested coil is returned
+  vCalcElongation := vTestedElongation;
+
+  IF vSampThickness < 3 AND vMatprjRec.vMAT.DICKE >= 3 THEN
+
+    SELECT VALUE INTO vParam FROM XELONCALC
+    WHERE MINTHICKNESS <= vMatprjRec.vMAT.DICKE
+    AND MAXTHICKNESS >= vMatprjRec.vMAT.DICKE;
+
+    vCalcElongation := ROUND(vTestedElongation / vParam);
+
+  ELSIF vSampThickness >= 3 AND vMatprjRec.vMAT.DICKE < 3 THEN
+
+    SELECT VALUE INTO vParam FROM XELONCALC
+    WHERE MINTHICKNESS <= vSampThickness
+    AND MAXTHICKNESS >= vSampThickness;
+
+    vCalcElongation := ROUND(vTestedElongation * vParam);
+
+  END IF;
+
+  RETURN ROUND(vCalcElongation, 2);
+  gloLogPrj.traceOut(''  , LOCATION);
+END calcElongation;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getSelfControlFlag
+--
+-- DESCRIPTION: get self-control flag (auto control and quality tech), return 'Y'
+--              if at least one of them are 'Y', otherwise return 'N'.
+--
+-- HISTORY:     zliu 2025-09-24 created
+--
+-- @param pi_ME_ID Material internal ID
+-- @return         Self-control set from screen
+--
+-- ===========================================================================
+FUNCTION getSelfControlFlag (
+  pi_ME_ID          IN      MAT.ME_ID%TYPE
+)
+RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getSelfControlFlag';
+  vMatQD             XMAT_QD%ROWTYPE;
+  vILotID            INSPECTIONLOT.INSPECTIONLOTID%TYPE;
+BEGIN
+  IF NOT tabXMAT_QD.exist(pi_ME_ID) THEN
+    RETURN glo.FLAG_NO;
+  END IF;
+  tabXMAT_QD.sel(pi_ME_ID, vMatQD);
+
+  IF vMatQD.SELFCON_SAMP_IDENT IS NOT NULL THEN
+    FOR vi IN (SELECT INSPECTIONLOT.INSPECTIONLOTID
+                 FROM SAMP_MAT, TESTINSTRUCTIONHEAD TIHEAD, INSPECTIONLOT
+                WHERE SAMP_MAT.SAMP_IDENT = vMatQD.SELFCON_SAMP_IDENT
+                  AND SAMP_MAT.SAMPMATID = TIHEAD.SAMPMATID(+)
+                  AND NVL(INSPECTIONLOT.REFTYPE,'TEST') = 'TEST'
+                  AND TIHEAD.TESTINSTRUCTIONID = INSPECTIONLOT.REFKEY(+))
+    LOOP
+      vILotID := vi.INSPECTIONLOTID;
+      EXIT;
+    END LOOP;
+
+    IF vILotID IS NOT NULL THEN
+      IF kmpQMInspectionPesPrx.getILotValueChar(vILotID, 'AutoControlTech') = glo.FLAG_YES OR
+         kmpQMInspectionPesPrx.getILotValueChar(vILotID, 'QualityTech') = glo.FLAG_YES
+      THEN
+        RETURN glo.FLAG_YES;
+      END IF;
+    END IF;
+  END IF;
+  RETURN glo.FLAG_NO;
+END getSelfControlFlag;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getExpectedYSChar
+--
+-- DESCRIPTION: Gets the correct YS char to be sent in the CDR message:
+-- For statistical samples, this will always be "YS"
+-- For regular samples, it can be YS2, YS5, YSL, or YSH, it is given by the
+-- the value of POCHAR CP_YSMEASTCOND_1 = {2, 5, L, H}. If the required YS% char
+-- is not found, we return the default one, which is YS2.
+--
+-- HISTORY:     aperez 2025-03-20 created
+--              vp     2025-10-17, Need to chage TP_XXX parameters for CP_XXX
+--
+-- @param pi_insp_lot_id        FQD lot ID
+-- @param pi_is_statistical     TRUE if the sample is statistical, FALSE otherwise
+-- @param pi_operation_number   Operation number (TST.002, TST.003...)
+-- @param pi_FA_NR              PO number
+-- @return                      {YS, YS2, YS5, YSH, YSL}
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getExpectedYSChar (
+  pi_insp_lot_id        IN INSPECTIONLOTCH.INSPECTIONLOTID%TYPE,
+  pi_is_statistical     IN VARCHAR2,
+  pi_operation_number   IN INSPECTIONLOTCH.OPERATIONNUMBER%TYPE,
+  pi_FA_NR              IN FAU.FA_NR%TYPE,
+  pi_mat_id             IN MAT.ME_ID%TYPE)
+RETURN VARCHAR2
+IS
+  LOCATION      CONSTANT gloLog.typLocation := PACKNAME||'getExpectedYSChar';
+  vExpectedYS   VARCHAR2(20);
+  vCount        INTEGER;
+  vYsMeastCond  VARCHAR2(20);
+BEGIN
+
+  IF pi_is_statistical = glo.FLAG_YES THEN
+    -- Fixed value for statistical samples
+    vExpectedYS := 'YS';
+
+  ELSIF entMatPrx.getQuality(pi_mat_id) LIKE 'AMSTRONG%' THEN
+    -- MESSE-1114:
+    -- For Armstrong qualities, the certificate should receive the TYPE Re that comes from the inquiry,
+    -- but the value to be sent needs to be 0,2.
+    vExpectedYS := 'YS2';
+
+  ELSE
+    -- Try to find the one determined by YS Meast condition
+    vYsMeastCond := NVL(kmpCharAuxPrx.getPoChar(pi_FA_NR, 'CP_YSMEASTCOND_1').CVALUE , 
+                        kmpCharAuxPrx.getPoChar(pi_FA_NR, 'TP_YSMEASTCOND_1').CVALUE);    --MESSE-811
+
+    SELECT COUNT(*)
+    INTO vCount
+    FROM INSPECTIONLOTCH
+    WHERE
+        ISREQUIRED4ERP = glo.FLAG_YES
+        AND INSPECTIONLOTID = pi_insp_lot_id
+        AND OPERATIONNUMBER = pi_operation_number
+        AND CHARACTERISTICNAME LIKE 'YS' || vYsMeastCond || '%';
+
+    IF vCount >= 1 THEN
+      vExpectedYS := 'YS' || vYsMeastCond;
+
+    ELSE
+      -- If not found, try to find YS2
+      SELECT COUNT(*)
+      INTO vCount
+      FROM INSPECTIONLOTCH
+      WHERE
+          ISREQUIRED4ERP = glo.FLAG_YES
+          AND INSPECTIONLOTID = pi_insp_lot_id
+          AND OPERATIONNUMBER = pi_operation_number
+          AND CHARACTERISTICNAME LIKE 'YS2%';
+
+      IF vCount >= 1 THEN
+        vExpectedYS := 'YS2';
+
+      ELSE
+        -- If none found, we don't send any
+        vExpectedYS := null;
+      END IF;
+    END IF;
+  END IF;
+
+  gloLogPrj.TraceOut('Expected YS: ' || vExpectedYS, LOCATION);
+  RETURN vExpectedYS;
+END getExpectedYSChar;
+-- ===========================================================================
+END kmpQMQDUtilPrx;

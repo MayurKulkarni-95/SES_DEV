@@ -1,0 +1,241 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: mahmed $ $Date:: 2023-06-30 18:52:44 +0530 #$ $Revision: 369 $
+tstMatWeightPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     tstMatWeightPrx
+--
+-- DESCRIPTION: Weight related tests 
+--
+-- HISTORY:     mahmed 2023-06-08 created
+--
+-- last update $Author: mahmed $ $Date:: 2023-06-30 18:52:44 +0530 #$ $Revision: 369 $
+--
+-- ===========================================================================
+-- local constants
+-- ---------------
+PACKNAME  CONSTANT gloLog.typLocation := 'tstMatWeightPrx.';
+-- local types
+-- -----------
+-- local variables
+-- ---------------
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstCommercialWeightvalid
+--
+-- DESCRIPTION: Test to see if commercial weight is invalid and add commercial weight defect 
+--
+-- ============================================================================
+PROCEDURE tstCommercialWeightvalid
+IS
+    LOCATION CONSTANT   gloLog.typLocation := PACKNAME||'tstCommercialWeightvalid';
+    vMatPrjRec          gloDefPrj.typMatPrjRec;
+    vEK                 gloDefPrj.typEreigniskontextPrj;
+    vHasDefect          BOOLEAN;  
+    
+    vCommercialWeight   INTEGER := 15000;
+    vProcessWeight      INTEGER := 14978;
+BEGIN
+
+    tstCommon.logGiven('Coil with Invalid Commercial Weight Defect', LOCATION );
+    tstCommon.logWhen( 'Production Report received', LOCATION );
+    tstCommon.logThen( 'Defect Settled', LOCATION );
+    tstCommon.logThen( 'Commercial Weight updated from the Process Weight', LOCATION );
+
+    /* Arrange (setup inputs/data/environment for the tested code) */
+    vMatPrjRec.vMat := tstDataGenPrx.createCoil;
+
+    tabMat.sel(vMatPrjRec.vMat.me_id, vMatPrjRec.vMat );
+
+    vEK.subsystem := 'TEST';
+
+    vMatPrjRec.vMat.XCOMMERCIALWEIGHT := vCommercialWeight;
+    vMatPrjRec.vMat.XPROCESSWEIGHT    := vProcessWeight;
+  
+    /* Act (execute code under test)  */
+    entMatPrx.checkCommercialWeight(
+        pio_MatPrjRec  => vMatPrjRec,
+        pio_EK         => vEK
+    );
+
+    /*  Assert (validate the outcomes of the execution)  */
+    vHasDefect := tstHlpMatFehlerPES.hasDefectOfType (
+        pi_Me_Id      => vMatPrjRec.vMat.ME_ID,
+        pi_DefectType => entMatFehlerPrx.DEFECTTYPE_INVALIDCOMMERCIALWEIGHT
+    );
+    
+    ut.expect (vHasDefect).to_equal(FALSE);
+
+END tstCommercialWeightvalid;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstCommercialWeightInvalid
+--
+-- DESCRIPTION: Test to see if commercial weight is invalid and add commercial weight defect 
+--
+-- ============================================================================
+PROCEDURE tstCommercialWeightInvalid
+IS
+    LOCATION CONSTANT   gloLog.typLocation := PACKNAME||'tstCommercialWeightInvalid';
+    vMatPrjRec          gloDefPrj.typMatPrjRec;
+    vEK                 gloDefPrj.typEreigniskontextPrj;
+    vHasDefect          BOOLEAN;  
+    
+    vCommercialWeight   INTEGER := 15000;
+    vProcessWeight      INTEGER := 1200;
+BEGIN
+
+    tstCommon.logGiven('Coil with Invalid Commercial Weight Defect', LOCATION );
+    tstCommon.logWhen( 'Production Report received', LOCATION );
+    tstCommon.logThen( 'Defect Settled', LOCATION );
+    tstCommon.logThen( 'Commercial Weight updated from the Process Weight', LOCATION );
+
+    /* Arrange (setup inputs/data/environment for the tested code) */
+    vMatPrjRec.vMat := tstDataGenPrx.createCoil;
+
+    tabMat.sel(vMatPrjRec.vMat.me_id, vMatPrjRec.vMat );
+
+    vEK.subsystem := 'TEST';
+
+    vMatPrjRec.vMat.XCOMMERCIALWEIGHT := vCommercialWeight;
+    vMatPrjRec.vMat.XPROCESSWEIGHT    := vProcessWeight;
+  
+    /* Act (execute code under test)  */
+    entMatPrx.checkCommercialWeight(
+        pio_MatPrjRec  => vMatPrjRec,
+        pio_EK         => vEK
+    );
+
+    /*  Assert (validate the outcomes of the execution)  */
+    vHasDefect := tstHlpMatFehlerPES.hasDefectOfType (
+        pi_Me_Id      => vMatPrjRec.vMat.ME_ID,
+        pi_DefectType => entMatFehlerPrx.DEFECTTYPE_INVALIDCOMMERCIALWEIGHT
+    );
+    
+    ut.expect (vHasDefect).to_equal(TRUE);
+
+END tstCommercialWeightInvalid;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstProcessWeightSelected
+--
+-- DESCRIPTION: Test ProcessWeightSelected
+--
+-- ============================================================================
+PROCEDURE tstProcessWeightSelected
+IS
+    LOCATION CONSTANT   gloLog.typLocation := PACKNAME||'tstProcessWeightSelected';
+    vMatPrjRec          gloDefPrj.typMatPrjRec;
+    vEK                 gloDefPrj.typEreigniskontextPrj;
+    vHasDefect          BOOLEAN;  
+    
+    vCommercialWeight   INTEGER := 29;
+    vProcessWeight      INTEGER := 31;
+BEGIN
+
+    tstCommon.logGiven('Coil with Invalid Commercial Weight Defect', LOCATION );
+    tstCommon.logWhen( 'Production Report received', LOCATION );
+    tstCommon.logThen( 'Defect Settled', LOCATION );
+    tstCommon.logThen( 'Commercial Weight updated from the Process Weight', LOCATION );
+
+    /* Arrange (setup inputs/data/environment for the tested code) */
+    vMatPrjRec.vMat := tstDataGenPrx.createCoil;
+
+    tabMat.sel(vMatPrjRec.vMat.me_id, vMatPrjRec.vMat );
+
+    vEK.subsystem := 'TEST';
+  
+    tstHlpMatFehlerPES.createDefect(
+        pio_MatPrjRec => vMatPrjRec,
+        pio_ECtx      => vEK,
+        pi_DefectType => entMatFehlerPrx.DEFECTTYPE_INVALIDCOMMERCIALWEIGHT
+    );  
+
+    vMatPrjRec.vMat.XCOMMERCIALWEIGHT := vCommercialWeight;
+    vMatPrjRec.vMat.XPROCESSWEIGHT    := vProcessWeight;
+  
+    /* Act (execute code under test)  */
+    entMatWeightPrx.ProcessWeightSelected(
+        pio_MatPrjRec  => vMatPrjRec,
+        pio_EK         => vEK
+    );
+
+    /*  Assert (validate the outcomes of the execution)  */
+    vHasDefect := tstHlpMatFehlerPES.hasDefectOfType (
+        pi_Me_Id      => vMatPrjRec.vMat.ME_ID,
+        pi_DefectType => entMatFehlerPrx.DEFECTTYPE_INVALIDCOMMERCIALWEIGHT
+    );
+    
+    ut.expect (vMatPrjRec.vMat.XPROCESSWEIGHT).to_equal(vProcessWeight);
+    ut.expect (vMatPrjRec.vMat.XCOMMERCIALWEIGHT).to_equal(vProcessWeight);
+    ut.expect (vHasDefect).to_equal(FALSE);
+
+END tstProcessWeightSelected;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstCommercialWeightSelected
+--
+-- DESCRIPTION: Test removal for APA
+--
+-- ============================================================================
+PROCEDURE tstCommercialWeightSelected
+IS
+    LOCATION CONSTANT   gloLog.typLocation := PACKNAME||'tstCommercialWeightSelected';
+    vMatPrjRec          gloDefPrj.typMatPrjRec;
+    vEK                 gloDefPrj.typEreigniskontextPrj;
+    vHasDefect          BOOLEAN;  
+    
+    vCommercialWeight   INTEGER := 29;
+    vProcessWeight      INTEGER := 31;
+BEGIN
+
+    tstCommon.logGiven('Coil with Invalid Commercial Weight Defect', LOCATION );
+    tstCommon.logWhen( 'Production Report received', LOCATION );
+    tstCommon.logThen( 'Defect Settled', LOCATION );
+    tstCommon.logThen( 'Commercial Weight updated from the Process Weight', LOCATION );
+
+    /* Arrange (setup inputs/data/environment for the tested code) */
+    vMatPrjRec.vMat := tstDataGenPrx.createCoil;
+
+    tabMat.sel(vMatPrjRec.vMat.me_id, vMatPrjRec.vMat );
+
+    vEK.subsystem := 'TEST';
+  
+    tstHlpMatFehlerPES.createDefect(
+        pio_MatPrjRec => vMatPrjRec,
+        pio_ECtx      => vEK,
+        pi_DefectType => entMatFehlerPrx.DEFECTTYPE_INVALIDCOMMERCIALWEIGHT
+    );  
+
+    vMatPrjRec.vMat.XCOMMERCIALWEIGHT := vCommercialWeight;
+    vMatPrjRec.vMat.XPROCESSWEIGHT    := vProcessWeight;
+  
+    /* Act (execute code under test)  */
+    entMatWeightPrx.CommercialWeightSelected(
+        pio_MatPrjRec  => vMatPrjRec,
+        pio_EK         => vEK
+    );
+
+    /*  Assert (validate the outcomes of the execution)  */
+    vHasDefect := tstHlpMatFehlerPES.hasDefectOfType (
+        pi_Me_Id      => vMatPrjRec.vMat.ME_ID,
+        pi_DefectType => entMatFehlerPrx.DEFECTTYPE_INVALIDCOMMERCIALWEIGHT
+    );
+    
+    ut.expect (vMatPrjRec.vMat.XPROCESSWEIGHT).to_equal(vProcessWeight);
+    ut.expect (vMatPrjRec.vMat.XCOMMERCIALWEIGHT).to_equal(vCommercialWeight);
+    ut.expect (vHasDefect).to_equal(FALSE);
+
+END tstCommercialWeightSelected;
+-- =============================================================================
+END tstMatWeightPrx;
+
+
+
+

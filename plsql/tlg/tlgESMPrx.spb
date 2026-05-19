@@ -1,0 +1,2219 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author$ $Date::                            $ $Revision$
+tlgESMPrx AS
+-- ===========================================================================
+-- PACKAGE:     tlgESMPrx
+-- .
+-- DESCRIPTION: TAM (Telegram Access Model) Library
+-- XTDL version: 1.0
+-- XTDL comment: 
+-- Telegrams exchanged between PSImetals and Esmeralda 
+-- .
+-- .
+-- HISTORY:     Generated with version 5.24.1-metals on Thu Aug 31 09:31:04 CEST 2023
+-- .
+-- Used tamgen properties (PlSqlGen.XXX) :
+--   default length for VARCHAR2, when length = -1 in XTDL
+--     defaultVarcharLength      255
+--   prefix of the generated dispatch package
+--     dispatchPkgPrefix         
+--   name of the utility packaged referenced by the generated packages
+--     encodingPackage           tc_csvBuf2
+--   using of encoding rules set in metadata for CSV buffer format
+--     forceEncRules             false
+--   automatic generation of identifiers with using the dictionary
+--     genAlias4Idents           true
+--   generate Arb SPB file
+--     genArbSPB                 true
+--   generate Arb SPS file
+--     genArbSPS                 true
+--   automatic generation of identifiers with a maximum length of 30 (variables) or 27 (type names). see genCutMaxLength
+--     genCutIdents              true
+--   maximum length for automatic generation of identifiers
+--     genCutMaxLength           27
+--   generate Dispatch Package
+--     genDispatchPkg            false
+--   generate GTO support for version 1
+--     genGTOAccess              false
+--   generate GTO support for version 2
+--     genGTOAccess2             true
+--   generate GTO support for version 3
+--     genGTOAccess3             false
+--   generate GTO support with loading direct from CSVBUF into table of GTOATTR and writing from table of GTOATTR direct into CSVBUF
+--     genGTODirectReadWrite     true
+--   generate Gen SPB file
+--     genGenSPB                 true
+--   generate Gen SPS file
+--     genGenSPS                 true
+--   generate Arb SPS file
+--     genHandlersPkg            false
+--   generate the package trailer
+--     genPkgTrailer             true
+--   generate nested definitions for arrays of records.
+--     genRecordArrays           true
+--   generates references for choices to use less memory.
+--     genRef4ChoiceElements     false
+--   generation of functions for serializing. CSV payload by copy
+--     genSerializeFunc          true
+--   generation of procedures for serializing. CSV payload by reference
+--     genSerializeProc          true
+--   which version of TC access should be used. false=V1 value by copy / true=V2 value by reference
+--     genTCAccess2              true
+--   generate constants for telegramm types
+--     genTlgConsts              true
+--   prefix of the generated handlers package
+--     handlersPkgPrefix         
+--   prefix of the generated telegram package
+--     pkgPrefix                 tlg
+--   suffix of the generated telegram package
+--     pkgSuffix                 Prx
+--   extension for package specification files
+--     spbFileExt                .spb
+--   prefix for package specification files
+--     spbFilePrefix             
+--   suffix for package specification files
+--     spbFileSuffix             
+--   extension for package specification files
+--     spsFileExt                .sps
+--   prefix for package specification files
+--     spsFilePrefix             
+--   suffix for package specification files
+--     spsFileSuffix             
+--   Directory where the templates are stored for the generation of
+--   * Arb kmp$$MODULE$$ArbPrx
+--   * Ipc gloIpc$$MODULE$$Prx
+--   * Gen kmp$$MODULE$$GenPrx
+--   * GenCall kmp$$MODULE$$GenCallPrx
+--   * MasterDatainstallMasterData4Glo$$MODULE$$
+--     templateDir               
+--   prefix for type names
+--     typePrefix                T
+--   suffix for type names
+--     typeSuffix                
+--   name of the utility packaged referenced by the generated packages
+--     utilPackage               tc_util
+-- .
+-- ===========================================================================
+
+-- name of the current telegram
+gvCurrentTlgName VARCHAR2(75);
+-- ===========================================================================
+
+-- ===========================================================================
+-- PROCEDURE:   isTlgDefined
+-- DESCRIPTION: Returns true if the Tlg is defined in this module.
+-- ===========================================================================
+FUNCTION isTlgDefined(
+  pi_Name IN VARCHAR2
+)
+RETURN BOOLEAN
+IS
+BEGIN
+  RETURN pi_Name IN (
+    'ScheduleDataSnd',
+    'MaterialDataSnd',
+    'LineSeqDataToMES'
+  );
+END;
+
+-- ===========================================================================
+-- PROCEDURE:   getPackageModule
+-- DESCRIPTION: Returns the module name of this package.
+-- ===========================================================================
+FUNCTION getPackageModule RETURN VARCHAR2
+IS
+BEGIN
+  RETURN 'ESM';
+END;
+
+-- ===========================================================================
+-- PROCEDURE:   getTypePrefix
+-- DESCRIPTION: Returns the type prefix.
+-- ===========================================================================
+FUNCTION getTypePrefix RETURN VARCHAR2
+IS
+BEGIN
+  RETURN 'T';
+END;
+
+-- ===========================================================================
+-- PROCEDURE:   getTypeSuffix
+-- DESCRIPTION: Returns the type suffix.
+-- ===========================================================================
+FUNCTION getTypeSuffix RETURN VARCHAR2
+IS
+BEGIN
+  RETURN '';
+END;
+
+-- ===========================================================================
+-- PROCEDURE:   isPayloadTypeClob
+-- DESCRIPTION: Returns
+-- ===========================================================================
+--     FALSE - tc_csvBuf  (payload is generated for VARCHAR2),
+--     TRUE  - tc_csvBuf2 (payload is generated for CLOB),
+--     NULL  - tc_csvBuf3 (payload is generated for CLOB / fast load).
+-- ===========================================================================
+FUNCTION isPayloadTypeClob RETURN BOOLEAN
+IS
+BEGIN
+  RETURN true;
+END;
+
+-- ===========================================================================
+-- PROCEDURE:   getTDLVersion
+-- DESCRIPTION: Returns the version of the used XTDL file.
+-- ===========================================================================
+FUNCTION getTDLVersion RETURN VARCHAR2
+IS
+BEGIN
+  RETURN '1.0';
+END;
+
+-- ===========================================================================
+-- PROCEDURE:   L_add2Path
+-- DESCRIPTION: Returns the new path.
+-- ===========================================================================
+FUNCTION L_add2Path( pi_path VARCHAR2, pi_subPath VARCHAR2) RETURN VARCHAR2
+IS
+BEGIN
+  IF pi_subPath IS NOT NULL AND pi_path IS NOT NULL THEN
+     RETURN pi_path || '.' || pi_subPath;
+  ELSIF pi_subPath IS NOT NULL THEN
+     RETURN pi_subPath;
+  END IF;
+  RETURN pi_path;
+END;
+
+-- ===========================================================================
+-- PROCEDURE:   L_addIdx2Path
+-- DESCRIPTION: Returns the new path.
+-- ===========================================================================
+FUNCTION L_addIdx2Path( pi_path VARCHAR2, pi_index PLS_INTEGER) RETURN VARCHAR2
+IS
+BEGIN
+  IF pi_index IS NOT NULL AND pi_path IS NOT NULL THEN
+     RETURN pi_path || '.' || pi_index;
+  ELSIF pi_index IS NOT NULL THEN
+     RETURN pi_index;
+  END IF;
+  RETURN pi_path;
+END;
+
+-- ===========================================================================
+-- start user type: TypeOrderData
+
+PROCEDURE load(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TTypeOrderData,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.FECSEMCO, pi_path, 'FECSEMCO', 2);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.CODPEDID, pi_path, 'CODPEDID', 10);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.NUMLINPD, pi_path, 'NUMLINPD', 8);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.CODCLACA, pi_path, 'CODCLACA', 8);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.CODNORMA, pi_path, 'CODNORMA', 20);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.NUMANCHO, pi_path, 'NUMANCHO', 24);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.NUMESPES, pi_path, 'NUMESPES', 24);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.CANSOLIC, pi_path, 'CANSOLIC', 24);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.CANPRODU, pi_path, 'CANPRODU', 24);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.CANFBPTE, pi_path, 'CANFBPTE', 24);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.CANCURSO, pi_path, 'CANCURSO', 24);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.OBSERPAR, pi_path, 'OBSERPAR', 2000);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.PCTEXDEN, pi_path, 'PCTEXDEN', 5);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.CODSHPTO, pi_path, 'CODSHPTO', 14);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.CODSLDTO, pi_path, 'CODSLDTO', 14);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.DENCONSI, pi_path, 'DENCONSI', 255);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.NUMPESMI, pi_path, 'NUMPESMI', 24);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.NUMPESMK, pi_path, 'NUMPESMK', 24);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.NUMNIVRE, pi_path, 'NUMNIVRE', 2);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.NUMCALSU, pi_path, 'NUMCALSU', 1);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.CODUSOFS, pi_path, 'CODUSOFS', 12);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.FECSEMF2, pi_path, 'FECSEMF2', 2);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.CODASSUP, pi_path, 'CODASSUP', 3);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.INDXCARB, pi_path, 'INDXCARB', 1);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.FREETEXT1, pi_path, 'FREETEXT1', 200);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.FREETEXT2, pi_path, 'FREETEXT2', 200);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.FREETEXT3, pi_path, 'FREETEXT3', 200);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.FREETEXT4, pi_path, 'FREETEXT4', 200);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.FREETEXT5, pi_path, 'FREETEXT5', 200);
+END;
+
+FUNCTION serialize(
+  pi_rec IN TTypeOrderData,
+  pi_path IN VARCHAR2 :=''
+)
+RETURN tc_csvBuf2.TBuffer
+IS
+  pio_buf tc_csvBuf2.TBuffer;
+BEGIN
+  serialize(pi_rec, pio_buf, pi_path);
+  RETURN pio_buf;
+END;
+
+PROCEDURE serialize(
+  pi_rec IN TTypeOrderData,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.FECSEMCO, pi_path, 'FECSEMCO', 2);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.CODPEDID, pi_path, 'CODPEDID', 10);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.NUMLINPD, pi_path, 'NUMLINPD', 8);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.CODCLACA, pi_path, 'CODCLACA', 8);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.CODNORMA, pi_path, 'CODNORMA', 20);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.NUMANCHO, pi_path, 'NUMANCHO', 24);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.NUMESPES, pi_path, 'NUMESPES', 24);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.CANSOLIC, pi_path, 'CANSOLIC', 24);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.CANPRODU, pi_path, 'CANPRODU', 24);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.CANFBPTE, pi_path, 'CANFBPTE', 24);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.CANCURSO, pi_path, 'CANCURSO', 24);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.OBSERPAR, pi_path, 'OBSERPAR', 2000);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.PCTEXDEN, pi_path, 'PCTEXDEN', 5);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.CODSHPTO, pi_path, 'CODSHPTO', 14);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.CODSLDTO, pi_path, 'CODSLDTO', 14);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.DENCONSI, pi_path, 'DENCONSI', 255);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.NUMPESMI, pi_path, 'NUMPESMI', 24);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.NUMPESMK, pi_path, 'NUMPESMK', 24);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.NUMNIVRE, pi_path, 'NUMNIVRE', 2);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.NUMCALSU, pi_path, 'NUMCALSU', 1);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.CODUSOFS, pi_path, 'CODUSOFS', 12);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.FECSEMF2, pi_path, 'FECSEMF2', 2);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.CODASSUP, pi_path, 'CODASSUP', 3);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.INDXCARB, pi_path, 'INDXCARB', 1);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.FREETEXT1, pi_path, 'FREETEXT1', 200);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.FREETEXT2, pi_path, 'FREETEXT2', 200);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.FREETEXT3, pi_path, 'FREETEXT3', 200);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.FREETEXT4, pi_path, 'FREETEXT4', 200);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.FREETEXT5, pi_path, 'FREETEXT5', 200);
+END;
+
+
+PROCEDURE loadGTO(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TTypeOrderData,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_loadFromCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  IF (pi_loadFromCSV) THEN
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.FECSEMCO, vPath, 'FECSEMCO', 2);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.CODPEDID, vPath, 'CODPEDID', 10);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.NUMLINPD, vPath, 'NUMLINPD', 8);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.CODCLACA, vPath, 'CODCLACA', 8);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.CODNORMA, vPath, 'CODNORMA', 20);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.NUMANCHO, vPath, 'NUMANCHO', 24);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.NUMESPES, vPath, 'NUMESPES', 24);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.CANSOLIC, vPath, 'CANSOLIC', 24);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.CANPRODU, vPath, 'CANPRODU', 24);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.CANFBPTE, vPath, 'CANFBPTE', 24);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.CANCURSO, vPath, 'CANCURSO', 24);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.OBSERPAR, vPath, 'OBSERPAR', 2000);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.PCTEXDEN, vPath, 'PCTEXDEN', 5);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.CODSHPTO, vPath, 'CODSHPTO', 14);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.CODSLDTO, vPath, 'CODSLDTO', 14);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.DENCONSI, vPath, 'DENCONSI', 255);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.NUMPESMI, vPath, 'NUMPESMI', 24);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.NUMPESMK, vPath, 'NUMPESMK', 24);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.NUMNIVRE, vPath, 'NUMNIVRE', 2);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.NUMCALSU, vPath, 'NUMCALSU', 1);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.CODUSOFS, vPath, 'CODUSOFS', 12);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.FECSEMF2, vPath, 'FECSEMF2', 2);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.CODASSUP, vPath, 'CODASSUP', 3);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.INDXCARB, vPath, 'INDXCARB', 1);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.FREETEXT1, vPath, 'FREETEXT1', 200);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.FREETEXT2, vPath, 'FREETEXT2', 200);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.FREETEXT3, vPath, 'FREETEXT3', 200);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.FREETEXT4, vPath, 'FREETEXT4', 200);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.FREETEXT5, vPath, 'FREETEXT5', 200);
+  END IF;
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'FECSEMCO', pio_rec.FECSEMCO);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'CODPEDID', pio_rec.CODPEDID);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'NUMLINPD', pio_rec.NUMLINPD);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'CODCLACA', pio_rec.CODCLACA);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'CODNORMA', pio_rec.CODNORMA);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'NUMANCHO', pio_rec.NUMANCHO);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'NUMESPES', pio_rec.NUMESPES);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'CANSOLIC', pio_rec.CANSOLIC);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'CANPRODU', pio_rec.CANPRODU);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'CANFBPTE', pio_rec.CANFBPTE);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'CANCURSO', pio_rec.CANCURSO);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'OBSERPAR', pio_rec.OBSERPAR);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'PCTEXDEN', pio_rec.PCTEXDEN);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'CODSHPTO', pio_rec.CODSHPTO);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'CODSLDTO', pio_rec.CODSLDTO);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'DENCONSI', pio_rec.DENCONSI);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'NUMPESMI', pio_rec.NUMPESMI);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'NUMPESMK', pio_rec.NUMPESMK);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'NUMNIVRE', pio_rec.NUMNIVRE);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'NUMCALSU', pio_rec.NUMCALSU);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'CODUSOFS', pio_rec.CODUSOFS);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'FECSEMF2', pio_rec.FECSEMF2);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'CODASSUP', pio_rec.CODASSUP);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'INDXCARB', pio_rec.INDXCARB);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'FREETEXT1', pio_rec.FREETEXT1);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'FREETEXT2', pio_rec.FREETEXT2);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'FREETEXT3', pio_rec.FREETEXT3);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'FREETEXT4', pio_rec.FREETEXT4);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'FREETEXT5', pio_rec.FREETEXT5);
+  IF (pi_loadFromCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+PROCEDURE serializeGTO(
+  pio_rec IN OUT NOCOPY TTypeOrderData,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_serializeToCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'FECSEMCO'), pio_rec.FECSEMCO);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'CODPEDID'), pio_rec.CODPEDID);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'NUMLINPD'), pio_rec.NUMLINPD);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'CODCLACA'), pio_rec.CODCLACA);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'CODNORMA'), pio_rec.CODNORMA);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'NUMANCHO'), pio_rec.NUMANCHO);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'NUMESPES'), pio_rec.NUMESPES);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'CANSOLIC'), pio_rec.CANSOLIC);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'CANPRODU'), pio_rec.CANPRODU);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'CANFBPTE'), pio_rec.CANFBPTE);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'CANCURSO'), pio_rec.CANCURSO);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'OBSERPAR'), pio_rec.OBSERPAR);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'PCTEXDEN'), pio_rec.PCTEXDEN);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'CODSHPTO'), pio_rec.CODSHPTO);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'CODSLDTO'), pio_rec.CODSLDTO);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'DENCONSI'), pio_rec.DENCONSI);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'NUMPESMI'), pio_rec.NUMPESMI);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'NUMPESMK'), pio_rec.NUMPESMK);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'NUMNIVRE'), pio_rec.NUMNIVRE);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'NUMCALSU'), pio_rec.NUMCALSU);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'CODUSOFS'), pio_rec.CODUSOFS);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'FECSEMF2'), pio_rec.FECSEMF2);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'CODASSUP'), pio_rec.CODASSUP);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'INDXCARB'), pio_rec.INDXCARB);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'FREETEXT1'), pio_rec.FREETEXT1);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'FREETEXT2'), pio_rec.FREETEXT2);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'FREETEXT3'), pio_rec.FREETEXT3);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'FREETEXT4'), pio_rec.FREETEXT4);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'FREETEXT5'), pio_rec.FREETEXT5);
+  IF (pi_serializeToCSV) THEN
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.FECSEMCO, vPath, 'FECSEMCO', 2);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.CODPEDID, vPath, 'CODPEDID', 10);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.NUMLINPD, vPath, 'NUMLINPD', 8);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.CODCLACA, vPath, 'CODCLACA', 8);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.CODNORMA, vPath, 'CODNORMA', 20);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.NUMANCHO, vPath, 'NUMANCHO', 24);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.NUMESPES, vPath, 'NUMESPES', 24);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.CANSOLIC, vPath, 'CANSOLIC', 24);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.CANPRODU, vPath, 'CANPRODU', 24);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.CANFBPTE, vPath, 'CANFBPTE', 24);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.CANCURSO, vPath, 'CANCURSO', 24);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.OBSERPAR, vPath, 'OBSERPAR', 2000);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.PCTEXDEN, vPath, 'PCTEXDEN', 5);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.CODSHPTO, vPath, 'CODSHPTO', 14);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.CODSLDTO, vPath, 'CODSLDTO', 14);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.DENCONSI, vPath, 'DENCONSI', 255);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.NUMPESMI, vPath, 'NUMPESMI', 24);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.NUMPESMK, vPath, 'NUMPESMK', 24);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.NUMNIVRE, vPath, 'NUMNIVRE', 2);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.NUMCALSU, vPath, 'NUMCALSU', 1);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.CODUSOFS, vPath, 'CODUSOFS', 12);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.FECSEMF2, vPath, 'FECSEMF2', 2);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.CODASSUP, vPath, 'CODASSUP', 3);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.INDXCARB, vPath, 'INDXCARB', 1);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.FREETEXT1, vPath, 'FREETEXT1', 200);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.FREETEXT2, vPath, 'FREETEXT2', 200);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.FREETEXT3, vPath, 'FREETEXT3', 200);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.FREETEXT4, vPath, 'FREETEXT4', 200);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.FREETEXT5, vPath, 'FREETEXT5', 200);
+  END IF;
+  IF (pi_serializeToCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+-- end user type: TypeOrderData
+-- ===========================================================================
+
+-- ===========================================================================
+-- start user type: TypeDcpc
+
+PROCEDURE load(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TTypeDcpcRange,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  tc_csvBuf2.read4String(pio_buf, pio_rec.Format, pi_path, 'Format', 15);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.WidthMin, pi_path, 'WidthMin', 4);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.WidthMax, pi_path, 'WidthMax', 4);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.ThicknessMin, pi_path, 'ThicknessMin', 5);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.ThicknessMax, pi_path, 'ThicknessMax', 5);
+END;
+
+FUNCTION serialize(
+  pi_rec IN TTypeDcpcRange,
+  pi_path IN VARCHAR2 :=''
+)
+RETURN tc_csvBuf2.TBuffer
+IS
+  pio_buf tc_csvBuf2.TBuffer;
+BEGIN
+  serialize(pi_rec, pio_buf, pi_path);
+  RETURN pio_buf;
+END;
+
+PROCEDURE serialize(
+  pi_rec IN TTypeDcpcRange,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  tc_csvBuf2.write4String(pio_buf, pi_rec.Format, pi_path, 'Format', 15);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.WidthMin, pi_path, 'WidthMin', 4);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.WidthMax, pi_path, 'WidthMax', 4);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.ThicknessMin, pi_path, 'ThicknessMin', 5);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.ThicknessMax, pi_path, 'ThicknessMax', 5);
+END;
+
+
+PROCEDURE loadGTO(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TTypeDcpcRange,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_loadFromCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  IF (pi_loadFromCSV) THEN
+    tc_csvBuf2.read4String(pio_buf, pio_rec.Format, vPath, 'FORMAT', 15);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.WidthMin, vPath, 'WIDTHMIN', 4);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.WidthMax, vPath, 'WIDTHMAX', 4);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.ThicknessMin, vPath, 'THICKNESSMIN', 5);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.ThicknessMax, vPath, 'THICKNESSMAX', 5);
+  END IF;
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'FORMAT', pio_rec.Format);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'WIDTHMIN', pio_rec.WidthMin);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'WIDTHMAX', pio_rec.WidthMax);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'THICKNESSMIN', pio_rec.ThicknessMin);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'THICKNESSMAX', pio_rec.ThicknessMax);
+  IF (pi_loadFromCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+PROCEDURE serializeGTO(
+  pio_rec IN OUT NOCOPY TTypeDcpcRange,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_serializeToCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'FORMAT'), pio_rec.Format);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'WIDTHMIN'), pio_rec.WidthMin);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'WIDTHMAX'), pio_rec.WidthMax);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'THICKNESSMIN'), pio_rec.ThicknessMin);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'THICKNESSMAX'), pio_rec.ThicknessMax);
+  IF (pi_serializeToCSV) THEN
+    tc_csvBuf2.write4String(pio_buf, pio_rec.Format, vPath, 'FORMAT', 15);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.WidthMin, vPath, 'WIDTHMIN', 4);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.WidthMax, vPath, 'WIDTHMAX', 4);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.ThicknessMin, vPath, 'THICKNESSMIN', 5);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.ThicknessMax, vPath, 'THICKNESSMAX', 5);
+  END IF;
+  IF (pi_serializeToCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+
+PROCEDURE load(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TTypeDcpc,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  tc_csvBuf2.read4String(pio_buf, pio_rec.Family, pi_path, 'Family', 20);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.Grade, pi_path, 'Grade', 4);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.Quality, pi_path, 'Quality', 30);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.CountRange, pi_path, 'CountRange', 4);
+  pio_rec.CountRange := NVL(pio_rec.CountRange, 0);
+  pio_rec.Range.delete();
+  FOR i IN 1..pio_rec.CountRange
+  LOOP
+    pio_rec.Range(i) := NULL;
+    load(pio_buf, pio_rec.Range(i), pi_path || 'Range/' || i || '/');
+  END LOOP;
+END;
+
+FUNCTION serialize(
+  pi_rec IN TTypeDcpc,
+  pi_path IN VARCHAR2 :=''
+)
+RETURN tc_csvBuf2.TBuffer
+IS
+  pio_buf tc_csvBuf2.TBuffer;
+BEGIN
+  serialize(pi_rec, pio_buf, pi_path);
+  RETURN pio_buf;
+END;
+
+PROCEDURE serialize(
+  pi_rec IN TTypeDcpc,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  tc_csvBuf2.write4String(pio_buf, pi_rec.Family, pi_path, 'Family', 20);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.Grade, pi_path, 'Grade', 4);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.Quality, pi_path, 'Quality', 30);
+  tc_csvBuf2.write4Number(pio_buf, NVL(pi_rec.CountRange,0), pi_path, 'CountRange', 4);
+  DECLARE
+    vEmpty TTypeDcpcRange;
+  BEGIN
+    FOR i IN 1..NVL(pi_rec.CountRange, 0)
+    LOOP
+      IF pi_rec.Range.exists(i) THEN
+        serialize(pi_rec.Range(i), pio_buf, pi_path || 'Range/' || i || '/');
+      ELSE
+        serialize(vEmpty, pio_buf, pi_path || 'Range/' || i || '/');
+      END IF;
+    END LOOP;
+  END;
+END;
+
+
+PROCEDURE loadGTO(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TTypeDcpc,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_loadFromCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  IF (pi_loadFromCSV) THEN
+    tc_csvBuf2.read4String(pio_buf, pio_rec.Family, vPath, 'FAMILY', 20);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.Grade, vPath, 'GRADE', 4);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.Quality, vPath, 'QUALITY', 30);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.CountRange, vPath, 'COUNTRANGE', 4);
+  END IF;
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'FAMILY', pio_rec.Family);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'GRADE', pio_rec.Grade);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'QUALITY', pio_rec.Quality);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'COUNTRANGE', pio_rec.CountRange);
+  DECLARE
+    vRec TTypeDcpcRange;
+    vRecPath tc_q.TypMaxString := L_add2Path(vPath, 'RANGE');
+  BEGIN
+    IF (pi_loadFromCSV) THEN
+      pio_rec.Range.delete();
+      FOR i IN 1..NVL(pio_rec.CountRange, 0)
+      LOOP
+        vRec := NULL;
+        loadGTO(pio_buf, vRec, vRecPath, i, pi_loadFromCSV);
+      END LOOP;
+    ELSE
+      FOR i IN 1..NVL(pio_rec.CountRange, 0)
+      LOOP
+        loadGTO(pio_buf, pio_rec.Range(i), vRecPath, i, pi_loadFromCSV);
+      END LOOP;
+    END IF;
+  END;
+  IF (pi_loadFromCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+PROCEDURE serializeGTO(
+  pio_rec IN OUT NOCOPY TTypeDcpc,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_serializeToCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'FAMILY'), pio_rec.Family);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'GRADE'), pio_rec.Grade);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'QUALITY'), pio_rec.Quality);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'COUNTRANGE'), pio_rec.CountRange);
+  IF (pi_serializeToCSV) THEN
+    tc_csvBuf2.write4String(pio_buf, pio_rec.Family, vPath, 'FAMILY', 20);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.Grade, vPath, 'GRADE', 4);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.Quality, vPath, 'QUALITY', 30);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.CountRange, vPath, 'COUNTRANGE', 4);
+  END IF;
+  DECLARE
+    vRecPath tc_q.TypMaxString := L_add2Path(vPath, 'RANGE');
+  BEGIN
+    pio_rec.Range.delete();
+    IF (pi_serializeToCSV) THEN
+      FOR i IN 1..NVL(pio_rec.CountRange,0)
+      LOOP
+        pio_rec.Range(1) := NULL;
+        serializeGTO(pio_rec.Range(1), pio_buf, vRecPath, i, pi_serializeToCSV);
+      END LOOP;
+      pio_rec.Range.delete();
+    ELSE
+      FOR i IN 1..NVL(pio_rec.CountRange,0)
+      LOOP
+        serializeGTO(pio_rec.Range(i), pio_buf, vRecPath, i, pi_serializeToCSV);
+      END LOOP;
+    END IF;
+  END;
+  IF (pi_serializeToCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+-- end user type: TypeDcpc
+-- ===========================================================================
+
+-- ===========================================================================
+-- start user type: TypeMixGrade
+
+PROCEDURE load(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TTypeMixGradeMixGrades,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.Grade2, pi_path, 'Grade2', 4);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.MixType, pi_path, 'MixType', 4);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.NumCoilsBlock, pi_path, 'NumCoilsBlock', 1);
+END;
+
+FUNCTION serialize(
+  pi_rec IN TTypeMixGradeMixGrades,
+  pi_path IN VARCHAR2 :=''
+)
+RETURN tc_csvBuf2.TBuffer
+IS
+  pio_buf tc_csvBuf2.TBuffer;
+BEGIN
+  serialize(pi_rec, pio_buf, pi_path);
+  RETURN pio_buf;
+END;
+
+PROCEDURE serialize(
+  pi_rec IN TTypeMixGradeMixGrades,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.Grade2, pi_path, 'Grade2', 4);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.MixType, pi_path, 'MixType', 4);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.NumCoilsBlock, pi_path, 'NumCoilsBlock', 1);
+END;
+
+
+PROCEDURE loadGTO(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TTypeMixGradeMixGrades,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_loadFromCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  IF (pi_loadFromCSV) THEN
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.Grade2, vPath, 'GRADE2', 4);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.MixType, vPath, 'MIXTYPE', 4);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.NumCoilsBlock, vPath, 'NUMCOILSBLOCK', 1);
+  END IF;
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'GRADE2', pio_rec.Grade2);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'MIXTYPE', pio_rec.MixType);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'NUMCOILSBLOCK', pio_rec.NumCoilsBlock);
+  IF (pi_loadFromCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+PROCEDURE serializeGTO(
+  pio_rec IN OUT NOCOPY TTypeMixGradeMixGrades,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_serializeToCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'GRADE2'), pio_rec.Grade2);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'MIXTYPE'), pio_rec.MixType);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'NUMCOILSBLOCK'), pio_rec.NumCoilsBlock);
+  IF (pi_serializeToCSV) THEN
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.Grade2, vPath, 'GRADE2', 4);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.MixType, vPath, 'MIXTYPE', 4);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.NumCoilsBlock, vPath, 'NUMCOILSBLOCK', 1);
+  END IF;
+  IF (pi_serializeToCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+
+PROCEDURE load(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TTypeMixGrade,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.Grade1, pi_path, 'Grade1', 4);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.CountMixGrades, pi_path, 'CountMixGrades', 4);
+  pio_rec.CountMixGrades := NVL(pio_rec.CountMixGrades, 0);
+  pio_rec.MixGrades.delete();
+  FOR i IN 1..pio_rec.CountMixGrades
+  LOOP
+    pio_rec.MixGrades(i) := NULL;
+    load(pio_buf, pio_rec.MixGrades(i), pi_path || 'MixGrades/' || i || '/');
+  END LOOP;
+END;
+
+FUNCTION serialize(
+  pi_rec IN TTypeMixGrade,
+  pi_path IN VARCHAR2 :=''
+)
+RETURN tc_csvBuf2.TBuffer
+IS
+  pio_buf tc_csvBuf2.TBuffer;
+BEGIN
+  serialize(pi_rec, pio_buf, pi_path);
+  RETURN pio_buf;
+END;
+
+PROCEDURE serialize(
+  pi_rec IN TTypeMixGrade,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.Grade1, pi_path, 'Grade1', 4);
+  tc_csvBuf2.write4Number(pio_buf, NVL(pi_rec.CountMixGrades,0), pi_path, 'CountMixGrades', 4);
+  DECLARE
+    vEmpty TTypeMixGradeMixGrades;
+  BEGIN
+    FOR i IN 1..NVL(pi_rec.CountMixGrades, 0)
+    LOOP
+      IF pi_rec.MixGrades.exists(i) THEN
+        serialize(pi_rec.MixGrades(i), pio_buf, pi_path || 'MixGrades/' || i || '/');
+      ELSE
+        serialize(vEmpty, pio_buf, pi_path || 'MixGrades/' || i || '/');
+      END IF;
+    END LOOP;
+  END;
+END;
+
+
+PROCEDURE loadGTO(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TTypeMixGrade,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_loadFromCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  IF (pi_loadFromCSV) THEN
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.Grade1, vPath, 'GRADE1', 4);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.CountMixGrades, vPath, 'COUNTMIXGRADES', 4);
+  END IF;
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'GRADE1', pio_rec.Grade1);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'COUNTMIXGRADES', pio_rec.CountMixGrades);
+  DECLARE
+    vRec TTypeMixGradeMixGrades;
+    vRecPath tc_q.TypMaxString := L_add2Path(vPath, 'MIXGRADES');
+  BEGIN
+    IF (pi_loadFromCSV) THEN
+      pio_rec.MixGrades.delete();
+      FOR i IN 1..NVL(pio_rec.CountMixGrades, 0)
+      LOOP
+        vRec := NULL;
+        loadGTO(pio_buf, vRec, vRecPath, i, pi_loadFromCSV);
+      END LOOP;
+    ELSE
+      FOR i IN 1..NVL(pio_rec.CountMixGrades, 0)
+      LOOP
+        loadGTO(pio_buf, pio_rec.MixGrades(i), vRecPath, i, pi_loadFromCSV);
+      END LOOP;
+    END IF;
+  END;
+  IF (pi_loadFromCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+PROCEDURE serializeGTO(
+  pio_rec IN OUT NOCOPY TTypeMixGrade,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_serializeToCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'GRADE1'), pio_rec.Grade1);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'COUNTMIXGRADES'), pio_rec.CountMixGrades);
+  IF (pi_serializeToCSV) THEN
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.Grade1, vPath, 'GRADE1', 4);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.CountMixGrades, vPath, 'COUNTMIXGRADES', 4);
+  END IF;
+  DECLARE
+    vRecPath tc_q.TypMaxString := L_add2Path(vPath, 'MIXGRADES');
+  BEGIN
+    pio_rec.MixGrades.delete();
+    IF (pi_serializeToCSV) THEN
+      FOR i IN 1..NVL(pio_rec.CountMixGrades,0)
+      LOOP
+        pio_rec.MixGrades(1) := NULL;
+        serializeGTO(pio_rec.MixGrades(1), pio_buf, vRecPath, i, pi_serializeToCSV);
+      END LOOP;
+      pio_rec.MixGrades.delete();
+    ELSE
+      FOR i IN 1..NVL(pio_rec.CountMixGrades,0)
+      LOOP
+        serializeGTO(pio_rec.MixGrades(i), pio_buf, vRecPath, i, pi_serializeToCSV);
+      END LOOP;
+    END IF;
+  END;
+  IF (pi_serializeToCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+-- end user type: TypeMixGrade
+-- ===========================================================================
+
+-- ===========================================================================
+-- start user type: TypeMaterialData
+
+PROCEDURE load(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TTypeMaterialData,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  tc_csvBuf2.read4String(pio_buf, pio_rec.CODPEDID, pi_path, 'CODPEDID', 8);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.NUMLINPD, pi_path, 'NUMLINPD', 3);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.WIDTH, pi_path, 'WIDTH', 4);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.THICKNESS, pi_path, 'THICKNESS', 5);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.LENGHT, pi_path, 'LENGHT', 5);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.WEIGHT, pi_path, 'WEIGHT', 5);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.GRADE, pi_path, 'GRADE', 4);
+END;
+
+FUNCTION serialize(
+  pi_rec IN TTypeMaterialData,
+  pi_path IN VARCHAR2 :=''
+)
+RETURN tc_csvBuf2.TBuffer
+IS
+  pio_buf tc_csvBuf2.TBuffer;
+BEGIN
+  serialize(pi_rec, pio_buf, pi_path);
+  RETURN pio_buf;
+END;
+
+PROCEDURE serialize(
+  pi_rec IN TTypeMaterialData,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  tc_csvBuf2.write4String(pio_buf, pi_rec.CODPEDID, pi_path, 'CODPEDID', 8);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.NUMLINPD, pi_path, 'NUMLINPD', 3);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.WIDTH, pi_path, 'WIDTH', 4);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.THICKNESS, pi_path, 'THICKNESS', 5);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.LENGHT, pi_path, 'LENGHT', 5);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.WEIGHT, pi_path, 'WEIGHT', 5);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.GRADE, pi_path, 'GRADE', 4);
+END;
+
+
+PROCEDURE loadGTO(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TTypeMaterialData,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_loadFromCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  IF (pi_loadFromCSV) THEN
+    tc_csvBuf2.read4String(pio_buf, pio_rec.CODPEDID, vPath, 'CODPEDID', 8);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.NUMLINPD, vPath, 'NUMLINPD', 3);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.WIDTH, vPath, 'WIDTH', 4);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.THICKNESS, vPath, 'THICKNESS', 5);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.LENGHT, vPath, 'LENGHT', 5);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.WEIGHT, vPath, 'WEIGHT', 5);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.GRADE, vPath, 'GRADE', 4);
+  END IF;
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'CODPEDID', pio_rec.CODPEDID);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'NUMLINPD', pio_rec.NUMLINPD);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'WIDTH', pio_rec.WIDTH);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'THICKNESS', pio_rec.THICKNESS);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'LENGHT', pio_rec.LENGHT);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'WEIGHT', pio_rec.WEIGHT);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'GRADE', pio_rec.GRADE);
+  IF (pi_loadFromCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+PROCEDURE serializeGTO(
+  pio_rec IN OUT NOCOPY TTypeMaterialData,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_serializeToCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'CODPEDID'), pio_rec.CODPEDID);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'NUMLINPD'), pio_rec.NUMLINPD);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'WIDTH'), pio_rec.WIDTH);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'THICKNESS'), pio_rec.THICKNESS);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'LENGHT'), pio_rec.LENGHT);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'WEIGHT'), pio_rec.WEIGHT);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'GRADE'), pio_rec.GRADE);
+  IF (pi_serializeToCSV) THEN
+    tc_csvBuf2.write4String(pio_buf, pio_rec.CODPEDID, vPath, 'CODPEDID', 8);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.NUMLINPD, vPath, 'NUMLINPD', 3);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.WIDTH, vPath, 'WIDTH', 4);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.THICKNESS, vPath, 'THICKNESS', 5);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.LENGHT, vPath, 'LENGHT', 5);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.WEIGHT, vPath, 'WEIGHT', 5);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.GRADE, vPath, 'GRADE', 4);
+  END IF;
+  IF (pi_serializeToCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+-- end user type: TypeMaterialData
+-- ===========================================================================
+
+-- ===========================================================================
+-- start user type: TypeMatId
+
+PROCEDURE load(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TTypeMatId,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  tc_csvBuf2.read4String(pio_buf, pio_rec.GlobalId, pi_path, 'GlobalId', 40);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.LocalId, pi_path, 'LocalId', 40);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.InternalId, pi_path, 'InternalId', 40);
+END;
+
+FUNCTION serialize(
+  pi_rec IN TTypeMatId,
+  pi_path IN VARCHAR2 :=''
+)
+RETURN tc_csvBuf2.TBuffer
+IS
+  pio_buf tc_csvBuf2.TBuffer;
+BEGIN
+  serialize(pi_rec, pio_buf, pi_path);
+  RETURN pio_buf;
+END;
+
+PROCEDURE serialize(
+  pi_rec IN TTypeMatId,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  tc_csvBuf2.write4String(pio_buf, pi_rec.GlobalId, pi_path, 'GlobalId', 40);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.LocalId, pi_path, 'LocalId', 40);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.InternalId, pi_path, 'InternalId', 40);
+END;
+
+
+PROCEDURE loadGTO(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TTypeMatId,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_loadFromCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  IF (pi_loadFromCSV) THEN
+    tc_csvBuf2.read4String(pio_buf, pio_rec.GlobalId, vPath, 'GLOBALID', 40);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.LocalId, vPath, 'LOCALID', 40);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.InternalId, vPath, 'INTERNALID', 40);
+  END IF;
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'GLOBALID', pio_rec.GlobalId);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'LOCALID', pio_rec.LocalId);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'INTERNALID', pio_rec.InternalId);
+  IF (pi_loadFromCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+PROCEDURE serializeGTO(
+  pio_rec IN OUT NOCOPY TTypeMatId,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_serializeToCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'GLOBALID'), pio_rec.GlobalId);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'LOCALID'), pio_rec.LocalId);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'INTERNALID'), pio_rec.InternalId);
+  IF (pi_serializeToCSV) THEN
+    tc_csvBuf2.write4String(pio_buf, pio_rec.GlobalId, vPath, 'GLOBALID', 40);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.LocalId, vPath, 'LOCALID', 40);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.InternalId, vPath, 'INTERNALID', 40);
+  END IF;
+  IF (pi_serializeToCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+-- end user type: TypeMatId
+-- ===========================================================================
+
+-- ===========================================================================
+-- start user type: TypeInputMat
+
+PROCEDURE load(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TTypeInputMat,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  load(pio_buf, pio_rec.MatId, pi_path || 'MatId' || '/');
+  tc_csvBuf2.read4String(pio_buf, pio_rec.LineSequenceID, pi_path, 'LineSequenceID', 40);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.LineSeqPos, pi_path, 'LineSeqPos', 22);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.TundishSeqID, pi_path, 'TundishSeqID', 40);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.HeatPosition, pi_path, 'HeatPosition', 40);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.OrderNumber, pi_path, 'OrderNumber', 80);
+  tc_csvBuf2.read4Int(pio_buf, pio_rec.POStepID, pi_path, 'POStepID', 22);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.ExecutionTime, pi_path, 'ExecutionTime', 22);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.Remarks, pi_path, 'Remarks', 512);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.MaterialStatus, pi_path, 'MaterialStatus', 8);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.MaterialType, pi_path, 'MaterialType', 8);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.Weight, pi_path, 'Weight', 22);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.Grade, pi_path, 'Grade', 320);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.SetupTime, pi_path, 'SetupTime', 22);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.LineIDFurnace, pi_path, 'LineIDFurnace', 40);
+END;
+
+FUNCTION serialize(
+  pi_rec IN TTypeInputMat,
+  pi_path IN VARCHAR2 :=''
+)
+RETURN tc_csvBuf2.TBuffer
+IS
+  pio_buf tc_csvBuf2.TBuffer;
+BEGIN
+  serialize(pi_rec, pio_buf, pi_path);
+  RETURN pio_buf;
+END;
+
+PROCEDURE serialize(
+  pi_rec IN TTypeInputMat,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  serialize(pi_rec.MatId, pio_buf, pi_path || 'MatId' || '/');
+  tc_csvBuf2.write4String(pio_buf, pi_rec.LineSequenceID, pi_path, 'LineSequenceID', 40);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.LineSeqPos, pi_path, 'LineSeqPos', 22);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.TundishSeqID, pi_path, 'TundishSeqID', 40);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.HeatPosition, pi_path, 'HeatPosition', 40);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.OrderNumber, pi_path, 'OrderNumber', 80);
+  tc_csvBuf2.write4Int(pio_buf, pi_rec.POStepID, pi_path, 'POStepID', 22);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.ExecutionTime, pi_path, 'ExecutionTime', 22);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.Remarks, pi_path, 'Remarks', 512);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.MaterialStatus, pi_path, 'MaterialStatus', 8);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.MaterialType, pi_path, 'MaterialType', 8);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.Weight, pi_path, 'Weight', 22);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.Grade, pi_path, 'Grade', 320);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.SetupTime, pi_path, 'SetupTime', 22);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.LineIDFurnace, pi_path, 'LineIDFurnace', 40);
+END;
+
+
+PROCEDURE loadGTO(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TTypeInputMat,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_loadFromCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  loadGTO(pio_buf, pio_rec.MatId, L_add2Path(vPath, 'MATID'), null, pi_loadFromCSV);
+  IF (pi_loadFromCSV) THEN
+    tc_csvBuf2.read4String(pio_buf, pio_rec.LineSequenceID, vPath, 'LINESEQUENCEID', 40);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.LineSeqPos, vPath, 'LINESEQPOS', 22);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.TundishSeqID, vPath, 'TUNDISHSEQID', 40);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.HeatPosition, vPath, 'HEATPOSITION', 40);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.OrderNumber, vPath, 'ORDERNUMBER', 80);
+    tc_csvBuf2.read4Int(pio_buf, pio_rec.POStepID, vPath, 'POSTEPID', 22);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.ExecutionTime, vPath, 'EXECUTIONTIME', 22);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.Remarks, vPath, 'REMARKS', 512);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.MaterialStatus, vPath, 'MATERIALSTATUS', 8);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.MaterialType, vPath, 'MATERIALTYPE', 8);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.Weight, vPath, 'WEIGHT', 22);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.Grade, vPath, 'GRADE', 320);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.SetupTime, vPath, 'SETUPTIME', 22);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.LineIDFurnace, vPath, 'LINEIDFURNACE', 40);
+  END IF;
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'LINESEQUENCEID', pio_rec.LineSequenceID);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'LINESEQPOS', pio_rec.LineSeqPos);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'TUNDISHSEQID', pio_rec.TundishSeqID);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'HEATPOSITION', pio_rec.HeatPosition);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'ORDERNUMBER', pio_rec.OrderNumber);
+  kmpDDGTOAttr.addInteger(gvCurrentTlgName, pi_path, pi_index, 'POSTEPID', pio_rec.POStepID);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'EXECUTIONTIME', pio_rec.ExecutionTime);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'REMARKS', pio_rec.Remarks);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'MATERIALSTATUS', pio_rec.MaterialStatus);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'MATERIALTYPE', pio_rec.MaterialType);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'WEIGHT', pio_rec.Weight);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'GRADE', pio_rec.Grade);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'SETUPTIME', pio_rec.SetupTime);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'LINEIDFURNACE', pio_rec.LineIDFurnace);
+  IF (pi_loadFromCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+PROCEDURE serializeGTO(
+  pio_rec IN OUT NOCOPY TTypeInputMat,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_serializeToCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  serializeGTO(pio_rec.MatId, pio_buf, L_add2Path(vPath, 'MATID'), null, pi_serializeToCSV);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'LINESEQUENCEID'), pio_rec.LineSequenceID);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'LINESEQPOS'), pio_rec.LineSeqPos);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'TUNDISHSEQID'), pio_rec.TundishSeqID);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'HEATPOSITION'), pio_rec.HeatPosition);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'ORDERNUMBER'), pio_rec.OrderNumber);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'POSTEPID'), pio_rec.POStepID);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'EXECUTIONTIME'), pio_rec.ExecutionTime);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'REMARKS'), pio_rec.Remarks);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'MATERIALSTATUS'), pio_rec.MaterialStatus);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'MATERIALTYPE'), pio_rec.MaterialType);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'WEIGHT'), pio_rec.Weight);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'GRADE'), pio_rec.Grade);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'SETUPTIME'), pio_rec.SetupTime);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'LINEIDFURNACE'), pio_rec.LineIDFurnace);
+  IF (pi_serializeToCSV) THEN
+    tc_csvBuf2.write4String(pio_buf, pio_rec.LineSequenceID, vPath, 'LINESEQUENCEID', 40);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.LineSeqPos, vPath, 'LINESEQPOS', 22);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.TundishSeqID, vPath, 'TUNDISHSEQID', 40);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.HeatPosition, vPath, 'HEATPOSITION', 40);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.OrderNumber, vPath, 'ORDERNUMBER', 80);
+    tc_csvBuf2.write4Int(pio_buf, pio_rec.POStepID, vPath, 'POSTEPID', 22);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.ExecutionTime, vPath, 'EXECUTIONTIME', 22);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.Remarks, vPath, 'REMARKS', 512);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.MaterialStatus, vPath, 'MATERIALSTATUS', 8);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.MaterialType, vPath, 'MATERIALTYPE', 8);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.Weight, vPath, 'WEIGHT', 22);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.Grade, vPath, 'GRADE', 320);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.SetupTime, vPath, 'SETUPTIME', 22);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.LineIDFurnace, vPath, 'LINEIDFURNACE', 40);
+  END IF;
+  IF (pi_serializeToCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+-- end user type: TypeInputMat
+-- ===========================================================================
+
+-- ===========================================================================
+-- start user type: TypeOutputMat
+
+PROCEDURE load(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TTypeOutputMat,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  tc_csvBuf2.read4String(pio_buf, pio_rec.LineSequenceID, pi_path, 'LineSequenceID', 40);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.LineSeqPos, pi_path, 'LineSeqPos', 22);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.LineSlabPos, pi_path, 'LineSlabPos', 22);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.KOORD1, pi_path, 'KOORD1', 22);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.KOORD2, pi_path, 'KOORD2', 22);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.KOORD3, pi_path, 'KOORD3', 22);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.KOORD4, pi_path, 'KOORD4', 22);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.KOORD5, pi_path, 'KOORD5', 22);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.OrderNumberOutput, pi_path, 'OrderNumberOutput', 80);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.POStepIDOutput, pi_path, 'POStepIDOutput', 22);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.PlannedCoilID, pi_path, 'PlannedCoilID', 80);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.MaterialStatus, pi_path, 'MaterialStatus', 8);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.MaterialType, pi_path, 'MaterialType', 8);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.DummyCoilFlag, pi_path, 'DummyCoilFlag', 4);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.Thickness, pi_path, 'Thickness', 22);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.Width, pi_path, 'Width', 22);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.Length, pi_path, 'Length', 22);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.Weight, pi_path, 'Weight', 22);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.OuterDiam, pi_path, 'OuterDiam', 22);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.Grade, pi_path, 'Grade', 320);
+END;
+
+FUNCTION serialize(
+  pi_rec IN TTypeOutputMat,
+  pi_path IN VARCHAR2 :=''
+)
+RETURN tc_csvBuf2.TBuffer
+IS
+  pio_buf tc_csvBuf2.TBuffer;
+BEGIN
+  serialize(pi_rec, pio_buf, pi_path);
+  RETURN pio_buf;
+END;
+
+PROCEDURE serialize(
+  pi_rec IN TTypeOutputMat,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  tc_csvBuf2.write4String(pio_buf, pi_rec.LineSequenceID, pi_path, 'LineSequenceID', 40);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.LineSeqPos, pi_path, 'LineSeqPos', 22);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.LineSlabPos, pi_path, 'LineSlabPos', 22);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.KOORD1, pi_path, 'KOORD1', 22);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.KOORD2, pi_path, 'KOORD2', 22);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.KOORD3, pi_path, 'KOORD3', 22);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.KOORD4, pi_path, 'KOORD4', 22);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.KOORD5, pi_path, 'KOORD5', 22);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.OrderNumberOutput, pi_path, 'OrderNumberOutput', 80);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.POStepIDOutput, pi_path, 'POStepIDOutput', 22);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.PlannedCoilID, pi_path, 'PlannedCoilID', 80);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.MaterialStatus, pi_path, 'MaterialStatus', 8);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.MaterialType, pi_path, 'MaterialType', 8);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.DummyCoilFlag, pi_path, 'DummyCoilFlag', 4);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.Thickness, pi_path, 'Thickness', 22);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.Width, pi_path, 'Width', 22);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.Length, pi_path, 'Length', 22);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.Weight, pi_path, 'Weight', 22);
+  tc_csvBuf2.write4Number(pio_buf, pi_rec.OuterDiam, pi_path, 'OuterDiam', 22);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.Grade, pi_path, 'Grade', 320);
+END;
+
+
+PROCEDURE loadGTO(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TTypeOutputMat,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_loadFromCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  IF (pi_loadFromCSV) THEN
+    tc_csvBuf2.read4String(pio_buf, pio_rec.LineSequenceID, vPath, 'LINESEQUENCEID', 40);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.LineSeqPos, vPath, 'LINESEQPOS', 22);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.LineSlabPos, vPath, 'LINESLABPOS', 22);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.KOORD1, vPath, 'KOORD1', 22);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.KOORD2, vPath, 'KOORD2', 22);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.KOORD3, vPath, 'KOORD3', 22);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.KOORD4, vPath, 'KOORD4', 22);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.KOORD5, vPath, 'KOORD5', 22);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.OrderNumberOutput, vPath, 'ORDERNUMBEROUTPUT', 80);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.POStepIDOutput, vPath, 'POSTEPIDOUTPUT', 22);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.PlannedCoilID, vPath, 'PLANNEDCOILID', 80);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.MaterialStatus, vPath, 'MATERIALSTATUS', 8);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.MaterialType, vPath, 'MATERIALTYPE', 8);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.DummyCoilFlag, vPath, 'DUMMYCOILFLAG', 4);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.Thickness, vPath, 'THICKNESS', 22);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.Width, vPath, 'WIDTH', 22);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.Length, vPath, 'LENGTH', 22);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.Weight, vPath, 'WEIGHT', 22);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.OuterDiam, vPath, 'OUTERDIAM', 22);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.Grade, vPath, 'GRADE', 320);
+  END IF;
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'LINESEQUENCEID', pio_rec.LineSequenceID);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'LINESEQPOS', pio_rec.LineSeqPos);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'LINESLABPOS', pio_rec.LineSlabPos);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'KOORD1', pio_rec.KOORD1);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'KOORD2', pio_rec.KOORD2);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'KOORD3', pio_rec.KOORD3);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'KOORD4', pio_rec.KOORD4);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'KOORD5', pio_rec.KOORD5);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'ORDERNUMBEROUTPUT', pio_rec.OrderNumberOutput);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'POSTEPIDOUTPUT', pio_rec.POStepIDOutput);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'PLANNEDCOILID', pio_rec.PlannedCoilID);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'MATERIALSTATUS', pio_rec.MaterialStatus);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'MATERIALTYPE', pio_rec.MaterialType);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'DUMMYCOILFLAG', pio_rec.DummyCoilFlag);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'THICKNESS', pio_rec.Thickness);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'WIDTH', pio_rec.Width);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'LENGTH', pio_rec.Length);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'WEIGHT', pio_rec.Weight);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'OUTERDIAM', pio_rec.OuterDiam);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'GRADE', pio_rec.Grade);
+  IF (pi_loadFromCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+PROCEDURE serializeGTO(
+  pio_rec IN OUT NOCOPY TTypeOutputMat,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_serializeToCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'LINESEQUENCEID'), pio_rec.LineSequenceID);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'LINESEQPOS'), pio_rec.LineSeqPos);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'LINESLABPOS'), pio_rec.LineSlabPos);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'KOORD1'), pio_rec.KOORD1);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'KOORD2'), pio_rec.KOORD2);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'KOORD3'), pio_rec.KOORD3);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'KOORD4'), pio_rec.KOORD4);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'KOORD5'), pio_rec.KOORD5);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'ORDERNUMBEROUTPUT'), pio_rec.OrderNumberOutput);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'POSTEPIDOUTPUT'), pio_rec.POStepIDOutput);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'PLANNEDCOILID'), pio_rec.PlannedCoilID);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'MATERIALSTATUS'), pio_rec.MaterialStatus);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'MATERIALTYPE'), pio_rec.MaterialType);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'DUMMYCOILFLAG'), pio_rec.DummyCoilFlag);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'THICKNESS'), pio_rec.Thickness);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'WIDTH'), pio_rec.Width);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'LENGTH'), pio_rec.Length);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'WEIGHT'), pio_rec.Weight);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'OUTERDIAM'), pio_rec.OuterDiam);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'GRADE'), pio_rec.Grade);
+  IF (pi_serializeToCSV) THEN
+    tc_csvBuf2.write4String(pio_buf, pio_rec.LineSequenceID, vPath, 'LINESEQUENCEID', 40);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.LineSeqPos, vPath, 'LINESEQPOS', 22);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.LineSlabPos, vPath, 'LINESLABPOS', 22);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.KOORD1, vPath, 'KOORD1', 22);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.KOORD2, vPath, 'KOORD2', 22);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.KOORD3, vPath, 'KOORD3', 22);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.KOORD4, vPath, 'KOORD4', 22);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.KOORD5, vPath, 'KOORD5', 22);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.OrderNumberOutput, vPath, 'ORDERNUMBEROUTPUT', 80);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.POStepIDOutput, vPath, 'POSTEPIDOUTPUT', 22);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.PlannedCoilID, vPath, 'PLANNEDCOILID', 80);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.MaterialStatus, vPath, 'MATERIALSTATUS', 8);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.MaterialType, vPath, 'MATERIALTYPE', 8);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.DummyCoilFlag, vPath, 'DUMMYCOILFLAG', 4);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.Thickness, vPath, 'THICKNESS', 22);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.Width, vPath, 'WIDTH', 22);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.Length, vPath, 'LENGTH', 22);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.Weight, vPath, 'WEIGHT', 22);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.OuterDiam, vPath, 'OUTERDIAM', 22);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.Grade, vPath, 'GRADE', 320);
+  END IF;
+  IF (pi_serializeToCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+-- end user type: TypeOutputMat
+-- ===========================================================================
+
+-- ===========================================================================
+-- start init
+PROCEDURE init
+IS
+BEGIN
+  vgScheduleDataSnd := null;
+  vgMaterialDataSnd := null;
+  vgLineSeqDataToMES := null;
+END;
+
+-- end init
+-- ===========================================================================
+
+-- ===========================================================================
+-- start message: ScheduleDataSnd
+
+PROCEDURE load(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TScheduleDataSnd,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  init();
+  tc_util.setForceEncRules(false);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.Line, pi_path, 'Line', 10);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.CountOrderData, pi_path, 'CountOrderData', 4);
+  pio_rec.CountOrderData := NVL(pio_rec.CountOrderData, 0);
+  pio_rec.OrderData.delete();
+  FOR i IN 1..pio_rec.CountOrderData
+  LOOP
+    pio_rec.OrderData(i) := NULL;
+    load(pio_buf, pio_rec.OrderData(i), pi_path || 'OrderData/' || i || '/');
+  END LOOP;
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.CountDCPC, pi_path, 'CountDCPC', 5);
+  pio_rec.CountDCPC := NVL(pio_rec.CountDCPC, 0);
+  pio_rec.DCPC.delete();
+  FOR i IN 1..pio_rec.CountDCPC
+  LOOP
+    pio_rec.DCPC(i) := NULL;
+    load(pio_buf, pio_rec.DCPC(i), pi_path || 'DCPC/' || i || '/');
+  END LOOP;
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.CountMixGrade, pi_path, 'CountMixGrade', 5);
+  pio_rec.CountMixGrade := NVL(pio_rec.CountMixGrade, 0);
+  pio_rec.MixGrade.delete();
+  FOR i IN 1..pio_rec.CountMixGrade
+  LOOP
+    pio_rec.MixGrade(i) := NULL;
+    load(pio_buf, pio_rec.MixGrade(i), pi_path || 'MixGrade/' || i || '/');
+  END LOOP;
+END;
+
+FUNCTION serialize(
+  pi_rec IN TScheduleDataSnd,
+  pi_path IN VARCHAR2 :=''
+)
+RETURN tc_csvBuf2.TBuffer
+IS
+  pio_buf tc_csvBuf2.TBuffer;
+BEGIN
+  serialize(pi_rec, pio_buf, pi_path);
+  RETURN pio_buf;
+END;
+
+PROCEDURE serialize(
+  pi_rec IN TScheduleDataSnd,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  pio_Buf.delete();
+  tc_util.setForceEncRules(false);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.Line, pi_path, 'Line', 10);
+  tc_csvBuf2.write4Number(pio_buf, NVL(pi_rec.CountOrderData,0), pi_path, 'CountOrderData', 4);
+  DECLARE
+    vEmpty TTypeOrderData;
+  BEGIN
+    FOR i IN 1..NVL(pi_rec.CountOrderData, 0)
+    LOOP
+      IF pi_rec.OrderData.exists(i) THEN
+        serialize(pi_rec.OrderData(i), pio_buf, pi_path || 'OrderData/' || i || '/');
+      ELSE
+        serialize(vEmpty, pio_buf, pi_path || 'OrderData/' || i || '/');
+      END IF;
+    END LOOP;
+  END;
+  tc_csvBuf2.write4Number(pio_buf, NVL(pi_rec.CountDCPC,0), pi_path, 'CountDCPC', 5);
+  DECLARE
+    vEmpty TTypeDcpc;
+  BEGIN
+    FOR i IN 1..NVL(pi_rec.CountDCPC, 0)
+    LOOP
+      IF pi_rec.DCPC.exists(i) THEN
+        serialize(pi_rec.DCPC(i), pio_buf, pi_path || 'DCPC/' || i || '/');
+      ELSE
+        serialize(vEmpty, pio_buf, pi_path || 'DCPC/' || i || '/');
+      END IF;
+    END LOOP;
+  END;
+  tc_csvBuf2.write4Number(pio_buf, NVL(pi_rec.CountMixGrade,0), pi_path, 'CountMixGrade', 5);
+  DECLARE
+    vEmpty TTypeMixGrade;
+  BEGIN
+    FOR i IN 1..NVL(pi_rec.CountMixGrade, 0)
+    LOOP
+      IF pi_rec.MixGrade.exists(i) THEN
+        serialize(pi_rec.MixGrade(i), pio_buf, pi_path || 'MixGrade/' || i || '/');
+      ELSE
+        serialize(vEmpty, pio_buf, pi_path || 'MixGrade/' || i || '/');
+      END IF;
+    END LOOP;
+  END;
+END;
+
+
+PROCEDURE loadGTO(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TScheduleDataSnd,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_loadFromCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  init();
+  gvCurrentTlgName := 'ESMSCHEDULEDATASND';
+  tc_util.setForceEncRules(false);
+  IF (pi_loadFromCSV) THEN
+    tc_csvBuf2.read4String(pio_buf, pio_rec.Line, vPath, 'LINE', 10);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.CountOrderData, vPath, 'COUNTORDERDATA', 4);
+  END IF;
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'LINE', pio_rec.Line);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'COUNTORDERDATA', pio_rec.CountOrderData);
+  DECLARE
+    vRec TTypeOrderData;
+    vRecPath tc_q.TypMaxString := L_add2Path(vPath, 'ORDERDATA');
+  BEGIN
+    IF (pi_loadFromCSV) THEN
+      pio_rec.OrderData.delete();
+      FOR i IN 1..NVL(pio_rec.CountOrderData, 0)
+      LOOP
+        vRec := NULL;
+        loadGTO(pio_buf, vRec, vRecPath, i, pi_loadFromCSV);
+      END LOOP;
+    ELSE
+      FOR i IN 1..NVL(pio_rec.CountOrderData, 0)
+      LOOP
+        loadGTO(pio_buf, pio_rec.OrderData(i), vRecPath, i, pi_loadFromCSV);
+      END LOOP;
+    END IF;
+  END;
+  IF (pi_loadFromCSV) THEN
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.CountDCPC, vPath, 'COUNTDCPC', 5);
+  END IF;
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'COUNTDCPC', pio_rec.CountDCPC);
+  DECLARE
+    vRec TTypeDcpc;
+    vRecPath tc_q.TypMaxString := L_add2Path(vPath, 'DCPC');
+  BEGIN
+    IF (pi_loadFromCSV) THEN
+      pio_rec.DCPC.delete();
+      FOR i IN 1..NVL(pio_rec.CountDCPC, 0)
+      LOOP
+        vRec := NULL;
+        loadGTO(pio_buf, vRec, vRecPath, i, pi_loadFromCSV);
+      END LOOP;
+    ELSE
+      FOR i IN 1..NVL(pio_rec.CountDCPC, 0)
+      LOOP
+        loadGTO(pio_buf, pio_rec.DCPC(i), vRecPath, i, pi_loadFromCSV);
+      END LOOP;
+    END IF;
+  END;
+  IF (pi_loadFromCSV) THEN
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.CountMixGrade, vPath, 'COUNTMIXGRADE', 5);
+  END IF;
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'COUNTMIXGRADE', pio_rec.CountMixGrade);
+  DECLARE
+    vRec TTypeMixGrade;
+    vRecPath tc_q.TypMaxString := L_add2Path(vPath, 'MIXGRADE');
+  BEGIN
+    IF (pi_loadFromCSV) THEN
+      pio_rec.MixGrade.delete();
+      FOR i IN 1..NVL(pio_rec.CountMixGrade, 0)
+      LOOP
+        vRec := NULL;
+        loadGTO(pio_buf, vRec, vRecPath, i, pi_loadFromCSV);
+      END LOOP;
+    ELSE
+      FOR i IN 1..NVL(pio_rec.CountMixGrade, 0)
+      LOOP
+        loadGTO(pio_buf, pio_rec.MixGrade(i), vRecPath, i, pi_loadFromCSV);
+      END LOOP;
+    END IF;
+  END;
+  IF (pi_loadFromCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+PROCEDURE serializeGTO(
+  pio_rec IN OUT NOCOPY TScheduleDataSnd,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_serializeToCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  gvCurrentTlgName:='ESMSCHEDULEDATASND';
+  pio_Buf.delete();
+  tc_util.setForceEncRules(false);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'LINE'), pio_rec.Line);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'COUNTORDERDATA'), pio_rec.CountOrderData);
+  IF (pi_serializeToCSV) THEN
+    tc_csvBuf2.write4String(pio_buf, pio_rec.Line, vPath, 'LINE', 10);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.CountOrderData, vPath, 'COUNTORDERDATA', 4);
+  END IF;
+  DECLARE
+    vRecPath tc_q.TypMaxString := L_add2Path(vPath, 'ORDERDATA');
+  BEGIN
+    pio_rec.OrderData.delete();
+    IF (pi_serializeToCSV) THEN
+      FOR i IN 1..NVL(pio_rec.CountOrderData,0)
+      LOOP
+        pio_rec.OrderData(1) := NULL;
+        serializeGTO(pio_rec.OrderData(1), pio_buf, vRecPath, i, pi_serializeToCSV);
+      END LOOP;
+      pio_rec.OrderData.delete();
+    ELSE
+      FOR i IN 1..NVL(pio_rec.CountOrderData,0)
+      LOOP
+        serializeGTO(pio_rec.OrderData(i), pio_buf, vRecPath, i, pi_serializeToCSV);
+      END LOOP;
+    END IF;
+  END;
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'COUNTDCPC'), pio_rec.CountDCPC);
+  IF (pi_serializeToCSV) THEN
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.CountDCPC, vPath, 'COUNTDCPC', 5);
+  END IF;
+  DECLARE
+    vRecPath tc_q.TypMaxString := L_add2Path(vPath, 'DCPC');
+  BEGIN
+    pio_rec.DCPC.delete();
+    IF (pi_serializeToCSV) THEN
+      FOR i IN 1..NVL(pio_rec.CountDCPC,0)
+      LOOP
+        pio_rec.DCPC(1) := NULL;
+        serializeGTO(pio_rec.DCPC(1), pio_buf, vRecPath, i, pi_serializeToCSV);
+      END LOOP;
+      pio_rec.DCPC.delete();
+    ELSE
+      FOR i IN 1..NVL(pio_rec.CountDCPC,0)
+      LOOP
+        serializeGTO(pio_rec.DCPC(i), pio_buf, vRecPath, i, pi_serializeToCSV);
+      END LOOP;
+    END IF;
+  END;
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'COUNTMIXGRADE'), pio_rec.CountMixGrade);
+  IF (pi_serializeToCSV) THEN
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.CountMixGrade, vPath, 'COUNTMIXGRADE', 5);
+  END IF;
+  DECLARE
+    vRecPath tc_q.TypMaxString := L_add2Path(vPath, 'MIXGRADE');
+  BEGIN
+    pio_rec.MixGrade.delete();
+    IF (pi_serializeToCSV) THEN
+      FOR i IN 1..NVL(pio_rec.CountMixGrade,0)
+      LOOP
+        pio_rec.MixGrade(1) := NULL;
+        serializeGTO(pio_rec.MixGrade(1), pio_buf, vRecPath, i, pi_serializeToCSV);
+      END LOOP;
+      pio_rec.MixGrade.delete();
+    ELSE
+      FOR i IN 1..NVL(pio_rec.CountMixGrade,0)
+      LOOP
+        serializeGTO(pio_rec.MixGrade(i), pio_buf, vRecPath, i, pi_serializeToCSV);
+      END LOOP;
+    END IF;
+  END;
+  IF (pi_serializeToCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+-- end message: ScheduleDataSnd
+-- ===========================================================================
+
+-- ===========================================================================
+-- start message: MaterialDataSnd
+
+PROCEDURE load(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TMaterialDataSnd,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  init();
+  tc_util.setForceEncRules(false);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.Line, pi_path, 'Line', 10);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.CountOrderData, pi_path, 'CountOrderData', 4);
+  pio_rec.CountOrderData := NVL(pio_rec.CountOrderData, 0);
+  pio_rec.OrderData.delete();
+  FOR i IN 1..pio_rec.CountOrderData
+  LOOP
+    pio_rec.OrderData(i) := NULL;
+    load(pio_buf, pio_rec.OrderData(i), pi_path || 'OrderData/' || i || '/');
+  END LOOP;
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.CountMaterialData, pi_path, 'CountMaterialData', 4);
+  pio_rec.CountMaterialData := NVL(pio_rec.CountMaterialData, 0);
+  pio_rec.MaterialData.delete();
+  FOR i IN 1..pio_rec.CountMaterialData
+  LOOP
+    pio_rec.MaterialData(i) := NULL;
+    load(pio_buf, pio_rec.MaterialData(i), pi_path || 'MaterialData/' || i || '/');
+  END LOOP;
+END;
+
+FUNCTION serialize(
+  pi_rec IN TMaterialDataSnd,
+  pi_path IN VARCHAR2 :=''
+)
+RETURN tc_csvBuf2.TBuffer
+IS
+  pio_buf tc_csvBuf2.TBuffer;
+BEGIN
+  serialize(pi_rec, pio_buf, pi_path);
+  RETURN pio_buf;
+END;
+
+PROCEDURE serialize(
+  pi_rec IN TMaterialDataSnd,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  pio_Buf.delete();
+  tc_util.setForceEncRules(false);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.Line, pi_path, 'Line', 10);
+  tc_csvBuf2.write4Number(pio_buf, NVL(pi_rec.CountOrderData,0), pi_path, 'CountOrderData', 4);
+  DECLARE
+    vEmpty TTypeOrderData;
+  BEGIN
+    FOR i IN 1..NVL(pi_rec.CountOrderData, 0)
+    LOOP
+      IF pi_rec.OrderData.exists(i) THEN
+        serialize(pi_rec.OrderData(i), pio_buf, pi_path || 'OrderData/' || i || '/');
+      ELSE
+        serialize(vEmpty, pio_buf, pi_path || 'OrderData/' || i || '/');
+      END IF;
+    END LOOP;
+  END;
+  tc_csvBuf2.write4Number(pio_buf, NVL(pi_rec.CountMaterialData,0), pi_path, 'CountMaterialData', 4);
+  DECLARE
+    vEmpty TTypeMaterialData;
+  BEGIN
+    FOR i IN 1..NVL(pi_rec.CountMaterialData, 0)
+    LOOP
+      IF pi_rec.MaterialData.exists(i) THEN
+        serialize(pi_rec.MaterialData(i), pio_buf, pi_path || 'MaterialData/' || i || '/');
+      ELSE
+        serialize(vEmpty, pio_buf, pi_path || 'MaterialData/' || i || '/');
+      END IF;
+    END LOOP;
+  END;
+END;
+
+
+PROCEDURE loadGTO(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TMaterialDataSnd,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_loadFromCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  init();
+  gvCurrentTlgName := 'ESMMATERIALDATASND';
+  tc_util.setForceEncRules(false);
+  IF (pi_loadFromCSV) THEN
+    tc_csvBuf2.read4String(pio_buf, pio_rec.Line, vPath, 'LINE', 10);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.CountOrderData, vPath, 'COUNTORDERDATA', 4);
+  END IF;
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'LINE', pio_rec.Line);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'COUNTORDERDATA', pio_rec.CountOrderData);
+  DECLARE
+    vRec TTypeOrderData;
+    vRecPath tc_q.TypMaxString := L_add2Path(vPath, 'ORDERDATA');
+  BEGIN
+    IF (pi_loadFromCSV) THEN
+      pio_rec.OrderData.delete();
+      FOR i IN 1..NVL(pio_rec.CountOrderData, 0)
+      LOOP
+        vRec := NULL;
+        loadGTO(pio_buf, vRec, vRecPath, i, pi_loadFromCSV);
+      END LOOP;
+    ELSE
+      FOR i IN 1..NVL(pio_rec.CountOrderData, 0)
+      LOOP
+        loadGTO(pio_buf, pio_rec.OrderData(i), vRecPath, i, pi_loadFromCSV);
+      END LOOP;
+    END IF;
+  END;
+  IF (pi_loadFromCSV) THEN
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.CountMaterialData, vPath, 'COUNTMATERIALDATA', 4);
+  END IF;
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'COUNTMATERIALDATA', pio_rec.CountMaterialData);
+  DECLARE
+    vRec TTypeMaterialData;
+    vRecPath tc_q.TypMaxString := L_add2Path(vPath, 'MATERIALDATA');
+  BEGIN
+    IF (pi_loadFromCSV) THEN
+      pio_rec.MaterialData.delete();
+      FOR i IN 1..NVL(pio_rec.CountMaterialData, 0)
+      LOOP
+        vRec := NULL;
+        loadGTO(pio_buf, vRec, vRecPath, i, pi_loadFromCSV);
+      END LOOP;
+    ELSE
+      FOR i IN 1..NVL(pio_rec.CountMaterialData, 0)
+      LOOP
+        loadGTO(pio_buf, pio_rec.MaterialData(i), vRecPath, i, pi_loadFromCSV);
+      END LOOP;
+    END IF;
+  END;
+  IF (pi_loadFromCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+PROCEDURE serializeGTO(
+  pio_rec IN OUT NOCOPY TMaterialDataSnd,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_serializeToCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  gvCurrentTlgName:='ESMMATERIALDATASND';
+  pio_Buf.delete();
+  tc_util.setForceEncRules(false);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'LINE'), pio_rec.Line);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'COUNTORDERDATA'), pio_rec.CountOrderData);
+  IF (pi_serializeToCSV) THEN
+    tc_csvBuf2.write4String(pio_buf, pio_rec.Line, vPath, 'LINE', 10);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.CountOrderData, vPath, 'COUNTORDERDATA', 4);
+  END IF;
+  DECLARE
+    vRecPath tc_q.TypMaxString := L_add2Path(vPath, 'ORDERDATA');
+  BEGIN
+    pio_rec.OrderData.delete();
+    IF (pi_serializeToCSV) THEN
+      FOR i IN 1..NVL(pio_rec.CountOrderData,0)
+      LOOP
+        pio_rec.OrderData(1) := NULL;
+        serializeGTO(pio_rec.OrderData(1), pio_buf, vRecPath, i, pi_serializeToCSV);
+      END LOOP;
+      pio_rec.OrderData.delete();
+    ELSE
+      FOR i IN 1..NVL(pio_rec.CountOrderData,0)
+      LOOP
+        serializeGTO(pio_rec.OrderData(i), pio_buf, vRecPath, i, pi_serializeToCSV);
+      END LOOP;
+    END IF;
+  END;
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'COUNTMATERIALDATA'), pio_rec.CountMaterialData);
+  IF (pi_serializeToCSV) THEN
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.CountMaterialData, vPath, 'COUNTMATERIALDATA', 4);
+  END IF;
+  DECLARE
+    vRecPath tc_q.TypMaxString := L_add2Path(vPath, 'MATERIALDATA');
+  BEGIN
+    pio_rec.MaterialData.delete();
+    IF (pi_serializeToCSV) THEN
+      FOR i IN 1..NVL(pio_rec.CountMaterialData,0)
+      LOOP
+        pio_rec.MaterialData(1) := NULL;
+        serializeGTO(pio_rec.MaterialData(1), pio_buf, vRecPath, i, pi_serializeToCSV);
+      END LOOP;
+      pio_rec.MaterialData.delete();
+    ELSE
+      FOR i IN 1..NVL(pio_rec.CountMaterialData,0)
+      LOOP
+        serializeGTO(pio_rec.MaterialData(i), pio_buf, vRecPath, i, pi_serializeToCSV);
+      END LOOP;
+    END IF;
+  END;
+  IF (pi_serializeToCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+-- end message: MaterialDataSnd
+-- ===========================================================================
+
+-- ===========================================================================
+-- start message: LineSeqDataToMES
+
+PROCEDURE load(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TLineSeqDataToMES,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  init();
+  tc_util.setForceEncRules(false);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.EventTime, pi_path, 'EventTime', 19);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.EventCode, pi_path, 'EventCode', 10);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.LineId, pi_path, 'LineId', 10);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.LineSequenceId, pi_path, 'LineSequenceId', 20);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.ScheduleType, pi_path, 'ScheduleType', 1);
+  tc_csvBuf2.read4String(pio_buf, pio_rec.StartDate, pi_path, 'StartDate', 19);
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.CountInputMat, pi_path, 'CountInputMat', 4);
+  pio_rec.CountInputMat := NVL(pio_rec.CountInputMat, 0);
+  pio_rec.InputMat.delete();
+  FOR i IN 1..pio_rec.CountInputMat
+  LOOP
+    pio_rec.InputMat(i) := NULL;
+    load(pio_buf, pio_rec.InputMat(i), pi_path || 'InputMat/' || i || '/');
+  END LOOP;
+  tc_csvBuf2.read4Number(pio_buf, pio_rec.CountOutputMat, pi_path, 'CountOutputMat', 4);
+  pio_rec.CountOutputMat := NVL(pio_rec.CountOutputMat, 0);
+  pio_rec.OutputMat.delete();
+  FOR i IN 1..pio_rec.CountOutputMat
+  LOOP
+    pio_rec.OutputMat(i) := NULL;
+    load(pio_buf, pio_rec.OutputMat(i), pi_path || 'OutputMat/' || i || '/');
+  END LOOP;
+END;
+
+FUNCTION serialize(
+  pi_rec IN TLineSeqDataToMES,
+  pi_path IN VARCHAR2 :=''
+)
+RETURN tc_csvBuf2.TBuffer
+IS
+  pio_buf tc_csvBuf2.TBuffer;
+BEGIN
+  serialize(pi_rec, pio_buf, pi_path);
+  RETURN pio_buf;
+END;
+
+PROCEDURE serialize(
+  pi_rec IN TLineSeqDataToMES,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :=''
+)
+IS
+BEGIN
+  pio_Buf.delete();
+  tc_util.setForceEncRules(false);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.EventTime, pi_path, 'EventTime', 19);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.EventCode, pi_path, 'EventCode', 10);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.LineId, pi_path, 'LineId', 10);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.LineSequenceId, pi_path, 'LineSequenceId', 20);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.ScheduleType, pi_path, 'ScheduleType', 1);
+  tc_csvBuf2.write4String(pio_buf, pi_rec.StartDate, pi_path, 'StartDate', 19);
+  tc_csvBuf2.write4Number(pio_buf, NVL(pi_rec.CountInputMat,0), pi_path, 'CountInputMat', 4);
+  DECLARE
+    vEmpty TTypeInputMat;
+  BEGIN
+    FOR i IN 1..NVL(pi_rec.CountInputMat, 0)
+    LOOP
+      IF pi_rec.InputMat.exists(i) THEN
+        serialize(pi_rec.InputMat(i), pio_buf, pi_path || 'InputMat/' || i || '/');
+      ELSE
+        serialize(vEmpty, pio_buf, pi_path || 'InputMat/' || i || '/');
+      END IF;
+    END LOOP;
+  END;
+  tc_csvBuf2.write4Number(pio_buf, NVL(pi_rec.CountOutputMat,0), pi_path, 'CountOutputMat', 4);
+  DECLARE
+    vEmpty TTypeOutputMat;
+  BEGIN
+    FOR i IN 1..NVL(pi_rec.CountOutputMat, 0)
+    LOOP
+      IF pi_rec.OutputMat.exists(i) THEN
+        serialize(pi_rec.OutputMat(i), pio_buf, pi_path || 'OutputMat/' || i || '/');
+      ELSE
+        serialize(vEmpty, pio_buf, pi_path || 'OutputMat/' || i || '/');
+      END IF;
+    END LOOP;
+  END;
+END;
+
+
+PROCEDURE loadGTO(
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pio_rec IN OUT NOCOPY TLineSeqDataToMES,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_loadFromCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  init();
+  gvCurrentTlgName := 'ESMLINESEQDATATOMES';
+  tc_util.setForceEncRules(false);
+  IF (pi_loadFromCSV) THEN
+    tc_csvBuf2.read4String(pio_buf, pio_rec.EventTime, vPath, 'EVENTTIME', 19);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.EventCode, vPath, 'EVENTCODE', 10);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.LineId, vPath, 'LINEID', 10);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.LineSequenceId, vPath, 'LINESEQUENCEID', 20);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.ScheduleType, vPath, 'SCHEDULETYPE', 1);
+    tc_csvBuf2.read4String(pio_buf, pio_rec.StartDate, vPath, 'STARTDATE', 19);
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.CountInputMat, vPath, 'COUNTINPUTMAT', 4);
+  END IF;
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'EVENTTIME', pio_rec.EventTime);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'EVENTCODE', pio_rec.EventCode);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'LINEID', pio_rec.LineId);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'LINESEQUENCEID', pio_rec.LineSequenceId);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'SCHEDULETYPE', pio_rec.ScheduleType);
+  kmpDDGTOAttr.addString(gvCurrentTlgName, pi_path, pi_index, 'STARTDATE', pio_rec.StartDate);
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'COUNTINPUTMAT', pio_rec.CountInputMat);
+  DECLARE
+    vRec TTypeInputMat;
+    vRecPath tc_q.TypMaxString := L_add2Path(vPath, 'INPUTMAT');
+  BEGIN
+    IF (pi_loadFromCSV) THEN
+      pio_rec.InputMat.delete();
+      FOR i IN 1..NVL(pio_rec.CountInputMat, 0)
+      LOOP
+        vRec := NULL;
+        loadGTO(pio_buf, vRec, vRecPath, i, pi_loadFromCSV);
+      END LOOP;
+    ELSE
+      FOR i IN 1..NVL(pio_rec.CountInputMat, 0)
+      LOOP
+        loadGTO(pio_buf, pio_rec.InputMat(i), vRecPath, i, pi_loadFromCSV);
+      END LOOP;
+    END IF;
+  END;
+  IF (pi_loadFromCSV) THEN
+    tc_csvBuf2.read4Number(pio_buf, pio_rec.CountOutputMat, vPath, 'COUNTOUTPUTMAT', 4);
+  END IF;
+  kmpDDGTOAttr.addNumber(gvCurrentTlgName, pi_path, pi_index, 'COUNTOUTPUTMAT', pio_rec.CountOutputMat);
+  DECLARE
+    vRec TTypeOutputMat;
+    vRecPath tc_q.TypMaxString := L_add2Path(vPath, 'OUTPUTMAT');
+  BEGIN
+    IF (pi_loadFromCSV) THEN
+      pio_rec.OutputMat.delete();
+      FOR i IN 1..NVL(pio_rec.CountOutputMat, 0)
+      LOOP
+        vRec := NULL;
+        loadGTO(pio_buf, vRec, vRecPath, i, pi_loadFromCSV);
+      END LOOP;
+    ELSE
+      FOR i IN 1..NVL(pio_rec.CountOutputMat, 0)
+      LOOP
+        loadGTO(pio_buf, pio_rec.OutputMat(i), vRecPath, i, pi_loadFromCSV);
+      END LOOP;
+    END IF;
+  END;
+  IF (pi_loadFromCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+PROCEDURE serializeGTO(
+  pio_rec IN OUT NOCOPY TLineSeqDataToMES,
+  pio_buf IN OUT NOCOPY tc_csvBuf2.TBuffer,
+  pi_path IN VARCHAR2 :='',
+  pi_index IN PLS_INTEGER :=NULL,
+  pi_serializeToCSV IN BOOLEAN :=true
+)
+IS
+  vPath tc_q.TypMaxString := L_addIdx2Path(pi_path, pi_index);
+BEGIN
+  gvCurrentTlgName:='ESMLINESEQDATATOMES';
+  pio_Buf.delete();
+  tc_util.setForceEncRules(false);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'EVENTTIME'), pio_rec.EventTime);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'EVENTCODE'), pio_rec.EventCode);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'LINEID'), pio_rec.LineId);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'LINESEQUENCEID'), pio_rec.LineSequenceId);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'SCHEDULETYPE'), pio_rec.ScheduleType);
+  kmpDDGTOAttr.getString(gvCurrentTlgName, L_add2Path(vPath,'STARTDATE'), pio_rec.StartDate);
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'COUNTINPUTMAT'), pio_rec.CountInputMat);
+  IF (pi_serializeToCSV) THEN
+    tc_csvBuf2.write4String(pio_buf, pio_rec.EventTime, vPath, 'EVENTTIME', 19);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.EventCode, vPath, 'EVENTCODE', 10);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.LineId, vPath, 'LINEID', 10);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.LineSequenceId, vPath, 'LINESEQUENCEID', 20);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.ScheduleType, vPath, 'SCHEDULETYPE', 1);
+    tc_csvBuf2.write4String(pio_buf, pio_rec.StartDate, vPath, 'STARTDATE', 19);
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.CountInputMat, vPath, 'COUNTINPUTMAT', 4);
+  END IF;
+  DECLARE
+    vRecPath tc_q.TypMaxString := L_add2Path(vPath, 'INPUTMAT');
+  BEGIN
+    pio_rec.InputMat.delete();
+    IF (pi_serializeToCSV) THEN
+      FOR i IN 1..NVL(pio_rec.CountInputMat,0)
+      LOOP
+        pio_rec.InputMat(1) := NULL;
+        serializeGTO(pio_rec.InputMat(1), pio_buf, vRecPath, i, pi_serializeToCSV);
+      END LOOP;
+      pio_rec.InputMat.delete();
+    ELSE
+      FOR i IN 1..NVL(pio_rec.CountInputMat,0)
+      LOOP
+        serializeGTO(pio_rec.InputMat(i), pio_buf, vRecPath, i, pi_serializeToCSV);
+      END LOOP;
+    END IF;
+  END;
+  kmpDDGTOAttr.getNumber(gvCurrentTlgName, L_add2Path(vPath,'COUNTOUTPUTMAT'), pio_rec.CountOutputMat);
+  IF (pi_serializeToCSV) THEN
+    tc_csvBuf2.write4Number(pio_buf, pio_rec.CountOutputMat, vPath, 'COUNTOUTPUTMAT', 4);
+  END IF;
+  DECLARE
+    vRecPath tc_q.TypMaxString := L_add2Path(vPath, 'OUTPUTMAT');
+  BEGIN
+    pio_rec.OutputMat.delete();
+    IF (pi_serializeToCSV) THEN
+      FOR i IN 1..NVL(pio_rec.CountOutputMat,0)
+      LOOP
+        pio_rec.OutputMat(1) := NULL;
+        serializeGTO(pio_rec.OutputMat(1), pio_buf, vRecPath, i, pi_serializeToCSV);
+      END LOOP;
+      pio_rec.OutputMat.delete();
+    ELSE
+      FOR i IN 1..NVL(pio_rec.CountOutputMat,0)
+      LOOP
+        serializeGTO(pio_rec.OutputMat(i), pio_buf, vRecPath, i, pi_serializeToCSV);
+      END LOOP;
+    END IF;
+  END;
+  IF (pi_serializeToCSV) THEN
+    pio_rec := NULL;
+  END IF;
+END;
+
+-- end message: LineSeqDataToMES
+-- ===========================================================================
+
+BEGIN
+  tc_util.setForceEncRules(false);
+END;
+/
+show errors

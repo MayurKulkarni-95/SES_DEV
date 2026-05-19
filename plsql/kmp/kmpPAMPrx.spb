@@ -1,0 +1,63 @@
+create or replace PACKAGE BODY kmpPAMPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     kmpPAMPrx
+--
+-- DESCRIPTION: get a Value from pam_mv_header,pam_mv_data tables
+--
+-- HISTORY:     Gokul 2025-09-15 created
+--
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+
+packname CONSTANT glolog.typlocation := 'kmpPAMPrx.';
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    getMVDataValue
+--
+-- DESCRIPTION: get a Value using pam_mv_header using Mat reference
+--
+-- HISTORY:     Gokul 2025-09-15 created
+--
+-- @param       pi_ME_ID  pam_mv_header.PV_NAME
+
+-- @return      pam_mv_data.value
+--
+-- @throws      none
+--
+-- ===========================================================================
+FUNCTION getMVDataValue (
+  pi_me_id   IN mat.me_id%TYPE,
+  pi_pv_name IN pam_mv_header.pv_name%TYPE
+) 
+RETURN pam_mv_data.value%TYPE
+IS
+  vValue pam_mv_data.value%TYPE;
+BEGIN
+  SELECT trunc(avg(pmd.value),0) INTO vValue
+  FROM pam_mv_header pmh,pam_mv_data pmd
+  WHERE pmh.mv_id = pmd.mv_id
+    AND pmh.refkey = pi_me_id
+    AND pmh.pv_name = pi_pv_name;
+
+  RETURN vValue;
+	
+EXCEPTION
+  WHEN no_data_found  
+  THEN 
+    RETURN NULL;
+  WHEN OTHERS
+  THEN
+    RETURN NULL;
+END getMVDataValue;
+
+-- ===========================================================================
+END kmpPAMPrx;--
+/

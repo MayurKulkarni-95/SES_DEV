@@ -1,0 +1,127 @@
+{
+  // ********************************* READ FIRST **************************************
+  // THIS FILE WILL SHOW ON VSCODE TASK RUNNER PANEL THE OPTIONS TO RUN FOR THE PROJECT
+  // PER STANDARD ONLY 1 COMPILE 1 COMPARE AND 1 OPEN BODY SPEC OPTIONS ARE DELIVERED
+  // PLEASE MODIFY THE FIRST LABEL TO SET A LABEL ON THE TASK RUNNER I.E. PITTSBURGH SERVERS,
+  //  CUSTOMER SERVERS, ETC. THIS WILL MAKE DISPLAY NICE VIEW ON THE TASK RUNNER. CUSTOMER COMMANDS
+  // COULD BE ALSO SPLIT. IF DECIDE TO SPLIT CUSTOMER ENVIRONMENTS TO NOT MIX WITH INTERNAL ENVIRONMENTS
+  // YOU WILL HAVE TO CREATE COPIES OF COMPILE AND COMPARE FILES TO ADD CUSTOMER ENVIRONMENTS. 
+  // THE CONFIGURATION OF PRODUCTION ENVIRONMENT IS TOTALLY PROHIBITED FOR SECURITY REASONS.
+  //
+  //
+  // THIS IS JSON FILE WITH COMMENTS
+  //
+  // See https://go.microsoft.com/fwlink/?LinkId=733558
+  // for the documentation about the tasks.json format
+  "version": "2.0.0",
+  "tasks": [
+    //--------------------------------------------------------------------------
+    // COMPILE TO DATABASE TASKS
+    {
+      "label": "---ArcerloMittal Sestao---",
+      "command": ""
+    },
+    {
+      "label": "        Compile",
+      "type": "shell",
+      "windows": {
+        "command": "${env:vsc_tools}\\compile_plsql.bat"
+      },
+      "args": [
+        "${file}",
+        "${fileBasenameNoExtension}",
+        "${fileBasename}",
+        "${input:serverConnection}",
+        "NOWRAP"
+      ],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "shared",
+        "revealProblems": "onProblem"
+      },
+      "problemMatcher": {
+        "owner": "plsql",
+        "fileLocation": [
+          "relative",
+          "${fileDirname}"
+        ],
+        "pattern": [
+          {
+            "regexp": "(.*)\\;(\\d*)\\/(\\d*)\\;(.*)",
+            "file": 1,
+            "line": 2,
+            "column": 3,
+            "message": 4,
+            "loop": true
+          }
+        ]
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    },
+    //--------------------------------------------------------------------------
+    // COMPARE WITH DATABASE TASKS
+    {
+      "label": "        Compare",
+      "type": "shell",
+      "windows": {
+        "command": "${env:vsc_tools}\\compare_plsql.bat"
+      },
+      "args": [
+        "${file}",
+        "${input:serverConnection}"
+      ],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "revealProblems": "onProblem",
+        "focus": true
+      },
+      "problemMatcher": []
+    },
+    //--------------------------------------------------------------------------
+    // JUMP TO WEBSTART TASKS
+    {
+      "label": "        Project Start Page DEV",
+      "type": "shell",
+      "windows": {
+        // TODO: Change the URL to the webstart of the project
+        "command": "start http://s-afe-psi-dev02.europe.mittalco.com/clients"
+      },
+      "presentation": {
+        "reveal": "silent"
+      },
+      "problemMatcher": []
+    },
+    /*{
+      "label": "        Project Start Page TEST",
+      "type": "shell",
+      "windows": {
+        // TODO: Change the URL to the webstart of the project
+        "command": "start http://abc-qc.com/clients"
+      },
+      "presentation": {
+        "reveal": "silent"
+      },
+      "problemMatcher": []
+    }*/
+  ],
+  //----------------------------------------------------------------------------
+  // User inputs
+  "inputs": [
+    {
+      "type": "pickString",
+      "id": "serverConnection",
+      "description": "Select the target environment",
+      // TODO: Change the connection strings accourding to the project
+      "options": [
+        "amsestp/amsestp@AMSESTP_DEV",
+        "ppc/ppc@AMSESTP_DEV",
+        "amfsmod/amfsmod_123@AMFSMOD_DEV",
+        "ppc/ppc@AMFSMOD_DEV"
+      ]
+    }
+  ]
+}

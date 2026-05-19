@@ -1,0 +1,472 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: mani.saxena $ $Date:: 2026-04-09 18:13:24 +0530 #$ $Revision: 36389 $
+kmpPSIxA2CArbAMTmpl AS
+-- ===========================================================================
+--
+-- Copyright (C) 2018 PSI Metals
+--
+-- PACKAGE:     kmpPSIxA2CArbPrx
+--
+-- DESCRIPTION: Telegramm for interface PSIxA2C.
+--
+-- HISTORY:     Generated with version 5.24.0-metals Fri Jun 30 15:17:10 CST 2023
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+PACKNAME  CONSTANT gloLog.typLocation := 'kmpPSIxA2CArbAMTmpl.';
+MSG_STATE_ERROR CONSTANT SIMPLE_INTEGER := -2; --MESSE-2396
+
+-- local types
+-- ---------------
+--SUBTYPE typTlgData IS gloTlg.typTlgData;      -- force short payload (string)
+--SUBTYPE typTlgData IS tc_csvBuf2.TBuffer;     -- force large payload (CLOB)
+SUBTYPE typTlgData IS tlgPSIxA2CAMTmpl.vgBuf_%TYPE; -- dynamic detection via tlg-Pkg
+
+-- local variables
+-- ---------------
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getTlgData (short payload version)
+--
+-- DESCRIPTION: Returns TlgData corresponding to actual used payload type.
+--
+--  This method is overloaded (version for short and long payload type).
+--  Corresponding to the actual used payload type, the correct version is used
+--  automatically. Therefore the implementation of the TlgHandler can be
+--  unchanged, when changing payload type from short to long or vice versa.
+--
+--  If short payload type is used, just the given payload (passed directly
+--  to the TlgHandler from TlgConsumer) is returned.
+--  If long payload type is used, the CLOB payload is retreived and returned
+--  (the given payload is not used, because it is not filled by the TlgConsumer
+--  in this case).
+--
+-- HISTORY:     mma 2009-09-10 created
+--
+-- @param po_TlgData    Telegram buffer (copied from short payload)
+-- @param pi_TlgData    Short payload passed to TlgHandler by TlgConsumer.
+--
+-- @throws      none
+--
+-- ===========================================================================
+PROCEDURE L_getTlgData (
+  po_TlgData    OUT     NOCOPY gloTlg.typTlgData,
+  pi_TlgData    IN      gloTlg.typTlgData)
+IS
+BEGIN
+  po_TlgData := pi_TlgData;
+END;
+
+
+--=========================================================
+--
+--
+--
+--=======================================================
+PROCEDURE L_CallSend2A2C(
+   PI_TTAP    IN TABTAP.TYPTABROW
+)
+IS
+  vEC2A2C            ERP_CONTROL%ROWTYPE;
+  vFlagSend     boolean;
+BEGIN 
+
+  entERP_CONTROL.init4ActionSend(
+                                 pi_Action =>  GLODEFERPPRJ.ACTION_AcknowledgePD     
+                                ,po_EC     =>  vEC2A2C
+                                );
+  
+  vEC2A2C.OrderID      :=  PI_TTAP(1).AU_NR;
+  vEC2A2C.REFNAME      :=  GLODEFERPPRJ.ACTION_AcknowledgePD;
+  vEC2A2C.REFVALUE     :=  PI_TTAP(1).ORDERID;
+  vEC2A2C.ORDERIDINT   :=  PI_TTAP(1).AU_NR ;
+  vEC2A2C.ORDERITEMID  :=  PI_TTAP(1).ORDERITEMID;
+  vEC2A2C.ORDERITEMVERSION   := PI_TTAP(1).TAPVERSION;
+  -- MESFE-2735
+  vEC2A2C.FREEUSE1     :=  'AUT'; --ResponseMode
+  vEC2A2C.FREEUSE2     :=  'Y';  -- TechnicalFeasibilityAnswer
+  -- vFlagSend := kmpERPsendODPrj.isSendForSalesOrderPOL2OD( pi_EC    => vEC2OD);
+  tabERP_CONTROL.ins(vEC2A2C);
+  -- kmpODSalesOrderPOL2ODPrj.prepSalesOrderPOL2OD(   pio_EC           => vEC2OD  );
+  -- trigger with IPC
+  kmpERPControl.callSendToERP(pio_EC          => vEC2A2C
+                             ,pi_FlagWithIPC  => glo.FLAG_NO);
+
+END;
+
+--=========================================================
+--
+--
+--
+--=======================================================
+PROCEDURE L_CallSend2OD(
+   PI_DEMAND  IN TABDEMAND.TYPTABROW,
+   PI_TTAP    IN TABTAP.TYPTABROW
+)
+IS
+  vEC2OD            ERP_CONTROL%ROWTYPE;
+  vFlagSend     boolean;
+BEGIN 
+
+  entERP_CONTROL.init4ActionSend(
+                                 pi_Action =>  GLODEFERPPRJ.ACTION_SALESORDERPOL2OD     
+                                ,po_EC     =>  vEC2OD
+                                );
+  
+  vEC2OD.OrderID      :=  PI_DEMAND(1).ORDERID;
+  vEC2OD.REFNAME      :=  GLODEFERPPRJ.ACTION_SALESORDERPOL2OD;
+  vEC2OD.REFVALUE     :=  PI_DEMAND(1).ORDERID;
+  vEC2OD.ORDERIDINT   :=  PI_TTAP(1).AU_NR ;
+  vEC2OD.ORDERITEMID  :=  PI_TTAP(1).ORDERITEMID;
+  vEC2OD.ORDERITEMVERSION   := PI_TTAP(1).TAPVERSION;
+
+  -- vFlagSend := kmpERPsendODPrj.isSendForSalesOrderPOL2OD( pi_EC    => vEC2OD);
+  tabERP_CONTROL.ins(vEC2OD);
+  -- kmpODSalesOrderPOL2ODPrj.prepSalesOrderPOL2OD(   pio_EC           => vEC2OD  );
+  -- trigger with IPC
+  kmpERPControl.callSendToERP(pio_EC          => vEC2OD
+                             ,pi_FlagWithIPC  => glo.FLAG_NO);
+
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getTlgData (long payload version)
+--
+-- DESCRIPTION: Returns TlgData corresponding to actual used payload type.
+--
+--  See L_getTlgData (short payload version) for details.
+--
+-- HISTORY:     mma 2009-09-10 created
+--
+-- @param po_TlgData    Telegram buffer (copied from long payload)
+-- @param pi_TlgData    Short payload passed to TlgHandler by TlgConsumer.
+--                      (can be ommited when no dynamic payload type detection
+--                      is needed and just long payload is used).
+--
+-- @throws      none
+--
+-- ===========================================================================
+PROCEDURE L_getTlgData (
+  po_TlgData    OUT     NOCOPY tc_csvBuf2.TBuffer,
+  pi_TlgData    IN      gloTlg.typTlgData := NULL)
+IS
+BEGIN
+  tc_stream.readFromCLOB(gloTlg.getCLOBData(), po_TlgData);
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   processFCReqA2C2PSI
+--
+-- DESCRIPTION: Request data from A2C .
+--
+--  
+--
+-- HISTORY:     Generated on Fri Jun 30 15:17:10 CST 2023
+--
+-- @param pi_TlgType  Type (name) of the telegram
+-- @param pi_TlgData  Payload of the telegram
+-- @param pi_Date     Date/time when the telegram was enqueued
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE processFCReqA2C2PSI(
+  pi_TlgType IN gloTlg.typTlgType,
+  pi_TlgData IN gloTlg.typTlgData,
+  pi_Date IN DATE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'processFCReqA2C2PSI';
+  vTlg      tlgPSIxA2CFCAMTmpl.TFCReqA2C2PSI;
+  vTlgData  typTlgData; -- payload type defined for this interface
+  vTlgInfo  gloTlg.typTlgInfo := gloTlg.getTlgInfo;
+
+  -- list types defined 
+  VTDEMAND            TABDEMAND.TYPTABROW;
+  PIO_VTTAP           tabTAP.TYPTABROW;
+  vTTAUP              TABTAUP.TYPTABROW;  
+  vDemandItemChar     DEMANDITEMCHAR%ROWTYPE;
+  vtDEMANDITEMCHAR    tabDEMANDITEMCHAR.typTabRow;
+
+
+  vitest  NUMBER;
+  vCntPDReq           Number(1);  --MESSE-2396
+  vMsgIdPDReq         Number(10); --MESSE-2396
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- Transform telegram into PL/SQL structure.
+  L_getTlgData (vTlgData, pi_TlgData);
+  tlgPSIxA2CFCAMTmpl.load(vTlgData, vTlg);
+  --  vTlgInfo.Attr1 := 'xxxx: ' || vTlg.xxxx;
+  GloTlg.setTlgInfo(vTlgInfo);
+  -- zxu 2023-06-19 ----------
+  VTDEMAND(1).ORDERID    := VTLG.BODY.A2CCOMPLETEPRODUCT.A2CITEM(1).MANAGEMENT.INQUIRYNUMBER;
+  VTDEMAND(1).ORDERKIND  := 'INQUIRY';
+  VTDEMAND(1).SYS_KZ     := GLODEF.SYS_KZ_AKTIV;
+  VTDEMAND(1).CUSTOMERID := vTlg.Body.A2CCompleteProduct.CustomerProductComplete(1).ProductDefinition.Customer.CustomerIdentification.SoldToPartyCoded; --'0000032840'; --- ? 
+
+  --ins or update DEMAND rec
+  FOR VI IN 1..VTDEMAND.COUNT LOOP
+    GLOLOGPRJ.TRACE('insert DEMAND.OrderId: <' || VTDEMAND(VI).ORDERID ||'>', LOCATION);
+    TABDEMAND.INS( PI_ROW => VTDEMAND(VI),PI_UPDATE => TRUE);
+  END LOOP; --Demand
+
+  -- fill TAP from A2CT_ZINQSONUMBER
+  PIO_VTTAP(1).TAPVERSION  := '1';
+  --PIO_VTTAP(1).TAPVERSION  := vTlg.BODY.BUSINESSKEY.INQUIRYSOLUTIONNUMBER.EXCHANGENUMBER;
+  PIO_VTTAP(1).AU_NR       := vTlg.Body.A2CCompleteProduct.A2CItem(1).Management.InquiryNumber || '/' || pio_VTTAP(1).TAPVERSION;
+  PIO_VTTAP(1).ORDERID     := VTLG.BODY.A2CCOMPLETEPRODUCT.A2CITEM(1).MANAGEMENT.INQUIRYNUMBER;
+  PIO_VTTAP(1).ORDERITEMID := PIO_VTTAP(1).TAPVERSION;
+  PIO_VTTAP(1).ORDERTYPE   := 'INQ';
+  PIO_VTTAP(1).SYS_KZ      := GLODEF.SYS_KZ_AKTIV ;
+  PIO_VTTAP(1).ERPMATERIALNR := VTLG.BODY.A2CCOMPLETEPRODUCT.TECHNICALPRODUCTCOMPLETE(1).PRODUCTDEFINITION.PRODUCTGROUP.PRODUCTCATEGORYCODE
+                               || '-' || vTlg.Body.A2CCompleteProduct.TechnicalProductComplete(1).ProductDefinition.ProductGroup.ProductSubCategoryCode
+                               || '-' || vTlg.Body.A2CCompleteProduct.TechnicalProductComplete(1).ProductDefinition.ProductGroup.ProductFormCode;
+  PIO_VTTAP(1).OUTWEIGHTTGT  :=  ROUND(gloUnitConversion.convertUnit(vTlg.Body.A2CCompleteProduct.CustomerProductComplete(1).ProductDefinition.Finishing.Weight.NetWeight.MaxNetWeightValue 
+                                                                    ,NVL(vTlg.Body.A2CCompleteProduct.CustomerProductComplete(1).ProductDefinition.Finishing.Weight.NetWeight.NetWeightUnit, gloUnitDefPrj.UNITNAME_KG)
+                                                                    ,gloUnitDefPrj.UNITNAME_KG) , 3) ;
+  -- PIO_VTTAP(1).OUTNOPCSTGT := vTlg.Body.A2CCompleteProduct.CustomerProductComplete(1).ProductDefinition.Finishing.Weight.NetWeight.MaxNetWeightValue ;
+  PIO_VTTAP(1).ORDERINGUNIT  :=  gloUnitDefPrj.UNITNAME_KG;
+
+  IF entERPOrderPrj.check4PODelete(PIO_VTTAP(1)) = TRUE THEN   
+     entTapPES.del(
+                   pi_AU_Nr       => PIO_VTTAP(1).AU_NR
+                  ,pi_TAPVersion  => PIO_VTTAP(1).TAPVERSION 
+                  );
+  ELSE 
+     gloERR4ERP.raiseERPMsgError(' The Inquiry Order '||  PIO_VTTAP(1).AU_NR ||' was release to PO. ');
+  END IF;
+  
+  TABTAP.INS(PI_ROW => PIO_VTTAP(1),  PI_UPDATE => TRUE );
+
+  -- fill TAP from A2CT_ZINQSONUMBER
+  VTTAUP(1).TAPVERSION  := PIO_VTTAP(1).TAPVERSION;
+  VTTAUP(1).AU_NR       := PIO_VTTAP(1).AU_NR;
+  VTTAUP(1).UPOS_NR      := '1';
+  VTTAUP(1).DEMANDTYPE  := 'INQUIRY';
+  VTTAUP(1).STATUSODTASK      := GLOERPDEF.ERP_STATUSODTASK_NEW;
+  VTTAUP(1).SYS_KZ      := GLODEF.SYS_KZ_AKTIV;
+
+  IF VTTAUP(1).TAPVERSION > 1 THEN
+      ENTERPORDER.DELTAUPLASTVERSIONLOGICALLY (PI_ORDERIDINT => PIO_VTTAP(1).AU_NR , PI_TAPVERSION => PIO_VTTAP(1).TAPVERSION - 1);
+  END IF;
+  
+  TABTAUP.INS(PI_ROW => VTTAUP(1),PI_UPDATE => FALSE);
+ 
+  -- DEMANDITEMCHAR ---------
+  --  DEMANDITEMCHAR.CHARNAME := 'ThicknessValue';
+  -- DEMANDITEMCHAR.VALUETYPE :=  'N';
+  -- IF  DEMANDITEMCHAR.VALUETYPE = 'N' THEN
+  --   DEMANDITEMCHAR.NVALUE = vtlg.Body.CustomerProductComplete.ProductDefinition.Dimension.Thickness.ThicknessValue;
+  -- END IF;
+
+  kmpPSIxA2CRcvAMTmpl.processRcvDemandCharString(
+                     pi_CharValue => vTlg.BODY.A2CCOMPLETEPRODUCT.CUSTOMERPRODUCTCOMPLETE(1).PRODUCTDEFINITION.CUSTOMER.CUSTOMERIDENTIFICATION.SOLDTOPARTYCODED,
+                     pi_CharName  => 'CP_SOLDTOPARTYCDD',
+                     pi_vTTAP     => PIO_VTTAP
+                    );
+
+  kmpPSIxA2CRcvAMTmpl.processRcvDemandCharString(
+                     pi_CharValue => vTlg.Body.A2CCompleteProduct.CustomerProductComplete(1).ProductDefinition.Customer.CustomerIdentification.ShipToPartyCoded,
+                     pi_CharName => 'CP_SHIPTOPARTYCDD',
+                     pi_vTTAP   => PIO_VTTAP
+                    );
+
+  kmpPSIxA2CRcvAMTmpl.processRcvDemandCharString(
+                     pi_CharValue => vTlg.Body.A2CCompleteProduct.CustomerProductComplete(1).ProductDefinition.Customer.CustomerIdentification.SFCPlusCCoded,
+                     pi_CharName => 'CP_SFCPLUSCCDD',
+                     pi_vTTAP   => PIO_VTTAP
+                    );
+
+  kmpPSIxA2CRcvAMTmpl.processRcvDemandCharString(
+                     pi_CharValue => vTlg.Body.A2CCompleteProduct.CustomerProductComplete(1).ProductDefinition.Customer.CustomerIdentification.EndUserIdentificationCoded,
+                     pi_CharName => 'CP_ENDUSERIDCDD',
+                     pi_vTTAP   => PIO_VTTAP
+                    );
+
+  kmpPSIxA2CRcvAMTmpl.processRcvDemandCharString(
+                     pi_CharValue => vTlg.Body.A2CCompleteProduct.CustomerProductComplete(1).ProductDefinition.Customer.CustomerSegmentation.CustomerMarket,
+                     pi_CharName => 'CP_CUSTMARKET',
+                     pi_vTTAP   => PIO_VTTAP
+                    );
+
+
+
+   -- generated by  kmpSIBBToolsAMTmpl.GenTlgRcvProc(pi_DDSystem => 'A2C');
+    kmpA2CxPSI_INAMTMPL.processRcvA2CItems(
+          pi_vTlg       => vTlg ,
+          pi_vTTAUP    => VTTAUP
+    );
+
+   -- generated by  kmpSIBBToolsAMTmpl.GenTlgRcvProc(pi_DDSystem => 'A2C');
+   -- kmpPSIxA2C_FCINAMTMPL.processRcvMechProItems(
+   --       pi_vTlg       => vTlg ,
+   --       pi_vTTAUP     => VTTAUP
+   -- );
+
+       -- generated by  kmpSIBBToolsAMTmpl.GenTlgRcvProc(pi_DDSystem => 'A2C');
+    kmpPSIxA2C_FCINAMTMPL.processRcvMechProTestItems(
+          pi_vTlg       => vTlg ,
+          pi_vTTAUP     => VTTAUP
+    );
+
+   -- generated by  kmpSIBBToolsAMTmpl.GenTlgRcvProc(pi_DDSystem => 'A2C');
+    kmpPSIXA2C_FCINAMTMPL.processRcvSOIAnalysis(
+          pi_vTlg       => vTlg ,
+          PI_VTTAP     => pio_VTTAP
+    );
+
+    L_CallSend2OD(
+                  PI_DEMAND => VTDEMAND 
+                 ,PI_TTAP   => PIO_VTTAP
+    );
+	--<< MESSE-2396
+    Select count(1) into vCntPDReq from tcq_a2c_r where msgtype = gloDefERPPrj.ACTION_PDReqA2C2PSI and state = MSG_STATE_ERROR and attr1 = VTLG.BODY.A2CCOMPLETEPRODUCT.A2CITEM(1).MANAGEMENT.INQUIRYNUMBER;
+    if vCntPDReq > 0 then
+    select MSGID into vMsgIdPDReq from tcq_a2c_r where msgtype = gloDefERPPrj.ACTION_PDReqA2C2PSI and state = MSG_STATE_ERROR and attr1 = VTLG.BODY.A2CCOMPLETEPRODUCT.A2CITEM(1).MANAGEMENT.INQUIRYNUMBER order by msgid desc
+    fetch first 1 row only;
+    update tcq_a2c_r set state = 1 where MSGID = vMsgIdPDReq;
+    commit;
+    end if;-->>
+
+
+END processFCReqA2C2PSI;
+
+
+
+-- ===========================================================================
+--
+-- PROCEDURE:   processPDReqA2C2PSI
+--
+-- DESCRIPTION: PDReqA2C2PSI .
+--
+--  
+--
+-- HISTORY:     Generated on Fri Jun 30 15:17:10 CST 2023
+--
+-- @param pi_TlgType  Type (name) of the telegram
+-- @param pi_TlgData  Payload of the telegram
+-- @param pi_Date     Date/time when the telegram was enqueued
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE processPDReqA2C2PSI(
+  pi_TlgType IN gloTlg.typTlgType,
+  pi_TlgData IN gloTlg.typTlgData,
+  pi_Date IN DATE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'processPDReqA2C2PSI';
+  vTlg      tlgPSIxA2CFCAMTmpl.TPDReqA2C2PSI;
+  vTlgData  typTlgData; -- payload type defined for this interface
+  vTlgInfo  gloTlg.typTlgInfo := gloTlg.getTlgInfo;
+
+    -- list types defined 
+  VTDEMAND            TABDEMAND.TYPTABROW;
+  VTTAP               TABTAP.TYPTABROW;
+  vTTAUP              TABTAUP.TYPTABROW;  
+  vDemandItemChar     DEMANDITEMCHAR%ROWTYPE;
+  vtDEMANDITEMCHAR    tabDEMANDITEMCHAR.typTabRow;
+  vTAPVERSION         TAP.TAPVERSION%TYPE;
+  vAU_NR              TAP.AU_NR%TYPE;
+  vA2CStatus          VARCHAR2(3); -- MESFE-13320
+  vTAPCount           NUMBER(1);
+
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- Transform telegram into PL/SQL structure.
+  L_getTlgData (vTlgData, pi_TlgData);
+  tlgPSIxA2CFCAMTmpl.load(vTlgData, vTlg);
+--  vTlgInfo.Attr1 := 'xxxx: ' || vTlg.xxxx;
+  vTlgInfo.Attr1 := vTlg.BODY.A2CCOMPLETEPRODUCT.A2CITEM(1).MANAGEMENT.InquiryNumber; --MESSE-2396
+  gloTlg.setTlgInfo(vTlgInfo);
+
+  -- fill TAP from A2CT_ZINQSONUMBER
+  -- ZXU ALTER 2023-10-19
+  vTAPVERSION  :=  '1';-- vTlg.BODY.A2CCOMPLETEPRODUCT.A2CITEM(1).MANAGEMENT.EXCHANGENUMBER;
+  vAU_NR       :=  vTlg.BODY.A2CCOMPLETEPRODUCT.A2CITEM(1).MANAGEMENT.INQUIRYNUMBER || '/' || VTAPVERSION;
+  vA2CStatus   :=  vTlg.Header.TraceKey.Product.A2CItemStatus;
+  
+ -- IF A2C 
+
+  GLOLOGPRJ.TRACE('TAP  Key is: <' || vAU_NR || '/' || vTAPVERSION ||'>', LOCATION);
+  -- MESFE-13320
+  SELECT COUNT(1) INTO vTAPCount FROM TAP WHERE AU_NR = vAU_NR;
+
+  IF NVL(vTAPCount,0) = 0 THEN
+    IF vA2CStatus = GLODef.SYS_KZ_GELOESCHT THEN
+      gloLogPRJ.trace('No Key with AU_NR <'||vAU_NR||'> is found for Deactivation in TAP', LOCATION);
+    ELSIF vA2CStatus = GLODef.SYS_KZ_AKTIV THEN
+      gloLogPRJ.trace('No Key with AU_NR <'||vAU_NR||'> is found in TAP', LOCATION);
+      gloErr4POL.raiseCustOrderNotExist(vAU_NR, vTAPVERSION);
+    END IF;
+
+  ELSIF vTAPCount > 0 THEN
+    IF vA2CStatus = GLODef.SYS_KZ_GELOESCHT THEN
+      TABTAP.SEL(VAU_NR, VTAPVERSION, VTTAP(1));
+      VTTAP(1).SYS_KZ := GLODef.SYS_KZ_GELOESCHT;
+      TABTAP.UPD( PI_ROW => VTTAP(1),  PI_INSERT => FALSE );
+      L_CallSend2A2C( PI_TTAP  => VTTAP );
+    ELSIF vA2CStatus = GLODef.SYS_KZ_AKTIV THEN
+
+      TABTAP.SEL(VAU_NR, VTAPVERSION, VTTAP(1));
+      -- VTTAP(1).ORDERID     := vTlg.BODY.BUSINESSKEY.INQUIRYSOLUTIONNUMBER.INQUIRYNUMBER;
+      -- VTTAP(1).ORDERITEMID := '1';
+      -- VTTAP(1).ORDERTYPE   := 'INQ';
+      -- VTTAP(1).SYS_KZ      := GLODEF.SYS_KZ_AKTIV ;
+
+      VTTAP(1).LINK4ARTICLE := vTlg.Body.A2CCOMPLETEPRODUCT.A2CITEM(1).BUSINESSKEY.A2CItemNumber || '-' || vTlg.Body.A2CCOMPLETEPRODUCT.A2CITEM(1).BUSINESSKEY.A2CItemRelease ;
+      -- VTTAP(1).LINK4ARTICLE := vTlg.Header.TraceKey.Product.A2CItemNumber || '-' || vTlg.Header.TraceKey.Product.A2CItemRelease ;
+
+      -- VTTAP(1).SYS_KZ := GLODEF.SYS_KZ_AKTIV;
+
+      TABTAP.UPD( PI_ROW => VTTAP(1),  PI_INSERT => FALSE );
+
+      L_CallSend2A2C( PI_TTAP  => VTTAP );
+    END IF;
+  END IF; 
+  gloLogPrj.TraceOut ('',LOCATION);
+END processPDReqA2C2PSI;
+
+-- ===========================================================================
+-- PROCEDURE:   ErrorHandler
+--
+-- DESCRIPTION: General error handler.
+--
+-- HISTORY:     Generated on Fri Jun 30 15:17:10 CST 2023
+--
+-- @param pi_TlgType  Type (name) of the telegram
+-- @param pi_TlgData  Payload of the telegram
+-- @param pi_Date     Date/time when the telegram was enqueued
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE ErrorHandler(
+  pi_SQLCode IN INTEGER,
+  pi_ErrMesg IN VARCHAR2,
+  pi_TlgType IN gloTlg.typTlgType,
+  pi_Data IN gloTlg.typTlgData,
+  pi_DTCreated IN DATE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'ErrorHandler';
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  gloLogPrj.Err ('Error '|| pi_SQLCode ||' ' || pi_ErrMesg, LOCATION);
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END ErrorHandler;
+
+--=============================================================================
+END kmpPSIxA2CArbAMTmpl;
+

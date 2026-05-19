@@ -1,0 +1,809 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: apatra $ $Date:: 2023-10-24 19:43:12 +0530 #$ $Revision: 1284 $
+tstHlpFillMsgRcvSAP AS
+-- ===========================================================================
+--
+-- Copyright (C) 2018 PSI Metals
+--
+-- PACKAGE:     tstHlpFillMsgRcvSAP
+--
+-- DESCRIPTION: Helper package for filling the message structure of recieve messages.
+--
+-- HISTORY:     parul 2020-01-08 created
+--
+-- ===========================================================================
+-- @NOWRAP
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'tstHlpFillMsgRcvSAP.';
+
+-- local variables
+-- ---------------
+-- PurchaseOrderHeader
+VENDORNUMBER              VARCHAR2(10) :=  '123';
+VENDORNAME                VARCHAR2(40) :=  'PSI';
+COMPANYCODE               VARCHAR2(4)  :=  '111';
+PURCHASEORDERTYPE         VARCHAR2(1)  :=  'F'; -- F: PurchaseOrder
+PURCHASINGDOCUMENTTYPE    VARCHAR2(4)  :=  'XY';
+-- Purchase order Item
+PUITEMSHORTTEXT   VARCHAR2(40) := 'Test purchase order';
+PUITEMMENGE       VARCHAR2(16) := '100';
+PUITEMUNIT        VARCHAR2(3)  := 'KG';
+STORAGELOCATION   VARCHAR2(4)  := 'LO01';
+INWEIGHTMAX       VARCHAR2(3)  := '110';
+INWEIGHTMIN       VARCHAR2(3)  := '90';
+
+-- ===========================================================================
+--
+-- PROCEDURE:   fillTlgHeader
+--
+-- DESCRIPTION: fill the header for a telegram message.
+--
+-- HISTORY:     parul 2020-01-08 created
+--
+-- @param pi_TlgName  Name of message
+-- @param pio_Header  header of the message
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE fillTlgHeader (
+  pi_TlgName          IN              VARCHAR2,
+  pio_Header          IN OUT  NOCOPY  tlgSAPxPSIPrj.THeader
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'fillTlgHeader';
+BEGIN
+
+  gloLogPrj.traceIn('',LOCATION);
+
+  pio_Header.TLGNAME  := pi_TlgName;
+  pio_Header.SENDER   := 'SAP';
+  pio_Header.STATUS   := 'OK';
+  pio_Header.DATESEND := TO_CHAR(SYSDATE,'YYYY-MM-DD');
+  pio_Header.TIMESEND := TO_CHAR(SYSDATE,'HH24:MI:SS');
+  pio_Header.FREEUSE1 := 'Generated test message';
+
+END fillTlgHeader;--==========================================================
+
+-- ===========================================================================
+--
+-- PROCEDURE:   initSORcvSalesOrder
+--
+-- DESCRIPTION: Initialize the SalesOrdRcv message structure for Sales order.
+--
+-- HISTORY:     parul 2020-01-09 created
+--
+-- @param pi_OrderPrefix    order prefix
+-- @param pi_NrSO           sales order number
+-- @param pi_Function       function of message
+-- @param pi_SOKind         sales order kind
+-- @param pio_SalesOrdRcv   adapted message
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE initSORcvSalesOrder (
+  pi_OrderPrefix      IN              VARCHAR2 := 'SO_',
+  pi_NrSO             IN              NUMBER := 1,
+  pi_Function         IN              VARCHAR2 := 'I',--INSERT
+  pi_SOKind           IN              VARCHAR2 := 'MTS',
+  pio_SalesOrdRcv     IN OUT  NOCOPY  tlgSAPxPSIPrj.TSalesOrdRcv
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'initSORcvSalesOrder';
+  vCnt              NUMBER := 0;  -- SO Index
+
+BEGIN
+
+  FOR vi IN 1..pi_NrSO LOOP
+    vCnt := pio_SalesOrdRcv.SalesOrder.COUNT + 1;
+    pio_SalesOrdRcv.SalesOrder(vCnt).VBELN     :=   pi_OrderPrefix ||vCnt  ;
+    pio_SalesOrdRcv.SalesOrder(vCnt).VDATU     :=   TO_CHAR(SYSDATE + 30,'YYYY-MM-DD');
+    pio_SalesOrdRcv.SalesOrder(vCnt).AUART     :=   pi_SOKind;
+    pio_SalesOrdRcv.SalesOrder(vCnt).VKBUR     :=   SO_TEMPLATE_DEPARTMENT;
+    pio_SalesOrdRcv.SalesOrder(vCnt).KUNNR     :=   SO_TEMPLATE_CUSTOMERID;
+    pio_SalesOrdRcv.SalesOrder(vCnt).vFunction :=   pi_FUNCTION;
+  END LOOP;
+
+END initSORcvSalesOrder;--====================================================
+
+
+-- ===========================================================================
+--
+-- PROCEDURE:   initSORcvSalesOrdItem
+--
+-- DESCRIPTION: Initialize the SalesOrdRcv message structure for SalesOrdItem.
+--
+-- HISTORY:     parul 2020-01-09 created
+--
+-- @param pi_OrderNum       order number
+-- @param pi_NrSOI          sales order item number
+-- @param pi_Function       function of message
+-- @param pi_Unit           unit
+-- @param pio_SalesOrdRcv   adapted message
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE initSORcvSalesOrdItem (
+  pi_OrderNum         IN              VARCHAR2 ,
+  pi_NrSOI            IN              NUMBER := 2,
+  pi_Function         IN              VARCHAR2 := 'I',--INSERT
+  pi_Unit             IN              VARCHAR2 := 'KG',
+  pio_SalesOrdRcv     IN OUT  NOCOPY  tlgSAPxPSIPrj.TSalesOrdRcv
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'initSORcvSalesOrdItem';
+  vCnt              NUMBER := 0;  -- SO Index
+  vCnt1             NUMBER := 0;  -- SOI Index
+
+BEGIN
+
+  FOR vi IN 1.. pio_SalesOrdRcv.SalesOrder.COUNT
+  LOOP
+    vCnt := vi;
+
+    IF pio_SalesOrdRcv.SalesOrder(vi).VBELN = pi_OrderNum
+    THEN
+      EXIT;
+    END IF;
+
+  END LOOP; -- Find the SO index
+
+  FOR vi IN 1..pi_NrSOI LOOP
+    vCnt1 := pio_SalesOrdRcv.SalesOrder(vCnt).SalesOrdItem.COUNT + 1;
+    pio_SalesOrdRcv.SalesOrder(vCnt).SalesOrdItem(vCnt1).VBELN     :=  pi_OrderNum;
+    pio_SalesOrdRcv.SalesOrder(vCnt).SalesOrdItem(vCnt1).POSNR     :=  vCnt1 * 10;
+    pio_SalesOrdRcv.SalesOrder(vCnt).SalesOrdItem(vCnt1).MATNR     :=  tstDataGenERP.CreateMatMaster('MatRcv'||vCnt1);
+    pio_SalesOrdRcv.SalesOrder(vCnt).SalesOrdItem(vCnt1).ISOCODE   :=  pi_Unit;
+    pio_SalesOrdRcv.SalesOrder(vCnt).SalesOrdItem(vCnt1).WMENG     :=  1000;
+    pio_SalesOrdRcv.SalesOrder(vCnt).SalesOrdItem(vCnt1).vFunction :=  pi_FUNCTION;
+  END LOOP;
+
+END initSORcvSalesOrdItem; -- ================================================
+
+-- ===========================================================================
+--
+-- PROCEDURE:   fillSORcvSalesOrdChar
+--
+-- DESCRIPTION: fill the characteristics for Sales order in SalesOrdRcv.
+--
+-- HISTORY:     parul 2020-01-09 created
+--
+-- @param pi_OrderNum       order number of the PO
+-- @param pi_SOChar         sales order characteristics
+-- @param pio_SalesOrder    adapted message
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE fillSORcvSalesOrdChar (
+  pi_OrderNum         IN              VARCHAR2,
+  pi_SOChar           IN              tstDataGenSAP.TypChar,
+  pio_SalesOrder      IN OUT  NOCOPY  tlgSAPxPSIPrj.TZSalesOrder
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'fillSORcvSalesOrdChar';
+  vCntSO             NUMBER := 0;  -- SOChar Counter
+
+BEGIN
+
+  vCntSO := pio_SalesOrder.SalesOrdChar.COUNT + 1;
+  pio_SalesOrder.SalesOrdChar(vCntSO).VBELN := pi_OrderNum;
+  pio_SalesOrder.SalesOrdChar(vCntSO).ATNAM := pi_SOChar.CharName;
+  pio_SalesOrder.SalesOrdChar(vCntSO).ATWRT := pi_SOChar.CValue;
+  pio_SalesOrder.SalesOrdChar(vCntSO).ATNUM := pi_SOChar.NValue;
+  pio_SalesOrder.SalesOrdChar(vCntSO).UNIT  := pi_SOChar.Unit;
+
+END fillSORcvSalesOrdChar;--==================================================
+
+-- ===========================================================================
+--
+-- PROCEDURE:   fillSORcvSalesOrdItemChars
+--
+-- DESCRIPTION: fill the characteristics for Sales order Item in SalesOrdRcv.
+--
+-- HISTORY:     parul 2020-01-09 created
+--
+-- @param pi_OrderNum       order number of the PO
+-- @param pi_PosNr          sales order item number
+-- @param pi_SOIChar        sales order item char
+-- @param pio_SalesOrdItem  adapted message
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE fillSORcvSalesOrdItemChars (
+  pi_OrderNum         IN              VARCHAR2,
+  pi_PosNr            IN              VARCHAR2,
+  pi_SOIChar          IN              tstDataGenSAP.TypChar ,
+  pio_SalesOrdItem    IN OUT  NOCOPY  tlgSAPxPSIPrj.TZSalesOrdItem
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'fillSORcvSalesOrdItemChars';
+  vCntSOI            NUMBER := 0;  -- SOIChar Counter
+
+BEGIN
+
+  vCntSOI := pio_SalesOrdItem.SalesOrdItemChars.COUNT + 1;
+  pio_SalesOrdItem.SalesOrdItemChars(vCntSOI).VBELN := pi_OrderNum;
+  pio_SalesOrdItem.SalesOrdItemChars(vCntSOI).POSNR := pi_POSNR;
+  pio_SalesOrdItem.SalesOrdItemChars(vCntSOI).ATNAM := pi_SOIChar.CharName;
+  pio_SalesOrdItem.SalesOrdItemChars(vCntSOI).ATWRT := pi_SOIChar.CValue;
+  pio_SalesOrdItem.SalesOrdItemChars(vCntSOI).ATNUM := pi_SOIChar.NValue;
+  pio_SalesOrdItem.SalesOrdItemChars(vCntSOI).UNIT  := pi_SOIChar.Unit;
+
+END fillSORcvSalesOrdItemChars;--=============================================
+
+-- ===========================================================================
+--
+-- PROCEDURE:   fillSORcvSOIScheduleChar
+--
+-- DESCRIPTION: fill the characteristics for Sales order Item Schedule in SalesOrdRcv.
+--
+-- HISTORY:     parul 2020-01-09 created
+--
+-- @param pi_OrderNum       order number of the PO
+-- @param pi_PosNr          sales order item number
+-- @param pi_UPosNr         sales order item schedule number
+-- @param pi_SOISChar       sales order item schedule char
+-- @param pio_SOISchedule   adapted message
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE fillSORcvSOIScheduleChar (
+  pi_OrderNum         IN              VARCHAR2,
+  pi_PosNr            IN              VARCHAR2,
+  pi_UPosNr           IN              VARCHAR2,
+  pi_SOISChar         IN              tstDataGenSAP.TypChar,
+  pio_SOISchedule     IN OUT  NOCOPY  tlgSAPxPSIPrj.TZSOISchedule
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'fillSORcvSOIScheduleChar';
+  vCntSOIS           NUMBER := 0;  -- SOIScheduleChar Counter
+
+BEGIN
+
+  vCntSOIS := pio_SOISchedule.SOIScheduleChar.COUNT + 1;
+  pio_SOISchedule.SOIScheduleChar(vCntSOIS).VBELN  := pi_OrderNum;
+  pio_SOISchedule.SOIScheduleChar(vCntSOIS).POSNR  := pi_POSNR;
+  pio_SOISchedule.SOIScheduleChar(vCntSOIS).UPOSNR := pi_UPOSNR;
+  pio_SOISchedule.SOIScheduleChar(vCntSOIS).ATNAM  := pi_SOISChar.CharName;
+  pio_SOISchedule.SOIScheduleChar(vCntSOIS).ATWRT  := pi_SOISChar.CValue;
+  pio_SOISchedule.SOIScheduleChar(vCntSOIS).ATNUM  := pi_SOISChar.NValue;
+  pio_SOISchedule.SOIScheduleChar(vCntSOIS).UNIT   := pi_SOISChar.Unit;
+
+END fillSORcvSOIScheduleChar;--===============================================
+
+-- ===========================================================================
+--
+-- PROCEDURE:   fillSORcvChar
+--
+-- DESCRIPTION: fill the characteristics for SO, SOI or SOI Schedule in SalesOrdRcv.
+--
+-- HISTORY:     parul 2020-01-09 created
+--
+-- @param pi_OrderNum       order number of the PO
+-- @param pi_PosNr          sales order item number
+-- @param pi_UPosNr         sales order item schedule number
+-- @param pi_tSORcvChar     sales order rcv characteristics
+-- @param pi_Struct2Fill    flag if structured should be filled
+-- @param pio_SalesOrdRcv   adapted message
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE fillSORcvChar (
+  pi_OrderNum         IN              VARCHAR2,
+  pi_PosNr            IN              VARCHAR2 := NULL,
+  pi_UPosNr           IN              VARCHAR2 := NULL,
+  pi_tSORcvChar       IN              tstDataGenSAP.TypTabChar := tstDataGenSAP.TypTabChar(),
+  pi_Struct2Fill      IN              VARCHAR2, --- SO, SOI, SOIS(SOISchedule)
+  pio_SalesOrdRcv     IN OUT  NOCOPY  tlgSAPxPSIPrj.TSalesOrdRcv
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'fillSORcvChar';
+  vCnt1              NUMBER := 0;  -- SO Index
+  vCnt2              NUMBER := 0;  -- SOI Index
+  vCnt3              NUMBER := 0;  -- SOISchedule Index
+  vCntSO             NUMBER := 0;  -- SOChar Counter
+  vCntSOI            NUMBER := 0;  -- SOIChar Counter
+  vCntSOIS           NUMBER := 0;  -- SOIScheduleChar Counter
+
+BEGIN
+
+  IF pi_tSORcvChar IS NULL THEN
+    RETURN;
+  END IF;
+
+  FOR vi IN 1.. pio_SalesOrdRcv.SalesOrder.COUNT
+  LOOP
+    vCnt1 := vi;
+
+    IF pio_SalesOrdRcv.SalesOrder(vi).VBELN = pi_OrderNum
+    THEN
+      EXIT;
+    END IF;
+
+  END LOOP; -- Find the SO index
+
+  FOR vi IN 1.. pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem.COUNT
+  LOOP
+    vCnt2 := vi;
+
+    IF pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vi).VBELN = pi_OrderNum AND
+       pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vi).POSNR = pi_POSNR
+    THEN
+      EXIT;
+    END IF; -- Find the SOI index
+
+  END LOOP;
+
+  FOR vi IN 1.. pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vCnt2).SOISchedule.COUNT
+  LOOP
+    vCnt3 := vi;
+
+    IF pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vCnt2).SOISchedule(vi).VBELN = pi_OrderNum AND
+       pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vCnt2).SOISchedule(vi).POSNR = pi_POSNR AND
+       pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vCnt2).SOISchedule(vi).UPOSNR = pi_UPOSNR
+    THEN
+      EXIT;
+    END IF;
+
+  END LOOP; -- Find the SOISchedule index
+
+  IF pi_Struct2Fill = 'SO'
+  THEN
+    FOR vi IN 1..pi_tSORcvChar.COUNT LOOP
+      fillSORcvSalesOrdChar (
+        pi_OrderNum    => pi_OrderNum,
+        pi_SOChar      => pi_tSORcvChar(vi),
+        pio_SalesOrder => pio_SalesOrdRcv.SalesOrder(vCnt1)
+      );
+    END LOOP;
+  END IF;
+
+  IF pi_Struct2Fill = 'SOI'
+  THEN
+
+    FOR vi IN 1..pi_tSORcvChar.COUNT LOOP
+      fillSORcvSalesOrdItemChars (
+        pi_OrderNum      => pi_OrderNum,
+        pi_PosNr         => pi_POSNR,
+        pi_SOIChar       => pi_tSORcvChar(vi) ,
+        pio_SalesOrdItem => pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vCnt2)
+      );
+
+    END LOOP;
+  END IF;
+
+  IF pi_Struct2Fill = 'SOIS'
+  THEN
+
+    FOR vi IN 1..pi_tSORcvChar.COUNT LOOP
+      fillSORcvSOIScheduleChar (
+        pi_OrderNum     => pi_OrderNum,
+        pi_PosNr        => pi_POSNR,
+        pi_UPosNr       => pi_UPOSNR,
+        pi_SOISChar     => pi_tSORcvChar(vi)    ,
+        pio_SOISchedule => pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vCnt2).SOISchedule(vCnt3)
+      );
+    END LOOP;
+  END IF;
+
+END fillSORcvChar;--==========================================================
+
+-- ===========================================================================
+--
+-- PROCEDURE:   fillSORcvSalesOrdText
+--
+-- DESCRIPTION: fill the Text for Sales order in SalesOrdRcv.
+--
+-- HISTORY:     parul 2020-01-09 created
+--
+-- @param pi_OrderNum       order number of the PO
+-- @param pio_SalesOrder    adapted message part
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE fillSORcvSalesOrdText (
+  pi_OrderNum         IN              VARCHAR2,
+  pio_SalesOrder      IN OUT  NOCOPY  tlgSAPxPSIPrj.TZSalesOrder
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'fillSORcvSalesOrdText';
+  vCnt1              NUMBER := 0;  -- SO Index
+  vCnt2              NUMBER := 0;  -- SOI Index
+  vCnt3              NUMBER := 0;  -- SOISchedule Index
+  vCntSO             NUMBER := 0;  -- SOChar Counter
+  vCntSOI            NUMBER := 0;  -- SOIChar Counter
+  vCntSOIS           NUMBER := 0;  -- SOIScheduleChar Counter
+
+BEGIN
+
+  vCntSO := pio_SalesOrder.SalesOrdText.COUNT + 1;
+
+  pio_SalesOrder.SalesOrdText(vCntSO).VBELN        := pi_OrderNum;
+  pio_SalesOrder.SalesOrdText(vCntSO).TEXTOBJECT   := 'DEMANDTEXT';
+  pio_SalesOrder.SalesOrdText(vCntSO).TEXTNAME     := 'Demand Test Text';
+  pio_SalesOrder.SalesOrdText(vCntSO).TEXTID       := 'TXTDEMAND'||vCntSO;
+  pio_SalesOrder.SalesOrdText(vCntSO).TEXTLANGUAGE := 'en';
+  pio_SalesOrder.SalesOrdText(vCntSO).TEXTFORMAT   := 'TXT';
+  pio_SalesOrder.SalesOrdText(vCntSO).TEXTLINE     := 'Generated test text line '||vCntSO||' for sales order text';
+
+END fillSORcvSalesOrdText;--==================================================
+
+-- ===========================================================================
+--
+-- PROCEDURE:   fillSORcvSOIText
+--
+-- DESCRIPTION: fill the text for Sales order Item in SalesOrdRcv.
+--
+-- HISTORY:     parul 2020-01-09 created
+--
+-- @param pi_OrderNum       order number of the PO
+-- @param pi_PosNr          order item position number
+-- @param pio_SalesOrdItem  adapted message part
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE fillSORcvSOIText (
+  pi_OrderNum         IN              VARCHAR2,
+  pi_PosNr            IN              VARCHAR2,
+  pio_SalesOrdItem    IN OUT  NOCOPY  tlgSAPxPSIPrj.TZSalesOrdItem
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'fillSORcvSOIText';
+  vCntSOI            NUMBER := 0;  -- SOIChar Counter
+
+BEGIN
+
+  vCntSOI := pio_SalesOrdItem.SOIText.COUNT + 1;
+
+  pio_SalesOrdItem.SOIText(vCntSOI).VBELN        := pi_OrderNum;
+  pio_SalesOrdItem.SOIText(vCntSOI).POSNR        := pi_POSNR;
+  pio_SalesOrdItem.SOIText(vCntSOI).TEXTOBJECT   := 'TAPTEXT';
+  pio_SalesOrdItem.SOIText(vCntSOI).TEXTNAME     := 'TAP Test Text';
+  pio_SalesOrdItem.SOIText(vCntSOI).TEXTID       := 'TxtTAP'||vCntSOI;
+  pio_SalesOrdItem.SOIText(vCntSOI).TEXTLANGUAGE := 'en';
+  pio_SalesOrdItem.SOIText(vCntSOI).TEXTFORMAT   := 'TXT';
+  pio_SalesOrdItem.SOIText(vCntSOI).TEXTLINE     := 'Generated test text line '||vCntSOI||' for sales order item text';
+
+END fillSORcvSOIText;--=======================================================
+
+-- ===========================================================================
+--
+-- PROCEDURE:   fillSORcvSOIScheduleText
+--
+-- DESCRIPTION: fill the text for Sales order Item Schedule in SalesOrdRcv.
+--
+-- HISTORY:     parul 2020-01-09 created
+--
+-- @param pi_OrderNum       order number of the PO
+-- @param pi_PosNr          order item position number
+-- @param pi_UPosNr         order item position schedule
+-- @param pio_SOISchedule   adapted message part
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE fillSORcvSOIScheduleText (
+  pi_OrderNum         IN              VARCHAR2,
+  pi_PosNr            IN              VARCHAR2,
+  pi_UPosNr           IN              VARCHAR2,
+  pio_SOISchedule     IN OUT  NOCOPY  tlgSAPxPSIPrj.TZSOISchedule
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'fillSORcvSOIScheduleText';
+  vCntSOIS           NUMBER := 0;  -- SOIScheduleChar Counter
+
+BEGIN
+
+  vCntSOIS := pio_SOISchedule.SOIScheduleText.COUNT + 1;
+
+  pio_SOISchedule.SOIScheduleText(vCntSOIS).VBELN         := pi_OrderNum;
+  pio_SOISchedule.SOIScheduleText(vCntSOIS).POSNR         := pi_POSNR;
+  pio_SOISchedule.SOIScheduleText(vCntSOIS).UPOSNR        := pi_UPOSNR;
+  pio_SOISchedule.SOIScheduleText(vCntSOIS).TEXTOBJECT    := 'TAUPTEXT'  ;
+  pio_SOISchedule.SOIScheduleText(vCntSOIS).TEXTNAME      := 'TAUP Test Text';
+  pio_SOISchedule.SOIScheduleText(vCntSOIS).TEXTID        := 'TxtTAUP'||vCntSOIS;
+  pio_SOISchedule.SOIScheduleText(vCntSOIS).TEXTLANGUAGE  := 'en';
+  pio_SOISchedule.SOIScheduleText(vCntSOIS).TEXTFORMAT    := 'TXT';
+  pio_SOISchedule.SOIScheduleText(vCntSOIS).TEXTLINE      := 'Generated test text line '||vCntSOIS||' for sales order item schedule text';
+
+END fillSORcvSOIScheduleText;--===============================================
+
+-- ===========================================================================
+--
+-- PROCEDURE:   fillSORcvText
+--
+-- DESCRIPTION: fill the text for SO, SOI or SOI Schedule.
+--
+-- HISTORY:     parul 2020-01-09 created
+--
+-- @param pi_OrderNum       order number of the PO
+-- @param pi_PosNr          order item position number
+-- @param pi_UPosNr         order item position schedule
+-- @param pi_Struct2Fill    determines which structure should be filled
+-- @param pio_SalesOrdRcv   adapted message
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE fillSORcvText (
+  pi_OrderNum         IN              VARCHAR2,
+  pi_PosNr            IN              VARCHAR2 := NULL,
+  pi_UPosNr           IN              VARCHAR2 := NULL,
+  pi_Struct2Fill      IN              VARCHAR2, --- SO, SOI, SOIS(SOISchedule)
+  pio_SalesOrdRcv     IN OUT  NOCOPY  tlgSAPxPSIPrj.TSalesOrdRcv
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'fillSORcvText';
+  vCnt1              NUMBER := 0;  -- SO Index
+  vCnt2              NUMBER := 0;  -- SOI Index
+  vCnt3              NUMBER := 0;  -- SOISchedule Index
+  vCntSO             NUMBER := 0;  -- SOChar Counter
+  vCntSOI            NUMBER := 0;  -- SOIChar Counter
+  vCntSOIS           NUMBER := 0;  -- SOIScheduleChar Counter
+
+BEGIN
+
+  FOR vi IN 1.. pio_SalesOrdRcv.SalesOrder.COUNT
+  LOOP
+    vCnt1 := vi;
+
+    IF pio_SalesOrdRcv.SalesOrder(vi).VBELN = pi_OrderNum
+    THEN
+      EXIT;
+    END IF;
+
+  END LOOP; -- Find the SO index
+
+  FOR vi IN 1.. pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem.COUNT
+  LOOP
+    vCnt2 := vi;
+
+    IF pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vi).VBELN = pi_OrderNum AND
+       pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vi).POSNR = pi_POSNR
+    THEN
+      EXIT;
+    END IF; -- Find the SOI index
+
+  END LOOP;
+
+  FOR vi IN 1.. pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vCnt2).SOISchedule.COUNT
+  LOOP
+    vCnt3 := vi;
+
+    IF pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vCnt2).SOISchedule(vi).VBELN = pi_OrderNum AND
+       pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vCnt2).SOISchedule(vi).POSNR = pi_POSNR AND
+       pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vCnt2).SOISchedule(vi).UPOSNR = pi_UPOSNR
+    THEN
+      EXIT;
+    END IF;
+
+  END LOOP; -- Find the SOISchedule index
+
+  IF pi_Struct2Fill = 'SO'
+  THEN
+
+    fillSORcvSalesOrdText (
+      pi_OrderNum       => pi_OrderNum,
+      pio_SalesOrder    => pio_SalesOrdRcv.SalesOrder(vCnt1)
+    );
+
+  END IF;
+
+  IF pi_Struct2Fill = 'SOI'
+  THEN
+
+    fillSORcvSOIText (
+      pi_OrderNum       => pi_OrderNum,
+      pi_PosNr          => pi_POSNR,
+      pio_SalesOrdItem  => pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vCnt2)
+    );
+ END IF;
+
+  IF pi_Struct2Fill = 'SOIS'
+  THEN
+
+    fillSORcvSOIScheduleText (
+      pi_OrderNum     => pi_OrderNum,
+      pi_PosNr        => pi_POSNR,
+      pi_UPosNr       => pi_UPOSNR,
+      pio_SOISchedule => pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vCnt2).SOISchedule(vCnt3)
+    );
+
+  END IF;
+
+END fillSORcvText;--==========================================================
+
+-- ===========================================================================
+--
+-- PROCEDURE:   initSORcvSOISchedule
+--
+-- DESCRIPTION: Initialize the SalesOrdRcv message structure for SOISchedule .
+--
+-- HISTORY:     parul 2020-01-09 created
+--
+-- @param pi_OrderNum       order number
+-- @param pi_PosNr          order item position number
+-- @param pi_NrSOIS         sales order item schedule number
+-- @param pio_SalesOrdRcv   adapted message
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE initSORcvSOISchedule (
+  pi_OrderNum         IN              VARCHAR2 ,
+  pi_PosNr            IN              VARCHAR2 ,
+  pi_NrSOIS           IN              NUMBER := 2,
+  pio_SalesOrdRcv     IN OUT  NOCOPY  tlgSAPxPSIPrj.TSalesOrdRcv
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'initSORcvSOISchedule';
+  vCnt              NUMBER := 0;  -- SO Index
+  vCnt1             NUMBER := 0;  -- SOI Index
+  vCnt2             NUMBER := 0;  -- SOISchedule Index
+  vWeight           NUMBER := 111;
+BEGIN
+
+  FOR vi IN 1.. pio_SalesOrdRcv.SalesOrder.COUNT
+  LOOP
+    vCnt := vi;
+
+    IF pio_SalesOrdRcv.SalesOrder(vi).VBELN = pi_OrderNum
+    THEN
+      EXIT;
+    END IF;
+
+  END LOOP; -- Find the SO index
+
+  FOR vi IN 1.. pio_SalesOrdRcv.SalesOrder(vCnt).SalesOrdItem.COUNT
+  LOOP
+    vCnt1 := vi;
+
+    IF pio_SalesOrdRcv.SalesOrder(vCnt).SalesOrdItem(vi).VBELN = pi_OrderNum AND
+       pio_SalesOrdRcv.SalesOrder(vCnt).SalesOrdItem(vi).POSNR = pi_POSNR
+    THEN
+      EXIT;
+    END IF;
+
+  END LOOP; -- Find the SOI index
+
+  FOR vi IN 1..pi_NrSOIS LOOP
+    vCnt2 := pio_SalesOrdRcv.SalesOrder(vCnt).SalesOrdItem(vCnt1).SOISchedule.COUNT + 1;
+    pio_SalesOrdRcv.SalesOrder(vCnt).SalesOrdItem(vCnt1).SOISchedule(vCnt2).VBELN     :=   pi_OrderNum;
+    pio_SalesOrdRcv.SalesOrder(vCnt).SalesOrdItem(vCnt1).SOISchedule(vCnt2).POSNR     :=   pi_PosNr;
+    pio_SalesOrdRcv.SalesOrder(vCnt).SalesOrdItem(vCnt1).SOISchedule(vCnt2).UPOSNR    :=   vCnt2 ;
+    pio_SalesOrdRcv.SalesOrder(vCnt).SalesOrdItem(vCnt1).SOISchedule(vCnt2).EDATU     :=   TO_CHAR(SYSDATE +  10 ,'YYYY-MM-DD');
+    pio_SalesOrdRcv.SalesOrder(vCnt).SalesOrdItem(vCnt1).SOISchedule(vCnt2).WMENG     :=   vWeight;
+  END LOOP;
+
+END initSORcvSOISchedule; -- =================================================
+
+-- ===========================================================================
+--
+-- PROCEDURE:   fillSORcvSOIAnalysisElem
+--
+-- DESCRIPTION: fill the given analysis element for SOI in SalesOrdRcv.
+--
+-- HISTORY:     parul 2020-01-09 created
+--
+-- @param pi_OrderNum       order number of the PO
+-- @param pi_PosNr          order item position number
+-- @param pi_AnaElem        analysis element
+-- @param pio_SalesOrdRcv   adapted message
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE fillSORcvSOIAnalysisElem (
+  pi_OrderNum         IN              VARCHAR2,
+  pi_PosNr            IN              VARCHAR2 := NULL,
+  pi_AnaElem          IN              VARCHAR2 := 'C',
+  pio_SalesOrdRcv     IN OUT  NOCOPY  tlgSAPxPSIPrj.TSalesOrdRcv
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'fillSORcvSOIAnalysisElem';
+  vCnt1              NUMBER := 0;  -- SO Index
+  vCnt2              NUMBER := 0;  -- SOI Index
+  vCntSOIA           NUMBER := 0;  -- SOIAnalysis Counter
+
+BEGIN
+
+  FOR vi IN 1.. pio_SalesOrdRcv.SalesOrder.COUNT
+  LOOP
+    vCnt1 := vi;
+
+    IF pio_SalesOrdRcv.SalesOrder(vi).VBELN = pi_OrderNum
+    THEN
+      EXIT;
+    END IF;
+
+  END LOOP; -- Find the SO index
+
+  FOR vi IN 1.. pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem.COUNT
+  LOOP
+    vCnt2 := vi;
+
+    IF pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vi).VBELN = pi_OrderNum AND
+       pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vi).POSNR = pi_POSNR
+    THEN
+      EXIT;
+    END IF; -- Find the SOI index
+
+  END LOOP;
+
+  vCntSOIA := pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vCnt2).SOIAnalysisElem.COUNT + 1;
+
+  pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vCnt2).SOIAnalysisElem(vCntSOIA).VBELN     := pi_OrderNum;
+  pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vCnt2).SOIAnalysisElem(vCntSOIA).POSNR     := pi_POSNR;
+  pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vCnt2).SOIAnalysisElem(vCntSOIA).QUALIFIER := 'STD'  ;
+  pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vCnt2).SOIAnalysisElem(vCntSOIA).vElement  := pi_AnaElem;
+  pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vCnt2).SOIAnalysisElem(vCntSOIA).VALMAX    := NULL;
+  pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vCnt2).SOIAnalysisElem(vCntSOIA).VALAIM    := round (dbms_random.value(0, 1),2);
+  pio_SalesOrdRcv.SalesOrder(vCnt1).SalesOrdItem(vCnt2).SOIAnalysisElem(vCntSOIA).VALMIN    := NULL;
+
+END fillSORcvSOIAnalysisElem;--===============================================
+
+-- ===========================================================================
+--
+-- PROCEDURE:   calcCounters4SORcv
+--
+-- DESCRIPTION: Calculate all the counters based on the data in the message structure for SalesOrdRcv.
+--
+-- HISTORY:     parul 2020-01-09 created
+--
+-- @param pio_SalesOrdRcv   adapted message
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE calcCounters4SORcv (
+  pio_SalesOrdRcv     IN OUT  NOCOPY  tlgSAPxPSIPrj.TSalesOrdRcv
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'calcCounters4SORcv';
+BEGIN
+
+  pio_SalesOrdRcv.CountSalesOrder := pio_SalesOrdRcv.SalesOrder.count;
+
+  FOR vi IN 1.. pio_SalesOrdRcv.SalesOrder.COUNT
+  LOOP
+
+    pio_SalesOrdRcv.SalesOrder(vi).CountSalesOrdItem  := pio_SalesOrdRcv.SalesOrder(vi).SalesOrdItem.count ;
+    pio_SalesOrdRcv.SalesOrder(vi).CountSalesOrdChar  := pio_SalesOrdRcv.SalesOrder(vi).SalesOrdChar.count ;
+    pio_SalesOrdRcv.SalesOrder(vi).CountSalesOrdText  := pio_SalesOrdRcv.SalesOrder(vi).SalesOrdText.count ;
+
+    FOR vj IN 1.. pio_SalesOrdRcv.SalesOrder(vi).SalesOrdItem.COUNT
+    LOOP
+
+      pio_SalesOrdRcv.SalesOrder(vi).SalesOrdItem(vj).CountSalesOrdItemChars := pio_SalesOrdRcv.SalesOrder(vi).SalesOrdItem(vj).SalesOrdItemChars.count;
+      pio_SalesOrdRcv.SalesOrder(vi).SalesOrdItem(vj).CountSOIMechanProp     := pio_SalesOrdRcv.SalesOrder(vi).SalesOrdItem(vj).SOIMechanProp.count;
+      pio_SalesOrdRcv.SalesOrder(vi).SalesOrdItem(vj).CountSOIAnalysisElem   := pio_SalesOrdRcv.SalesOrder(vi).SalesOrdItem(vj).SOIAnalysisElem.count;
+      pio_SalesOrdRcv.SalesOrder(vi).SalesOrdItem(vj).CountSOISchedule       := pio_SalesOrdRcv.SalesOrder(vi).SalesOrdItem(vj).SOISchedule.count;
+      pio_SalesOrdRcv.SalesOrder(vi).SalesOrdItem(vj).CountSOIText           := pio_SalesOrdRcv.SalesOrder(vi).SalesOrdItem(vj).SOIText.count;
+
+      FOR vk IN 1.. pio_SalesOrdRcv.SalesOrder(vi).SalesOrdItem(vj).SOISchedule.COUNT
+      LOOP
+
+        pio_SalesOrdRcv.SalesOrder(vi).SalesOrdItem(vj).SOISchedule(vk).CountSOIScheduleChar := pio_SalesOrdRcv.SalesOrder(vi).SalesOrdItem(vj).SOISchedule(vk).SOIScheduleChar.count;
+        pio_SalesOrdRcv.SalesOrder(vi).SalesOrdItem(vj).SOISchedule(vk).CountSOIScheduleText := pio_SalesOrdRcv.SalesOrder(vi).SalesOrdItem(vj).SOISchedule(vk).SOIScheduleText.count;
+      END LOOP;
+    END LOOP;
+  END LOOP;
+
+
+END CalcCounters4SORcv; -- ===================================================
+
+
+-- ===========================================================================
+END tstHlpFillMsgRcvSAP;
+

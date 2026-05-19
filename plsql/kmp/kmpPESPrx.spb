@@ -1,0 +1,1773 @@
+CREATE OR REPLACE PACKAGE BODY 
+-- last update $Author: vishal.panwar $ $Date:: 2025-10-15 11:12:51 +0530 #$ $Revision: 29122 $
+kmpPESPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     kmpPESPrx
+--
+-- DESCRIPTION: General purpose PES functionalities
+--
+-- HISTORY:     adi 2023-09-24 created
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME                CONSTANT gloLog.typLocation           := 'kmpPESPrx.';
+POCHAR_CP_PACKCD        CONSTANT POCHAR.CHARNAME%TYPE         := 'CP_PACKCD';
+POCHAR_TP_PACKCD        CONSTANT POCHAR.CHARNAME%TYPE         := 'TP_PACKCD'; 
+POSTEPCHAR_CODE_OF_OIL  CONSTANT POSTEPCHAR.CHARNAME%TYPE     := 'CODE_OF_OIL';
+
+SENDER_CSP              CONSTANT VARCHAR2(10)                 := 'CSP';
+SENDER_PKL              CONSTANT VARCHAR2(10)                 := 'PKL';
+
+TENSION_LEVEL_DEFECT    CONSTANT VLFEHLERTYP.FEHLERTYP%TYPE   := '6A00';
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+
+-- =========================================================================
+--
+-- FUNCTION:    L_getPPAR
+--
+-- DESCRIPTION: maps an PPAR to a attribute
+--
+-- =========================================================================
+FUNCTION L_getPPAR(
+  pi_Parameter  IN VARCHAR2,
+  pi_TPPar      IN TYPTPPAR := kmpDDGTOMapCtx.tgPPAR
+)
+RETURN TYPRPPAR
+IS
+  vPPAR TYPRPPAR;
+BEGIN
+  FOR vIdx IN 1..pi_TPPar.count()
+  LOOP
+    vPPar := pi_TPPar(vIdx);
+    IF (vPPar.Parameter = pi_Parameter) THEN
+      RETURN vPPar;
+    END IF;
+  END LOOP;
+
+  RETURN TYPRPPAR();
+END L_getPPAR;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_addMatToSchedule
+--
+-- DESCRIPTION: If input coil is in PGZ and output is not in PGZA then add it.
+--
+-- =========================================================================
+PROCEDURE L_addMatToSchedule (
+  pi_InputMEID            IN     MAT.ME_ID%TYPE,
+  pi_OutputMEID           IN     MAT.ME_ID%TYPE,
+  pio_EK               IN OUT gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION CONSTANT gloLog.typLOCATION := PACKNAME||'L_addMatToSchedule';
+
+  vChanged          BOOLEAN;
+  vPgzaDest         typROPLPGZAKey;
+  vPgzaData         typTGtoAttr;
+  vPGZAExists       BOOLEAN := FALSE;  
+  vLastPGZA         PGZA%ROWTYPE;
+  vPGZA_L           entSEMDef.typPGZA_L;
+  vUnfinishedCoils  INTEGER;
+BEGIN
+
+  gloLogPrj.tracein('pi_InputMEID<'   ||pi_InputMEID  ||'>'  ||
+                    ', pi_OutputMEID<' ||pi_OutputMEID  ||'>', LOCATION);
+
+  -- If produced coil is not in the schedule then add it
+  FOR VPGZ IN (SELECT PGZ.* FROM PGZ 
+                        JOIN PG ON PGZ.PG_ID = PG.PG_ID
+                       WHERE PG.P_STATUS IN (entPG.P_STATUS_ACTIVATED, entPG.P_STATUS_PROCESSING)
+                         AND PG.SYS_KZ = gloDef.SYS_KZ_AKTIV
+                         AND PGZ.ME_ID = pi_InputMEID)
+  LOOP
+    FOR VPGZA IN (SELECT * FROM PGZA 
+                   WHERE PG_ID = vPGZ.PG_ID 
+                     AND LFD_ZEILE = vPGZ.LFD_ZEILE
+                     AND LFD_ZEILE_SUB = vPGZ.LFD_ZEILE_SUB
+                ORDER BY LFD_NR_PGZA)
+    LOOP
+
+      vLastPGZA := VPGZA;
+
+      IF vPGZA.ME_ID = pi_OutputMEID THEN
+        vPGZAExists := TRUE;
+        EXIT;
+      END IF;
+    END LOOP;
+
+    IF NOT vPGZAExists THEN
+
+      vLastPGZA.LFD_NR_PGZA := vLastPGZA.LFD_NR_PGZA + 1;
+      vLastPGZA.ME_ID       := pi_OutputMEID;
+      vLastPGZA.P_STATUS    := ENTPGZ.P_STATUS_FINISHED;
+      
+      vPGZA_L(1) := vLastPGZA;
+
+      gloLogPrj.traceout('Insert PGZA for PG_ID<'||vLastPGZA.ME_ID||'> ME_ID<'||vLastPGZA.ME_ID||'>', LOCATION);
+
+      entSEMPgz.InsertPGZA (
+        pi_PGZA_L             => vPGZA_L,
+        pi_PG_ID_DEST         => vLastPGZA.PG_ID,
+        pi_LFD_ZEILE_DEST     => vLastPGZA.LFD_ZEILE,
+        pi_LFD_ZEILE_SUB_DEST => vLastPGZA.LFD_ZEILE_SUB,
+        pi_LFD_NR_PGZA_DEST   => vLastPGZA.LFD_NR_PGZA
+      );
+
+    END IF;
+
+    vChanged := kmpSEMPG.CalcPGRowStatus(VPGZ, PI_IncludingOrderRow => TRUE);
+
+      -- Close Heats where all Slabs/Coils have been produced.
+    SELECT COUNT(*) INTO vUnfinishedCoils 
+     FROM PGZ 
+    WHERE PG_ID     = VPGZ.PG_ID
+      AND LFD_ZEILE = VPGZ.LFD_ZEILE
+      AND PGZTYP    = entPGZ.PGZTYP_MATERIAL
+      AND P_STATUS NOT IN (entPGZ.P_STATUS_FINISHED, entPGZ.P_STATUS_CANCELED);
+
+    IF vUnfinishedCoils = 0 THEN
+      FOR VHeat IN (SELECT * FROM XHEAT 
+                     WHERE PG_ID = VPGZ.PG_ID AND LFD_ZEILE = VPGZ.LFD_ZEILE AND NVL(STATUS,'-') <> gloDefPrx.HEATSTATUS_CLOSED)
+      LOOP
+        KmpPesPrx.closeHeat (pio_Heat => vHeat, pio_EK   => pio_EK);
+      END LOOP;
+    END IF;
+    
+  END LOOP;
+
+END L_addMatToSchedule;
+-- ===========================================================================
+--
+-- FUNCTION:    L_getErpMaterialNr
+--
+-- DESCRIPTION: Function to retrieve using rules defined in MESSE-366
+--
+-- ===========================================================================
+FUNCTION L_getErpMaterialNr (
+  pi_Line                   IN      ANLAGE.ANLAGE%TYPE,
+  pi_POStep                 IN      FAG.AGTYP%TYPE,
+  pi_ErpMaterialNrParent    IN      MAT.ERPMATERIALNR%TYPE DEFAULT NULL
+  )
+RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_getErpMaterialNr';
+  vErpMaterialNr      MAT.ERPMATERIALNR%TYPE;
+BEGIN
+  gloLogPrj.traceIn(pi_Line || '/' || pi_POStep, LOCATION);
+
+  CASE
+    WHEN  pi_Line = entAnlagePrx.LINE_SE_HR_HRM1 AND pi_POStep = entAgStammdatenPrx.POSTEPTYPE_HR   THEN vErpMaterialNr := gloDefPrx.HR_MATERIAL;
+    WHEN  pi_Line = entAnlagePrx.LINE_EXT_AMDSPL AND pi_POStep = entAgStammdatenPrx.POSTEPTYPE_PL   THEN vErpMaterialNr := gloDefPrx.PICKLED_MATERIAL;
+    WHEN  pi_Line = entAnlagePrx.LINE_SE_CR_PCL1 AND pi_POStep = entAgStammdatenPrx.POSTEPTYPE_PL   THEN vErpMaterialNr := gloDefPrx.PICKLED_MATERIAL;
+    WHEN  pi_Line = entAnlagePrx.LINE_SE_CR_PCL1 AND pi_POStep = entAgStammdatenPrx.POSTEPTYPE_TL   THEN vErpMaterialNr := pi_ErpMaterialNrParent;
+    WHEN  pi_Line = entAnlagePrx.LINE_EXT_SECOR  AND pi_POStep = entAgStammdatenPrx.POSTEPTYPE_REP  THEN vErpMaterialNr := pi_ErpMaterialNrParent;
+    WHEN  pi_Line = entAnlagePrx.LINE_EXT_AMDSRP AND pi_POStep = entAgStammdatenPrx.POSTEPTYPE_REP  THEN vErpMaterialNr := pi_ErpMaterialNrParent;
+    WHEN  pi_Line = entAnlagePrx.LINE_EXT_AMDSPL AND pi_POStep = entAgStammdatenPrx.POSTEPTYPE_REP  THEN vErpMaterialNr := pi_ErpMaterialNrParent;
+    WHEN  pi_Line = entAnlagePrx.LINE_SE_WH_WHS  AND pi_POStep = entAgStammdatenPrx.POSTEPTYPE_REP  THEN vErpMaterialNr := pi_ErpMaterialNrParent;
+    WHEN  pi_Line = entAnlagePrx.LINE_SE_CR_PCL1 AND pi_POStep = entAgStammdatenPrx.POSTEPTYPE_REP  THEN vErpMaterialNr := pi_ErpMaterialNrParent;
+    WHEN  pi_Line = entAnlagePrx.LINE_SE_RP_PAL  AND pi_POStep = entAgStammdatenPrx.POSTEPTYPE_PAC  THEN vErpMaterialNr := pi_ErpMaterialNrParent;
+    ELSE vErpMaterialNr := NULL;
+  END CASE;
+
+  gloLogPrj.traceOut(vErpMaterialNr, LOCATION);
+  RETURN vErpMaterialNr;
+END L_getErpMaterialNr;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getPackingCode
+--
+-- DESCRIPTION: Returns the packing details
+-- HISTORY:     vp  12-09-2025, Need to chage TP_XXX parameters for CP_XXX
+--
+-- ===========================================================================
+FUNCTION getPackingCode (
+  pi_FA_NR         IN  FAU.FA_NR%TYPE,
+  pi_Thickness     IN  FAG.OUTTHICKNESSTGT%TYPE,
+  pi_RAISE         IN  BOOLEAN := FALSE
+  ) RETURN xpackingcode%ROWTYPE
+IS
+  LOCATION            CONSTANT gloLog.typLocation := PACKNAME||'getPackingCode';
+  vPackingCode        VARCHAR2(10);
+BEGIN
+
+  vPackingCode := NVL(kmpCharAuxPrx.getPoCharCValue(pi_fa_nr, POCHAR_CP_PACKCD),kmpCharAuxPrx.getPoCharCValue(pi_fa_nr, POCHAR_TP_PACKCD));  --MESSE-811
+
+
+  IF vPackingCode IS NULL THEN
+    IF pi_RAISE THEN
+      gloErr4PRJMD.raiseNoPackingCodeFoundForPO(pi_FA_NR);
+    ELSE
+      RETURN NULL;
+    END IF;
+  END IF;
+
+  FOR vXPackingCode IN (SELECT * FROM XPACKINGCODE WHERE PACKINGCODE = vPackingCode)
+  LOOP
+    IF NVL(vXPackingCode.IND_COMPA,0) = 0 THEN
+      RETURN vXPackingCode;
+   
+    ELSIF vXPackingCode.IND_COMPA = 1  AND pi_Thickness > vXPackingCode.ESPESOR THEN
+      RETURN vXPackingCode;      
+   
+    ELSIF vXPackingCode.IND_COMPA = 2  AND pi_Thickness >= vXPackingCode.ESPESOR THEN
+      RETURN vXPackingCode;      
+   
+    ELSIF vXPackingCode.IND_COMPA = 3  AND pi_Thickness < vXPackingCode.ESPESOR THEN
+      RETURN vXPackingCode;      
+   
+    ELSIF vXPackingCode.IND_COMPA = 4  AND pi_Thickness <= vXPackingCode.ESPESOR THEN
+      RETURN vXPackingCode;      
+   
+    END IF;
+  END LOOP;
+
+  IF PI_RAISE THEN
+    gloErr4PRJMD.raisePackingWeightNotFound(vPackingCode);
+  END IF;
+
+END getPackingCode;
+-- ===========================================================================
+--
+-- PROCEDURE:    L_inheritTestLots
+--
+-- DESCRIPTION:  Searchs for parent test lots and adds child to them.
+--
+-- HISTORY:      calvarez 2024-10-25 created
+--
+-- ===========================================================================
+PROCEDURE L_inheritTestLots(
+  pi_MatPrjRecIn        IN      gloDefPrj.typMatPrjRec,
+  pi_MatPrjRecOut       IN      gloDefPrj.typMatPrjRec
+)
+IS
+  LOCATION  CONSTANT  gloLog.typLocation := PACKNAME||'L_inheritTestLots';
+  vQTag               MG_NODE.QTAG%TYPE;
+  vTestLotSerNo       QMTESTLOT.SERNO%TYPE;
+BEGIN
+gloLogPrj.traceIn('ME_ID: '|| pi_MatPrjRecOut.vMat.ME_ID, LOCATION);
+
+  FOR TL IN (SELECT DISTINCT QTL.TESTINSTRUCTIONID 
+            FROM QMTESTLOT QTL, INSPECTIONLOT IL, TESTINSTRUCTIONHEAD TH, QMOPERATION QMO
+            WHERE QTL.INSPECTIONLOTID = IL.INSPECTIONLOTID
+            AND QTL.TESTINSTRUCTIONID = TH.TESTINSTRUCTIONID
+            AND TH.QMOPERATION = QMO.OPERATIONNUMBER
+            AND IL.INSPECLOTTYPE = entInspectionLotPES.ILOTTYPE_TEST
+            AND QMO.INSTRTYPE = 'SAMPLE'
+            AND QTL.MATID = pi_MatPrjRecIn.vMat.ME_ID
+            AND QTL.SYS_KZ = gloDef.SYS_KZ_AKTIV) LOOP
+    -- check, if material is already added to test lot. If so, do nothing.
+    vTestLotSerNo := kmpTestInstructionPES.findMaterialInTestLot(
+                          pi_MatRefType => gloDefQM.REFTYPE_MAT,
+                          pi_MatID      => pi_MatPrjRecOut.vMat.ME_ID,
+                          pi_TInstrID   => TL.TESTINSTRUCTIONID);
+
+    IF vTestLotSerNo IS NULL THEN      
+      -- get QTag of material
+      vQTag := kmpQTAGQM.getQTag2Matref(gloDefQM.REFTYPE_MAT, pi_MatPrjRecOut.vMat.ME_ID);
+
+      -- add material to test lot
+      kmpSampPESPrx.insertMatToTestLot(
+          pi_MatRefType   => gloDefQM.REFTYPE_MAT,
+          pi_MatID        => pi_MatPrjRecOut.vMat.ME_ID,
+          pi_QTag         => vQTag,
+          pi_TInstrId     => TL.TESTINSTRUCTIONID);
+
+    gloLogPrj.trace('Material < MeID = '||pi_MatPrjRecOut.vMat.ME_ID||'> was added to test '
+                      ||'lot <TestInstrID = '||TL.TESTINSTRUCTIONID||'>.',LOCATION);
+    END IF;
+  END LOOP;
+gloLogPrj.traceOut('', LOCATION);
+
+END L_inheritTestLots;
+-- =========================================================================
+--
+-- PROCEDURE:    L_calculateHeatResLevAndXCarb
+--
+-- DESCRIPTION:  calculates residual level and XCarb type related to the heat and stores it as a MATCHAR
+--
+--
+-- HISTORY:     calvarez 2024-05-15 created
+--
+-- =========================================================================
+PROCEDURE L_calculateHeatResLevAndXCarb (
+  pi_MatPrjRec    IN   gloDefPrj.typMatPrjRec
+) 
+IS
+  LOCATION  CONSTANT  gloLog.typLocation := PACKNAME||'L_calculateHeatResLevAndXCarb';
+  vCoil               MAT%ROWTYPE := pi_MatPrjRec.vMat;
+  vHeat               MAT%ROWTYPE;
+  vMatChar            MATCHAR%ROWTYPE;
+  CuCode              PPC.PPC_MD_CHEM_ELEMENTS.CEL_NO%TYPE;
+  vGrade              VARCHAR2(4 CHAR);
+  vCuAim              PPC.PPC_MD_CA_ELEMENTS.AIM_VALUE%TYPE;
+  vHeatMinCuAim       NUMBER;
+  vMinHeatXCarbPrio   NUMBER;
+vHeatResLev         NUMBER;
+  vXCarbPrio          POCHAR.CVALUE%TYPE;
+vResLev             POCHAR.CVALUE%TYPE;
+BEGIN
+  gloLogPrj.traceIn('Coil ME_ID: '|| vCoil.ME_ID || ' / HeatNO: ' ||  vCoil.HEATNO, LOCATION);
+
+  IF vCoil.FA_NR IS NOT NULL AND NOT glo.equals(vCoil.XFLAGDUMMYORDER,glo.FLAG_YES) THEN
+
+    entMAT.selByName(vCoil.HEATNO, vHeat);
+    vHeatMinCuAim := kmpCharAuxPrx.getMatChar(vHeat.ME_ID, 'MINCUAIM').NVALUE;
+
+    -- MINCUAIM CALCULATION
+    -- get PO grade
+    vGrade := SUBSTR(kmpCharAuxPrx.getPoCharCValue(vCoil.FA_NR, 'CLASE_CALIDAD'), 1,4);
+       
+    -- get aim cooper value for grade from OD
+    SELECT MAX(AIM_VALUE) INTO vCuAim
+    FROM PPC.PPC_MD_CA_ELEMENTS 
+    WHERE CA_ID = vGrade
+    AND CEL_NO = (SELECT CEL_NO FROM PPC.PPC_MD_CHEM_ELEMENTS WHERE PAR_ID = 'CU');
+
+gloLogPrj.info('vHeatMinCuAim: '|| vHeatMinCuAim|| ' /vCuAim: ' ||  vCuAim, LOCATION);
+    -- If aim cooper lower than heat current one we update RESIDUALLEVEL and MINCUAIM
+    IF vHeatMinCuAim IS NULL OR vHeatMinCuAim > vCuAim THEN
+      -- insert matchars
+      SELECT MAX(CHARID) INTO vMatChar.CHARID FROM MATCHAR 
+      WHERE ME_ID = vHeat.ME_ID AND CHARNAME = 'MINCUAIM';
+
+      vMatChar.ME_ID := vHeat.ME_ID;
+      vMatChar.CHARNAME := 'MINCUAIM';
+      vMatChar.VALUETYPE := 'N';
+      vMatChar.NVALUE := vCuAim;
+      tabMatChar.ins (
+        pi_Row        =>   vMatChar,
+        pi_Update     =>   TRUE
+      );
+END IF; 
+    
+    --RESIDUALLEVEL CALCULATION
+    vHeatResLev := kmpCharAuxPrx.getMatChar(vHeat.ME_ID, 'RESIDUALLEVEL').CVALUE;
+    vResLev := kmpCharAuxPrx.getPoCharCValue(vCoil.FA_NR, 'RESIDUALLEVEL');
+    
+    -- get the most restrictive residual level for a heat
+    IF vHeatResLev IS NULL OR TO_NUMBER(vResLev) > TO_NUMBER(vHeatResLev) THEN
+      -- insert matchars     
+      SELECT MAX(CHARID) INTO vMatChar.CHARID FROM MATCHAR 
+      WHERE ME_ID = vHeat.ME_ID AND CHARNAME = 'RESIDUALLEVEL';
+
+      vMatChar.ME_ID := vHeat.ME_ID;
+      vMatChar.CHARNAME := 'RESIDUALLEVEL';
+      vMatChar.VALUETYPE := 'C';
+      vMatChar.CVALUE := kmpCharAuxPrx.getPoCharCValue(vCoil.FA_NR, 'RESIDUALLEVEL');
+      tabMatChar.ins (
+        pi_Row        =>   vMatChar,
+        pi_Update     =>   TRUE
+      );
+    END IF; 
+
+    --XCARB TYPE CALCULATION
+    vMinHeatXCarbPrio := kmpCharAuxPrx.getMatChar(vHeat.ME_ID, 'XCARB_MINPRIO').NVALUE;
+
+    -- get lower PO XCarb priority and set XCarb type related to it
+    vXCarbPrio := kmpCharAuxPrx.getPoCharCValue(vCoil.FA_NR, 'PRIORIDAD_XCARB');
+
+    gloLogPrj.info('vMinHeatXCarbPrio: '|| vMinHeatXCarbPrio|| ' /vXCarbPrio: ' ||  vXCarbPrio, LOCATION);
+
+    IF REGEXP_LIKE(vXCarbPrio, '^[0-9]*$') AND (vMinHeatXCarbPrio IS NULL OR TO_NUMBER(vXCarbPrio) < vMinHeatXCarbPrio) THEN
+      -- insert matchars
+      SELECT MAX(CHARID) INTO vMatChar.CHARID FROM MATCHAR 
+      WHERE ME_ID = vHeat.ME_ID AND CHARNAME = 'XCARB_TYPE';
+
+      vMatChar.ME_ID := vHeat.ME_ID;
+      vMatChar.CHARNAME := 'XCARB_TYPE';
+      vMatChar.VALUETYPE := 'C';
+      vMatChar.CVALUE := kmpCharAuxPrx.getPoCharCValue(vCoil.FA_NR, 'XCARB_TYPE');
+      tabMatChar.ins (
+        pi_Row        =>   vMatChar,
+        pi_Update     =>   TRUE
+      );
+      gloLogPrj.info('ME_ID: '|| vCoil.ME_ID || ' /XCARB_TYPE: ' ||  vMatChar.CVALUE, LOCATION);
+
+      SELECT MAX(CHARID) INTO vMatChar.CHARID FROM MATCHAR 
+      WHERE ME_ID = vHeat.ME_ID AND CHARNAME = 'XCARB_MINPRIO';
+
+      vMatChar.ME_ID := vHeat.ME_ID;
+      vMatChar.CHARNAME := 'XCARB_MINPRIO';
+      vMatChar.VALUETYPE := 'N';
+      vMatChar.NVALUE := TO_NUMBER(vXCarbPrio);
+      tabMatChar.ins (
+        pi_Row        =>   vMatChar,
+        pi_Update     =>   TRUE
+      );
+
+    END IF;
+
+  END IF;
+
+  gloLogPrj.traceOut('', LOCATION);
+
+END L_calculateHeatResLevAndXCarb; 
+
+-- =========================================================================
+--
+-- PROCEDURE:    L_recalculateHeatChemLotsTargets
+--
+-- DESCRIPTION:  When we receive chem results related to heat before any coil is created
+--              we don't know the POID yet, so we can not set the targets.
+--                This procedure checks if that has happen to coils heat, and, if we
+--               still don't have POID and targets info, it sets it. 
+--
+--
+-- HISTORY:     calvarez 2024-11-06 created
+--
+-- =========================================================================
+PROCEDURE L_recalculateHeatChemLotsTargets (
+  pi_MatPrjRec    IN   gloDefPrj.typMatPrjRec
+) 
+IS
+  LOCATION  CONSTANT  gloLog.typLocation := PACKNAME||'L_recalculateHeatChemLotsTargets';
+  vCoil               MAT%ROWTYPE := pi_MatPrjRec.vMat;
+  vHeat               MAT%ROWTYPE;
+  vSampMat            SAMP_MAT%ROWTYPE;
+  vQMOpVar            QMOPERATION.TESTCLASS%TYPE := 'CHEM';
+BEGIN
+  gloLogPrj.traceIn('ME_ID: '|| vCoil.ME_ID, LOCATION);
+
+  IF vCoil.FA_NR IS NOT NULL THEN
+
+    entMAT.selByName(vCoil.HEATNO, vHeat);
+    FOR vr IN(SELECT TL.INSPECTIONLOTID, TH.SAMPMATID 
+              FROM  QMTESTLOT TL, TESTINSTRUCTIONHEAD TH, QMOPERATION QMO
+              WHERE 1 = 1
+              AND TL.TESTINSTRUCTIONID = TH.TESTINSTRUCTIONID
+              AND TH.QMOPERATION = QMO.OPERATIONNUMBER
+              AND QMO.TESTCLASS = vQMOpVar
+              AND TL.MATID = vHeat.ME_ID
+              AND TH.SAMPMATID IN (SELECT SAMPMATID FROM SAMP_MAT WHERE FA_NR = vCoil.HEATNO)
+              AND TL.SYS_KZ = gloDef.SYS_KZ_AKTIV)
+    LOOP
+
+      tabSAMP_MAT.sel(vr.SAMPMATID, vSampMat, TRUE);
+      vSampMat.FA_NR := vCoil.FA_NR;
+      vSampMat.AGTYP := entAgStammdatenPrx.POSTEPTYPE_HR;
+      entFagPes.getAG2AGTYP(vSampMat.FA_NR, vSampMat.AGTYP, vSampMat.AG_ID);
+      tabSAMP_MAT.upd(vSampMat);
+
+      kmpInspectionLotPes.setTestTolerancesFromIPlan(
+        pi_TestName      => 'CHEM.001',
+        pi_IlotID        => vr.INSPECTIONLOTID,
+        pi_IPlanReftype  => 'FAU',
+        pi_IPlanRefkey   => vCoil.FA_NR,
+        pi_IPlanUsage    => 'FINISHED_GOODS');
+
+    END LOOP;
+
+  END IF;
+
+  gloLogPrj.traceOut('', LOCATION);
+
+END L_recalculateHeatChemLotsTargets; 
+
+-- =========================================================================
+--
+-- PROCEDURE:    L_checkDefect4CMD
+--
+-- DESCRIPTION:  If all coils from heat were produced conditions for 4CMD are checked.
+--               If met, defect is created in coil with higher thickness and rest of coils 
+--               in heat are added to the testlot. 
+--
+-- EXCEPTIONS:   none
+--
+-- HISTORY:      calvarez   17.01.2024 created
+--
+--==========================================================================
+PROCEDURE L_checkDefect4CMD(
+  pio_MatPrjRec      IN OUT         gloDefPrj.TypMatprjRec
+ ,pi_SlabId          IN             MAT.ME_ID%TYPE
+ ,pio_EK             IN OUT NOCOPY  gloDefPrj.typEreigniskontextPrj
+) 
+IS      
+  LOCATION  CONSTANT    gloLog.typLocation := PACKNAME||'L_checkDefect4CMD';
+  vMAT                  MAT%ROWTYPE  := pio_MatPrjRec.vMat;
+  vHeatMe_Id            MAT.ME_ID%TYPE;
+  vThickestMATRec       gloDefPrj.TypMatprjRec;
+  vXTargetChemCu        XTARGETCHEM%ROWTYPE;
+  vResidLevel           VARCHAR2(2 CHAR) := kmpCharAuxPrx.getMatChar( pio_MatPrjRec.vMAT.ME_ID, 'RESIDUALLEVEL').CVALUE;
+  vCuValueL2            NUMBER;
+  vUnfinishedCoils      NUMBER;
+  vMatFehler            MATFEHLER%ROWTYPE;
+
+  vQTag                 MG_NODE.QTAG%TYPE;
+  vTestLotSerNo         QMTESTLOT.SERNO%TYPE;
+
+  vPgId                 PG.PG_ID%TYPE;
+  vLFD_ZEILE            PGZ.LFD_ZEILE%TYPE;
+
+  vTestInstrId          TESTINSTRUCTIONHEAD.TESTINSTRUCTIONID%TYPE;
+ BEGIN
+	gloLogPrj.traceIn('', LOCATION);
+
+  entSemPGZ.getPGZ2FA_NrAndME_ID (
+    pi_FA_Nr           =>   pio_MatPrjRec.vMat.FA_NR,
+    pi_ME_ID           =>   pi_SlabId,
+    po_PG_ID           =>   vPgId,
+    po_LFD_ZEILE       =>   vLFD_ZEILE,
+    pi_WithException   =>   FALSE);
+
+  SELECT COUNT(*) INTO vUnfinishedCoils 
+    FROM PGZ 
+  WHERE PG_ID     = vPgId
+    AND LFD_ZEILE = vLFD_ZEILE
+    AND PGZTYP    = entPGZ.PGZTYP_MATERIAL
+    AND P_STATUS NOT IN (entPGZ.P_STATUS_FINISHED, entPGZ.P_STATUS_CANCELED);
+
+  IF vPgId IS NOT NULL AND vLFD_ZEILE IS NOT NULL AND vUnfinishedCoils = 0 THEN
+
+    gloLogPrj.trace('Defect 4CMD will be checked for heat ' || vMAT.HEATNO, LOCATION);
+
+    IF vResidLevel IS NOT NULL THEN
+      tabXTARGETCHEM.sel( 'Cu', vResidLevel, vXTargetChemCu);
+    END IF;
+
+    vHeatMe_Id := entMAT.getME_ID4LocalId( vMAT.HEATNO);
+    
+    SELECT MAX(CHEM_RESULT) 
+      INTO vCuValueL2 
+    FROM XQD_CHEM_COMPOS_VD
+    WHERE CHARACTERISTICNAME = 'EL_CU' 
+    AND ME_ID = vHeatMe_Id
+    AND F_EDITABLE = 'Y';
+
+    gloLogPrj.trace('Copper value: ' || vCuValueL2, LOCATION);
+
+    IF vCuValueL2 > vXTargetChemCu.RECH THEN
+
+      SELECT ME_ID INTO vThickestMATRec.vMat.ME_ID FROM MAT 
+      WHERE HEATNO = vMAT.HEATNO AND TYP = 'RG' 
+      AND DICKE IS NOT NULL AND SYS_KZ = gloDef.SYS_KZ_AKTIV
+      ORDER BY DICKE DESC FETCH FIRST ROW ONLY;
+
+      entMat.sel(vThickestMATRec);
+
+      vMatFehler.ME_ID := vThickestMATRec.vMat.ME_ID;
+      vMatFehler.FEHLERTYP := '4CMD';
+      entMatFehlerPrx.createDefect (pi_MatPrjRec      => vThickestMATRec,
+                                    pi_MatFehler      => vMatFehler,
+                                    pio_EK            => pio_EK);
+
+      vTestInstrId := kmpTestInstructionPES.getTestInstructionID(
+        pi_poId         =>      vThickestMATRec.vMat.FA_NR,
+        pi_matReftype   =>      gloDefQM.REFTYPE_MAT,
+        pi_matId        =>      vThickestMATRec.vMat.ME_ID,
+        pi_testId       =>      'BEND.001');
+
+      FOR CR IN (SELECT ME_ID FROM MAT WHERE HEATNO = vMAT.HEATNO
+                AND ME_ID <> vThickestMATRec.vMat.ME_ID 
+                AND TYP = 'RG'
+                AND SYS_KZ = gloDef.SYS_KZ_AKTIV) LOOP
+
+        -- check, if material is already added to test lot. If so, do nothing.
+        vTestLotSerNo := kmpTestInstructionPES.findMaterialInTestLot(
+                              pi_MatRefType => gloDefQM.REFTYPE_MAT,
+                              pi_MatID      => CR.ME_ID,
+                              pi_TInstrID   => vTestInstrId);
+
+        IF vTestLotSerNo IS NULL THEN
+
+          -- get QTag of material
+          vQTag := kmpQTAGQM.getQTag2Matref(gloDefQM.REFTYPE_MAT, CR.ME_ID);
+
+          -- add material to test lot
+          kmpSampPESPrx.insertMatToTestLot(
+            pi_MatRefType   => gloDefQM.REFTYPE_MAT,
+            pi_MatID        => CR.ME_ID,
+            pi_QTag         => vQTag,
+            pi_TInstrId     => vTestInstrId);
+
+          gloLogPrj.trace('Material < MeID = '||CR.ME_ID||'> was added to test '
+                     ||'lot <TestInstrID = '||vTestInstrId||'>.',LOCATION);
+
+          entMat.sel(pio_MatPrjRec);
+
+        END IF;
+
+      END LOOP;
+    END IF;
+
+  END IF;
+
+  gloLogPrj.traceOut('' , LOCATION);  
+END L_checkDefect4CMD;
+-- =========================================================================
+--
+-- PROCEDURE:    L_checkLineDefect
+--
+-- DESCRIPTION:  
+--
+-- EXCEPTIONS:   none
+--
+-- HISTORY:      sla   15.07.2025 created
+--
+--==========================================================================
+PROCEDURE L_checkLineDefect(
+  pio_MatPrjRec      IN OUT         gloDefPrj.TypMatprjRec
+ ,pio_EK             IN OUT NOCOPY  gloDefPrj.typEreigniskontextPrj
+) 
+IS      
+  LOCATION  CONSTANT    gloLog.typLocation := PACKNAME||'L_checkLineDefect';
+  vCount                INTEGER;
+  vMatFehler            MATFEHLER%ROWTYPE;
+
+ BEGIN
+	gloLogPrj.traceIn('ME_ID: ' || pio_MatPrjRec.vMat.ME_ID, LOCATION);
+
+  gloLogPrj.trace('Defect 6M01 will be checked for coil: ' || pio_MatPrjRec.vMat.ME_ID, LOCATION);
+
+  SELECT COUNT(*) INTO vCount
+  FROM FAGVP
+  WHERE FA_NR = pio_MatPrjRec.vMAT.FA_NR
+  AND   ANLAGE = entAnlagePrx.LINE_EXT_AMDSPL;
+
+  IF vCount > 0  AND NOT entMatFehlerPrx.hasDefectOfType(pio_MatPrjRec.vMat.ME_ID, entMatFehlerPrx.DEFECTTYPE_PICKLING_EXT_AMDSPL) THEN
+    
+    vMatFehler.ME_ID := pio_MatPrjRec.vMat.ME_ID;
+    vMatFehler.FEHLERTYP := entMatFehlerPrx.DEFECTTYPE_PICKLING_EXT_AMDSPL;
+    entMatFehlerPrx.createDefect (pi_MatPrjRec      => pio_MatPrjRec,
+                                  pi_MatFehler      => vMatFehler,
+                                  pio_EK            => pio_EK);
+    
+    gloLogPrj.trace('Defect 6M01 created for coil: ' || pio_MatPrjRec.vMat.ME_ID, LOCATION);
+
+  END IF;
+
+  gloLogPrj.traceOut('' , LOCATION);  
+
+END L_checkLineDefect;
+-- ===========================================================================
+--
+-- PROCEDURE:   postBookProduction
+--
+-- DESCRIPTION:  after production at a PO step
+--               called from: kmpProdHeatPESPrj.postBookProduction
+--                            kmpProdSlabPESPrj.postBookProduction
+--                            kmpProdCoilPESPrj.postBookProduction
+--
+--               CR-1116 AB AMDC 01092025 Store the production time in
+--                                          the field mat.xprodtime 
+-- HISTORY:      vp  12-09-2025, Need to chage TP_XXX parameters for CP_XXX
+--
+-- ===========================================================================
+PROCEDURE postBookProduction (
+  pi_MatInputPrjRecOld_L   IN     gloDefPrj.typMatPrjRec_L -- state before production
+ ,pi_MatInputPrjRec_L      IN     gloDefPrj.typMatPrjRec_L
+ ,pi_PParCatMask           IN     gloDefPPAR.typPParCategoryMask
+ ,pi_PParRefMask           IN     gloDefPPAR.typPParReferenceMask
+ ,pi_TPPAR                 IN     TypTPPar
+ ,pio_MatOutputPrjRec      IN OUT gloDefPrj.typMatPrjRec
+ ,pio_EK                   IN OUT gloDefPrj.typEreigniskontextPrj
+ ,pi_Anlage                IN     ANLAGE%ROWTYPE
+)
+IS 
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'postBookProduction';
+  vEK                gloDefPrj.typEreigniskontextPrj := pio_EK;
+  vXpackingCode      XPACKINGCODE%ROWTYPE;
+  vClaseCalidad      MAT.XCALIDAD%TYPE;
+  vFAU               FAU%ROWTYPE;
+  vMAT               MAT%ROWTYPE;   --CR-1116 
+  vWidth             MAT.BREITE%TYPE;
+  vThickness         MAT.DICKE%TYPE;
+  vFlagEdging        BOOLEAN;
+  vSkinPass          BOOLEAN;
+  vCValue            VARCHAR2(1);
+
+  vOrderID           TAP.ORDERID%TYPE;
+  vOrderItemID       TAP.ORDERITEMID%TYPE;
+
+  vOilingCode        POSTEPCHAR.CVALUE%TYPE; 
+BEGIN  
+  gloLogPrj.traceIn(pio_MatOutputPrjRec.vMat.ME_ID, LOCATION);
+
+  -- Get the FAU record
+  tabFAU.sel(vEK.FA_NR, vFAU, FALSE, FALSE);  
+
+--CR-1116 changes
+  IF  pio_EK.AGTYP in ('TL','REP') THEN
+   vMAT := entMatPrx.getParentCoil(pi_MatInputPrjRec_L(1).vMAT.ME_ID);
+   pio_MatOutputPrjRec.vMat.XPRODTIME     := vMAT.XPRODTIME;
+  -- MESSE-1116 change for Packing line production
+  ELSIF pio_EK.AGTYP = 'PAC' THEN
+   pio_MatOutputPrjRec.vMat.XPRODTIME     := pio_MatOutputPrjRec.vMAT.XPRODTIME;
+  ELSE
+   pio_MatOutputPrjRec.vMat.XPRODTIME     := pio_EK.DTENDE;
+  END IF;
+
+  -- set production line
+  pio_MatOutputPrjRec.vMat.XPRODLINE_ALL := pio_EK.ANLAGE;
+  IF NOT entFauPES.isReworkOrder(vEK.FA_NR) THEN
+    pio_MatOutputPrjRec.vMat.XPRODLINE := pio_EK.ANLAGE;
+  END IF;
+
+  -- Set the ErpMaterialNr for any line or PO step
+  pio_MatOutputPrjRec.vMat.ERPMATERIALNR  := L_getErpMaterialNr (
+                          pi_Line                   =>  pi_Anlage.ANLAGE,
+                          pi_POStep                 =>  pio_EK.AGTYP,
+                          pi_ErpMaterialNrParent    =>  pi_MatInputPrjRec_L(1).vMat.ERPMATERIALNR
+                          );
+
+  L_addMatToSchedule (
+    pi_InputMEID   => pi_MatInputPrjRec_L(1).vMAT.ME_ID,
+    pi_OutputMEID  => pio_MatOutputPrjRec.vMAT.ME_ID,
+    pio_EK         => pio_EK
+  ); 
+
+
+  IF pio_EK.AGTYP = entAgStammdatenPrx.POSTEPTYPE_CC THEN
+
+    vEK.FA_NR := pio_MatOutputPrjRec.vMat.FA_NR;
+    vEK.AG_ID := pio_MatOutputPrjRec.vMat.AG_ID;
+
+     -- Set the Plant to Sestao
+    pio_MatOutputPrjRec.vMat.ERPWERK  := gloDefPrx.ERPWERK_SESTAO;
+
+    -- Set Slab id
+    pio_MatOutputPrjRec.vMat.XSLABID  := pio_MatOutputPrjRec.vMat.BEZEICHNUNG;
+
+      -- book changes
+    kmpPES.MatAenderung(
+      pio_MatPrjRec    => pio_MatOutputPrjRec,
+      pio_EK           => vEK
+    );
+
+  ELSIF  pio_EK.AGTYP = entAgStammdatenPrx.POSTEPTYPE_HR THEN
+
+    -- MESSE-788 Most of code moved to kmpPESPrx.calcOutMatValuesBeforeTac
+    -- Set grade and Clase Calidad (XCALIDAD will be set from Manual Coil Production screen)
+    
+    vEK.FA_NR := pio_MatOutputPrjRec.vMat.FA_NR;
+    vEK.AG_ID := pio_MatOutputPrjRec.vMat.AG_ID;
+
+    vEK.FREIEINFO1 := gloDefPrx.MATEREIGNIS_FREIEINFO_COILCREATION;
+    vEK.BEMERKUNG := LOCATION;
+    
+    -- Set the PGBEZEICHNUNGIST in Coil from the Slab
+    pio_MatOutputPrjRec.vMat.PGBEZEICHNUNGIST  := pi_MatInputPrjRec_L(1).vMat.PGBEZEICHNUNGIST;
+
+    -- Inherit Slab Id from parent
+    pio_MatOutputPrjRec.vMat.XSLABID  := pi_MatInputPrjRec_L(1).vMat.XSLABID;
+
+    -- Set the Owner to Sestao
+    pio_MatOutputPrjRec.vMat.XOWNER  := gloDefPrx.OWNER_SESTAO;
+
+    -- Set the Plant to Sestao
+    pio_MatOutputPrjRec.vMat.ERPWERK  := gloDefPrx.ERPWERK_SESTAO;
+
+    -- Set the Quality to 1A
+    pio_MatOutputPrjRec.vMat.BEWERTUNGTECHNISCH  := KMPQMQDPRX.DOWNGRADE_1A;
+
+    -- Set Hot Rolled Coil id
+    pio_MatOutputPrjRec.vMat.XHRCOILID  := pio_MatOutputPrjRec.vMat.BEZEICHNUNG;
+
+    --Set dummy order flag (MESSE-408)
+    IF vFAU.AUFTRAGSART = gloDefPrx.ORDERKIND_CA THEN
+      pio_MatOutputPrjRec.vMat.XFLAGDUMMYORDER  := glo.FLAG_YES;
+    END IF;
+
+    -- Get default values for STEELGRADE and QUAL_CODE
+    IF pio_MatOutputPrjRec.vMat.GRADE IS NULL THEN    
+      pio_MatOutputPrjRec.vMat.GRADE := vFAU.GRADEDESCRIPTION;
+    END IF;
+
+    IF pio_MatOutputPrjRec.vMat.XCALIDAD IS NULL THEN
+      pio_MatOutputPrjRec.vMat.XCALIDAD  := vFAU.GRADECHEMISTRY
+                                              || kmpCharAuxPrx.getPoCharCValue(pio_MatOutputPrjRec.vMat.FA_NR, 'PLAN_QUAL_CODE');      
+    END IF;
+
+    IF NVL(pio_MatOutputPrjRec.vMat.GEW, 0) = 0 THEN      
+      IF NVL(pio_MatOutputPrjRec.vMat.XPROCESSWEIGHT, 0) > 0 THEN
+        pio_MatOutputPrjRec.vMat.GEW := pio_MatOutputPrjRec.vMat.XPROCESSWEIGHT;      
+      END IF;
+    END IF;
+
+    vClaseCalidad := L_getPPAR('XCALIDAD', pi_TPPAR).SVALUEACT;
+    IF vClaseCalidad IS NOT NULL THEN
+      pio_MatOutputPrjRec.vMat.XCALIDAD  := vClaseCalidad;
+      pio_MatOutputPrjRec.vMat.GRADE     := SUBSTR(vClaseCalidad, 1, 4);
+    END IF;
+
+    IF NOT entDDGenericChar.isInitialized(pio_MatOutputPrjRec.vMatCharCont) THEN
+      entDDGenericChar.initCharCollection(pio_MatOutputPrjRec.vMatCharCont);
+    END IF;
+
+    --IN_COIL_ACTIONS    
+    vFlagEdging := COALESCE(kmpCharAuxPrx.getPoCharCValue(vFAU.FA_NR, 'CP_STGRNAME'),kmpCharAuxPrx.getPoCharCValue(vFAU.FA_NR, 'TP_STGRNAME'),'-') = 'IMP';                   --MESSE-811
+    vSkinPass   := COALESCE(kmpCharAuxPrx.getPoCharCValue(vFAU.FA_NR, 'CP_SKINPASSPROCESSCD'),kmpCharAuxPrx.getPoCharCValue(vFAU.FA_NR, 'TP_SKINPASSPROCESSCD'),'-') = 'S';   --MESSE-811
+
+
+    IF NOT vFlagEdging AND NOT vSkinPass THEN
+      vCValue := '1';
+    ELSIF vFlagEdging AND NOT vSkinPass THEN
+      vCValue := '2';
+    ELSIF NOT vFlagEdging AND vSkinPass THEN
+      vCValue := '5';
+    ELSIF vFlagEdging AND vSkinPass THEN
+      vCValue := '6';
+    END IF;
+
+    entGenericCharPrx.setValueC(pio_MatOutputPrjRec.vMatCharCont, 'IN_COIL_ACTIONS', vCValue);
+
+    --IN_COIL_COILING_TEMPERATURE
+    entGenericCharPrx.setValueN(pio_MatOutputPrjRec.vMatCharCont, 'IN_COIL_COILING_TEMPERATURE', 
+                                 ROUND(kmpCharAuxPrx.getMatChar(pio_MatOutputPrjRec.vMat.ME_ID, 'COIL_TEMP_AVG').NVALUE,0));
+    
+    --IN_COIL_COMMENTS
+    entGenericCharPrx.setValueC(pio_MatOutputPrjRec.vMatCharCont, 'IN_COIL_COMMENTS', 'IN COIL COMMENTS_DEFAULT MESSAGE');
+
+    kmpFauPrx.getSalesOrderNumberAndItem(
+      pi_po     => vFAU.FA_NR,
+      po_number => vOrderID,
+      po_item   => vOrderItemID);  
+
+    entGenericCharPrx.setValueC(pio_MatOutputPrjRec.vMatCharCont, 'HR_ORDERID', vOrderID);
+    entGenericCharPrx.setValueC(pio_MatOutputPrjRec.vMatCharCont, 'HR_ORDERITEMID', vOrderItemID);
+    entGenericCharPrx.setValueC(pio_MatOutputPrjRec.vMatCharCont, 'HR_FA_NR',  vFAU.FA_NR);
+    entGenericCharPrx.setValueC(pio_MatOutputPrjRec.vMatCharCont, 'SURFACE_ASPECT',  
+        kmpQMDefectTestModPrx.getPOCharFromMat(pio_MatOutputPrjRec.vMat.ME_ID,'SURFACE_ASPECT' )); 
+    
+    vWidth := L_getPPAR('WIDTH', pi_TPPAR).VALUEACT;    
+    IF vWidth IS NOT NULL THEN
+      entGenericCharPrx.setValueN(pio_MatOutputPrjRec.vMatCharCont, 'STRIP_WIDTH_AVG', vWidth);
+    END IF;    
+
+    vThickness := L_getPPAR('THICKNESS', pi_TPPAR).VALUEACT;
+    IF vThickness IS NOT NULL THEN
+      entGenericCharPrx.setValueN(pio_MatOutputPrjRec.vMatCharCont, 'STRIP_THICKN_AVG', vThickness);
+    END IF;
+
+    -- book changes
+    kmpPES.MatAenderung(
+      pio_MatPrjRec    => pio_MatOutputPrjRec,
+      pio_EK           => vEK
+    );
+
+    kmpProdFlowPESPrx.calculateResidualLevel(pio_MatOutputPrjRec);
+
+    L_calculateHeatResLevAndXCarb(pio_MatOutputPrjRec);
+
+    L_recalculateHeatChemLotsTargets(pio_MatOutputPrjRec);
+    /* MESSE-1320 Disable the programming to make triggered the defect 4CMD TO-BE-REMOVED
+    L_checkDefect4CMD(pio_MatOutputPrjRec, pi_MatInputPrjRec_L(1).vMAT.ME_ID, pio_EK);
+    */
+    L_checkLineDefect(pio_MatOutputPrjRec, pio_EK);
+
+  ELSIF  pio_EK.AGTYP = entAgStammdatenPrx.POSTEPTYPE_PL THEN
+
+    -- MESSE-788 Most of code moved to kmpPESPrx.calcOutMatValuesBeforeTac
+
+    vEK.FA_NR := pio_MatOutputPrjRec.vMat.FA_NR;
+    vEK.AG_ID := pio_MatOutputPrjRec.vMat.AG_ID;
+    vEK.BEMERKUNG := LOCATION;
+
+      -- Set the PGBEZEICHNUNGIST in Coil from the Slab
+    pio_MatOutputPrjRec.vMat.PGBEZEICHNUNGIST  := pi_MatInputPrjRec_L(1).vMat.PGBEZEICHNUNGIST;
+
+    -- Inherit Slab Id from parent
+    pio_MatOutputPrjRec.vMat.XSLABID  := pi_MatInputPrjRec_L(1).vMat.XSLABID;
+
+    -- Set the Owner to Sestao
+    pio_MatOutputPrjRec.vMat.XOWNER  := gloDefPrx.OWNER_SESTAO;
+
+     -- Set the Plant to Sestao
+    pio_MatOutputPrjRec.vMat.ERPWERK  := gloDefPrx.ERPWERK_SESTAO;
+
+    -- Set the Quality to 1A
+    pio_MatOutputPrjRec.vMat.BEWERTUNGTECHNISCH  := KMPQMQDPRX.DOWNGRADE_1A;
+
+    -- Inherit Hot Rolled Coil id from parent
+    pio_MatOutputPrjRec.vMat.XHRCOILID  := pi_MatInputPrjRec_L(1).vMat.XHRCOILID;
+
+    -- Add pickled coil to parent test lots
+    L_inheritTestLots(pi_MatInputPrjRec_L(1), pio_MatOutputPrjRec);    
+
+    -- check if PoStepChar exists for Oiling code and create it as Matchar if so
+    SELECT MAX(CVALUE) INTO vOilingCode FROM POSTEPCHAR
+    WHERE POID = vEK.FA_NR AND POSTEPID = vEK.AG_ID AND CHARNAME = POSTEPCHAR_CODE_OF_OIL;
+
+    IF vOilingCode IS NOT NULL THEN
+      entGenericCharPrx.setValueC(pio_MatOutputPrjRec.vMatCharCont, POSTEPCHAR_CODE_OF_OIL, vOilingCode);
+    END IF;
+
+    IF pi_Anlage.ANLAGE = entAnlagePrx.LINE_EXT_AMDSPL AND 
+       entMatFehlerPrx.hasDefectOfType(pio_MatOutputPrjRec.vMat.ME_ID, entMatFehlerPrx.DEFECTTYPE_PICKLING_EXT_AMDSPL) THEN
+
+      entMatFehlerPrx.settleDefect (pio_MatPrjRec     => pio_MatOutputPrjRec,
+                                    pi_DefectType     => entMatFehlerPrx.DEFECTTYPE_PICKLING_EXT_AMDSPL,
+                                    pio_EK            => pio_Ek); 
+
+    END IF;
+
+    -- book changes
+    kmpPES.MatAenderung(
+      pio_MatPrjRec    => pio_MatOutputPrjRec,
+      pio_EK           => vEK
+    );
+  
+    -- print internal label
+    IF pio_MatOutputPrjRec.vMat.ERPMATERIALNR = gloDefPrx.PICKLED_MATERIAL THEN
+      kmpLabelPrintPrx.printMatLabel(pio_MatPrjRec => pio_MatOutputPrjRec,
+                                    pio_EK => vEK,
+                                    pi_External => FALSE,
+                                    pi_SetPrintedDate => FALSE);
+    END IF;   
+
+  ELSIF pio_EK.AGTYP = entAgStammdatenPrx.POSTEPTYPE_PAC THEN 
+
+    vEK.fa_nr := pio_MatOutputPrjRec.vMat.fa_nr;
+    vEK.ag_id := pio_MatOutputPrjRec.vMat.ag_id;
+    
+    -- Set the gross weight from the packaging 
+    vXPackingCode :=  getPackingCode(pi_FA_NR      =>  pio_MatOutputPrjRec.vMat.fa_nr,
+                                     pi_Thickness  =>  pio_MatOutputPrjRec.vMat.Dicke,
+                                     pi_RAISE      =>  pio_MatOutputPrjRec.vMat.ErpMaterialNr = gloDefPrx.PICKLED_MATERIAL);   --Packing code only mandatory for pickled coils
+
+    pio_MatOutputPrjRec.vMat.GEWBRUTTO  := pio_MatOutputPrjRec.vMat.GEW +
+                                                ROUND(pio_MatOutputPrjRec.vMat.BREITE *  NVL(vXpackingCode.KG_MT_ANCHO,0) / 1000);
+
+    pio_MatOutputPrjRec.vMat.KZVERPACKT := glo.FLAG_YES;
+
+    entDDGenericChar.initCharCollection(pio_MatOutputPrjRec.vMatCharCont);
+    entGenericCharPrx.setValueC(pio_MatOutputPrjRec.vMatCharCont, POCHAR_CP_PACKCD,  vXPackingCode.PackingCode);
+
+    -- book changes
+    kmpPES.MatAenderung(
+      pio_MatPrjRec    => pio_MatOutputPrjRec,
+      pio_EK           => vEK
+    );
+    
+    entMatPrx.setAPA
+    (
+      pio_MatPrjRec   => pio_MatOutputPrjRec,
+      pio_EK          => vEK,
+      pi_APADate      => SYSTIMESTAMP
+    );
+
+    IF pio_MatOutputPrjRec.vMat.ERPMATERIALNR = gloDefPrx.PICKLED_MATERIAL THEN
+      kmpLabelPrintPrx.printMatLabel(pio_MatPrjRec => pio_MatOutputPrjRec,
+                                    pio_EK => vEK,
+                                    pi_External => TRUE);
+    END IF;
+
+  ELSIF pio_EK.AGTYP = entAgStammdatenPrx.POSTEPTYPE_REP THEN
+      
+    kmpReworkPrx.settleStepDefects(pio_MatOutputPrjRec, pio_EK);
+
+    -- Add new coil to parent test lots
+    IF NOT glo.equals(pi_MatInputPrjRec_L(1).vMat.ME_ID, pio_MatOutputPrjRec.vMat.ME_ID) THEN
+      L_inheritTestLots(pi_MatInputPrjRec_L(1), pio_MatOutputPrjRec);
+    END IF;
+
+  -- MESSE-755 
+  ELSIF pio_EK.AGTYP = entAgStammdatenPrx.POSTEPTYPE_TL THEN
+
+    IF entMatFehlerPrx.hasDefectOfType(pio_MatOutputPrjRec.vMat.ME_ID, TENSION_LEVEL_DEFECT) THEN 
+
+      entMatFehlerPrx.settleDefect( pio_MatPrjRec => pio_MatOutputPrjRec,
+                                    pi_DefectType => TENSION_LEVEL_DEFECT,
+                                    pio_EK => vEK);
+    END IF;
+
+        -- Add new coil to parent test lots
+    IF NOT glo.equals(pi_MatInputPrjRec_L(1).vMat.ME_ID, pio_MatOutputPrjRec.vMat.ME_ID) THEN
+      L_inheritTestLots(pi_MatInputPrjRec_L(1), pio_MatOutputPrjRec);
+    END IF;
+
+  END IF;
+
+  gloLogPrj.traceOut('', LOCATION);
+
+END postBookProduction;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   closeHeat
+--
+-- DESCRIPTION:  Calculate process scrap after production 
+--               of coils has finished for heat.
+--
+-- ===========================================================================
+PROCEDURE closeHeat (
+  pio_Heat    IN OUT        XHEAT%ROWTYPE
+ ,pio_EK      IN OUT NOCOPY gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'closeHeat';
+  vYieldLoss       NUMBER;
+  vCoilWt          NUMBER;
+  vSlabWt          NUMBER;
+BEGIN  
+  gloLogPrj.traceIn('HeatId <'||pio_Heat.HEATID||'>', LOCATION);
+
+  -- Calculate Process Scrap
+  SELECT SUM(NVALUE) INTO vYieldLoss
+    FROM MATCHAR 
+   WHERE ME_ID=pio_Heat.ME_ID 
+     AND CHARNAME IN ('YIELD_LOSS_HEAD','YIELD_LOSS_TAIL','YIELD_LOSS_SMPL','YIELD_LOSS_CROP','YIELD_LOSS_LADLE','YIELD_LOSS_TUND');
+  
+  pio_Heat.SCRAPTOCASTER    := vYieldLoss;
+  pio_Heat.SCRAPFROMROLLING := 0;
+
+  --loop through all the slabs for the heat
+  FOR vSlab IN (SELECT * FROM MAT WHERE HEATNO = pio_Heat.HEATID AND TYP = ENTMAT.TYPE_SLAB)
+  LOOP
+
+    --lookup slab weight     
+    SELECT SUM(NVALUE) INTO vSlabWt 
+      FROM MATCHAR 
+      WHERE ME_ID=vSlab.ME_ID AND CHARNAME = 'SLAB_WEIGHT_CALC';
+
+    vCoilWt := 0;
+    FOR vCoil IN (SELECT * FROM MAT WHERE ME_ID IN (SELECT CHILD_ME_ID FROM MG_TAGGEDRELATIVES_V WHERE ANC_ME_ID = vSlab.ME_ID))
+    LOOP
+      vCoilWt := vCoilWt + vCoil.GEW;
+    END LOOP;
+
+    IF vCoilWt = 0 THEN
+      pio_Heat.SCRAPTOCASTER := pio_Heat.SCRAPTOCASTER + vSlabWt;
+    ELSE
+      pio_Heat.SCRAPFROMROLLING := pio_Heat.SCRAPFROMROLLING + (vSlabWt - vCoilWt);
+    END IF;
+
+  END LOOP;
+  
+  pio_Heat.STATUS := gloDefPrx.HEATSTATUS_CLOSED;
+  tabXheat.upd(pio_Heat);
+
+  gloLogPrj.traceOut('', LOCATION);
+
+END closeHeat;
+
+-- =========================================================================
+--
+-- PROCEDURE:    postQDRelease
+--
+-- DESCRIPTION:  Handler called set Material to APA if no more operations
+--
+-- USAGE:       Glo_HandlerList entry for
+--              ContextName = 'QMAction'
+--              HandlerType = 'postQMAction'
+
+-- @param pio_QMActionCtx   Quality action context
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE postQDRelease (
+  pio_QMActionCtx    IN OUT  gloDefQM.typQMActionCtx
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'postQDRelease';
+  vEK           gloDefPrj.typEreigniskontextPrj := pio_QMActionCtx.EK;
+  vMatPrjRec    gloDefPrj.typMatPrjRec;  
+  vCountSteps   INTEGER;
+BEGIN
+
+  gloLogPrj.traceIn('Me_Id <'||pio_QMActionCtx.MatPrjRec.vMAT.ME_ID||'>', LOCATION);
+
+  entMat.sel(pio_QMActionCtx.MatPrjRec.vMAT.ME_ID, vMatPrjRec);
+
+  SELECT COUNT(*) INTO vCountSteps 
+    FROM FAG 
+   WHERE FA_NR = vMatPrjRec.vMAT.FA_NR
+     AND AG_ID >= vMatPrjRec.vMAT.AG_ID
+     AND gloCategory.isClassified(pi_Key        => AGTYP,
+                                  pi_Table      => 'AG_STAMMDATEN',
+                                  pi_Category   => 'NonProductivePOStepType') = GLO.FLAG_NO;
+
+  IF vCountSteps = 0 THEN
+
+    vEK.FA_NR := vMatPrjRec.vMAT.FA_NR;
+    vEK.AG_ID := vMatPrjRec.vMAT.AG_ID;  
+
+    entMatPrx.setAPA
+    (
+      pio_MatPrjRec     => vMatPrjRec,
+      pio_EK            => vEK,
+      pi_AllowWaitingQD => TRUE,
+      pi_APADate        => SYSTIMESTAMP
+    );
+
+  END IF;
+
+  gloLogPrj.traceOut('', LOCATION);
+
+END postQDRelease;
+
+-- ===========================================================================
+-- PROCEDURE:   checkSenderL22PES
+--
+-- DESCRIPTION: Check that Sender of L2 message is valid for the line
+--              eg, CSP cannot be used for Pickling
+--
+-- USAGE:       Glo_HandlerList entry for
+--              ContextName = 'GenericArbPESL2'
+--              HandlerType = 'BookL2Tlg'
+-- ===========================================================================
+PROCEDURE checkSenderL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+) IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME ||'bookProcessStateL22PES';
+  vSender            VARCHAR2(32);
+  vLineId            VARCHAR2(32);
+BEGIN
+
+  vSender := GLOTLG.GETTLGINFO().SENDER;
+  vLineId := kmpDDGTOMapCtx.vgEventContext.Anlage;
+
+  IF (vSender = SENDER_CSP AND vLineId NOT IN (ENTANLAGEPRX.LINE_SE_ST_CCS1, ENTANLAGEPRX.LINE_SE_ST_CCS2, ENTANLAGEPRX.LINE_SE_HR_HRM1))  OR
+     (vSender = SENDER_PKL AND vLineId NOT IN (ENTANLAGEPRX.LINE_SE_CR_PCL1)) 
+  THEN
+    gloErr4PRJMD.raiseInvalidLineForSender(vLineId, vSender);
+  END IF;
+
+END checkSenderL22PES;
+
+-- ===========================================================================
+-- PROCEDURE:   coilUpdate
+--
+-- DESCRIPTION: Set default values for dimensions after weight has been updated
+--
+-- USAGE:       Glo_HandlerList entry for
+--              ContextName = 'MatActionPES'
+--              HandlerType = 'postMatAction'
+-- ===========================================================================
+PROCEDURE coilUpdate(
+  pio_MatActionCtx    IN OUT  kmpPES.typMatActionPESCtx
+)
+IS
+ LOCATION  CONSTANT gloLog.typLocation := PACKNAME ||'coilUpdate';
+ vDensity NUMBER := gloParameterPrj.GETDENSITYDEFAULT;
+
+ vMatPrjRec    gloDefPrj.typMatPrjRec;  
+ vMatUpdated   BOOLEAN := FALSE;
+
+ vQualCode          MATCHAR.CVALUE%TYPE;
+ vSteelGrade        MATCHAR.CVALUE%TYPE;
+
+ vFAURec            gloDefPrj.typFauPrjRec;
+
+ vPoLink            FAUZ%ROWTYPE;
+ vPparExtDiameter   PPAR.VALUEACT%TYPE;
+BEGIN  
+
+  gloLogPrj.traceIn(' ', LOCATION);
+
+  FOR vI IN 1..pio_MatActionCtx.MatPrjRecOut_L.COUNT 
+  LOOP  
+ 
+    IF NVL(pio_MatActionCtx.EK.FREIEINFO5,'-') <> LOCATION THEN
+
+      vMatPrjRec  := pio_MatActionCtx.MatPrjRecOut_L(vI);
+
+      entMat.sel(vMatPrjRec, pi_FlagLoadAllChars => TRUE);
+
+      entDDGenericChar.getValueC(vMatPrjRec.vMatCharCont, 'QUAL_CODE',         vQualCode); 
+      vFAURec.vFAU.FA_NR := kmpCharAuxPrx.getMatChar(vMatPrjRec.vMat.ME_ID, 'HR_FA_NR').CVALUE;
+      entFau.sel(vFAURec);
+      vSteelGrade := vFAURec.vFAU.GRADECHEMISTRY;
+      
+      IF vSteelGrade IS NOT NULL THEN
+
+        IF vQualCode IS NOT NULL
+          AND NVL(vMatPrjRec.vMat.XCALIDAD,'-') <> vSteelGrade || vQualCode
+          AND NVL(vMatPrjRec.vMat.XCALIDAD,'-') <> vSteelGrade
+        THEN
+          vMatPrjRec.vMat.XCALIDAD := vSteelGrade || vQualCode;
+          vMatUpdated := TRUE;
+        END IF;
+
+      END IF;
+
+      IF NVL(vMatPrjRec.vMat.GEW,0) = 0 THEN
+        vMatPrjRec.vMat.GEW := vMatPrjRec.vMat.XPROCESSWEIGHT;
+
+        -- If MAT is allocated to rework then update POLink
+        tabFAUZ.sel(vMatPrjRec.vMat.FA_NR, 1, vPoLink, pi_Raise => FALSE);
+        IF vPoLink.FA_NR IS NOT NULL AND NVL(vPoLink.GEW,0) = 0 THEN
+          kmpPOBalancing.setTgtProdAmountPOLink(vPoLink.FA_NR, vPoLink.Lfd_Nr, vMatPrjRec.vMat.GEW);
+        END IF;
+      END IF;
+      
+      gloLogPrj.traceIn('IN BEZEICHNUNG<'||vMatPrjRec.vMat.BEZEICHNUNG||
+                                '> GEW<'||vMatPrjRec.vMat.GEW||
+                                '> BREITE<'||vMatPrjRec.vMat.BREITE ||
+                                '> DICKE<'||vMatPrjRec.vMat.DICKE ||
+                                '> LAENGE<'||vMatPrjRec.vMat.LAENGE ||
+                                '> INNENDM<'||vMatPrjRec.vMat.INNENDM ||
+                                '> DIAGONALE<'||vMatPrjRec.vMat.DIAGONALE ||'>', LOCATION);      
+     
+      IF vMatPrjRec.vMat.GEW IS NOT NULL THEN
+       
+        --calculation of lenght
+        IF NVL(vMatPrjRec.vMat.LAENGE,0) = 0 AND vMatPrjRec.vMat.BREITE > 0 AND vMatPrjRec.vMat.DICKE > 0 THEN
+          vMatPrjRec.vMat.LAENGE := entMatPrx.getCoilLength(vMatPrjRec.vMat);
+          vMatUpdated := TRUE;
+        END IF;
+
+        --calculation of inner diameter (only for HR coil)
+        IF    vMatPrjRec.vMat.ErpMaterialNr = gloDefPrx.HR_MATERIAL 
+          AND pio_MatActionCtx.EK.AGTYP     = entAgStammdatenPrx.POSTEPTYPE_HR
+        THEN
+          IF vMatPrjRec.vMat.INNENDM IS NULL THEN
+            vMatPrjRec.vMat.INNENDM := gloParameterPrj.getBandinnendurchmesser(entAgStammdatenPrx.POSTEPTYPE_HR);
+            vMatUpdated := TRUE;
+          END IF;
+        END IF;
+
+        --calclation of outer diameter (only once inner diamater has been defined, for PKL has to be defined explicitly)
+        IF vMatPrjRec.vMat.BREITE > 0 THEN
+          IF vMatPrjRec.vMat.DIAGONALE IS NULL AND vMatPrjRec.vMat.INNENDM IS NOT NULL THEN
+            vMatPrjRec.vMat.DIAGONALE := entMatPrx.getCoilExternalDiameter(vMatPrjRec.vMat);
+            vMatUpdated := TRUE;
+          ELSIF vMatPrjRec.vMat.DIAGONALE = vMatPrjRec.vMat.INNENDM AND vMatPrjRec.vMat.GEW > 0 THEN
+            vMatPrjRec.vMat.DIAGONALE := entMatPrx.getCoilExternalDiameter(vMatPrjRec.vMat);
+            vMatUpdated := TRUE;        
+          END IF;
+        END IF;
+
+      ELSIF vMatPrjRec.vMat.ErpMaterialNr =  gloDefPrx.HR_MATERIAL THEN
+
+        IF vMatPrjRec.vMat.XPROCESSWEIGHT IS NOT NULL AND
+            vMatPrjRec.vMat.XCOMMERCIALWEIGHT IS NOT NULL AND
+            vMatPrjRec.vMat.XDTLABELPRINTED IS NULL
+        THEN
+          kmpLabelPrintPrx.printMatLabel(pio_MatPrjRec => vMatPrjRec,
+                                          pio_EK => pio_MatActionCtx.EK,
+                                          pi_External => FALSE);        
+        END IF;
+      END IF;
+
+      IF vMatPrjRec.vMat.ErpMaterialNr =  gloDefPrx.HR_MATERIAL THEN
+
+        -- If the update was triggered by L2 message then Settle Waiting for L2 defect if there is one.   
+        IF pio_MatActionCtx.ek.SUBSYSTEM IN (SENDER_CSP, SENDER_PKL) THEN        
+          entMatFehlerPrx.settleDefect(
+            pio_MatPrjRec   => vMatPrjRec,
+            pi_DefectType   => entMatFehlerPrx.DEFECTTYPE_WAITINGFORL2,
+            pio_EK          => pio_MatActionCtx.EK
+          );
+        END IF;
+      END IF;
+
+
+      IF vMatUpdated THEN
+        pio_MatActionCtx.EK.FREIEINFO5 := LOCATION;       
+
+        gloLogPrj.trace('UPDATED BEZEICHNUNG<'||vMatPrjRec.vMat.BEZEICHNUNG||
+                                  '> GEW<'||vMatPrjRec.vMat.GEW||
+                                  '> BREITE<'||vMatPrjRec.vMat.BREITE ||
+                                  '> DICKE<'||vMatPrjRec.vMat.DICKE ||
+                                  '> LAENGE<'||vMatPrjRec.vMat.LAENGE ||
+                                  '> INNENDM<'||vMatPrjRec.vMat.INNENDM ||
+                                  '> DIAGONALE<'||vMatPrjRec.vMat.DIAGONALE ||'>', LOCATION);
+
+         kmpPES.MatAenderung(vMatPrjRec, pio_MatActionCtx.EK);
+      ELSE
+        gloLogPrj.trace('NO UPDATE BEZEICHNUNG<'||vMatPrjRec.vMat.BEZEICHNUNG||'>', LOCATION);
+      END IF;    
+
+      pio_MatActionCtx.MatPrjRecOut_L(vI) := vMatPrjRec;
+
+    END IF;
+
+  END LOOP;
+
+ 
+
+  gloLogPrj.traceOut(' ', LOCATION);
+
+END coilUpdate;
+
+-- ===========================================================================
+-- PROCEDURE:   slabUpdate
+--
+-- DESCRIPTION: Set default values for slabs:
+--              - Clase calidad.
+--
+-- USAGE:       Glo_HandlerList entry for
+--              ContextName = 'MatActionPES'
+--              HandlerType = 'postMatAction'
+--              Condition = Mat update or creation; mat type = slab
+-- ===========================================================================
+PROCEDURE slabUpdate(
+  pio_MatActionCtx    IN OUT  kmpPES.typMatActionPESCtx
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'slabUpdate'; 
+  vMatPrjRec        gloDefPrj.typMatPrjRec;  
+  vMatUpdated       BOOLEAN := FALSE;
+  vQualCode         MATCHAR.CVALUE%TYPE;
+  vSteelGrade       MATCHAR.CVALUE%TYPE;
+  vFAURec            gloDefPrj.typFauPrjRec;
+BEGIN
+  gloLogPrj.traceIn(' ', LOCATION);
+
+  FOR vI IN 1..pio_MatActionCtx.MatPrjRecOut_L.COUNT 
+  LOOP  
+    vMatPrjRec  := pio_MatActionCtx.MatPrjRecOut_L(vI);
+
+    IF NVL(pio_MatActionCtx.EK.FREIEINFO5,'-') <> LOCATION THEN
+
+      vFAURec.vFAU.FA_NR := vMatPrjRec.vMat.FA_NR;
+      entFau.sel(vFAURec);
+      vSteelGrade := vFAURec.vFAU.GRADECHEMISTRY;
+
+      entDDGenericChar.getValueC(vMatPrjRec.vMatCharCont, 'QUAL_CODE', vQualCode);
+      IF vQualCode IS NULL OR vQualCode = '' THEN
+        -- Recover planned quality code from FAU
+        vQualCode := kmpCharAuxPrx.getPoCharCValue(vMatPrjRec.vMat.FA_NR, 'PLAN_QUAL_CODE');
+      END IF;
+
+      gloLogPrj.Dbg('QUAL_CODE for ['  || vMatPrjRec.vMat.BEZEICHNUNG || ']: [' || vQualCode || ']');
+      gloLogPrj.Dbg('STEELGRADE for [' || vMatPrjRec.vMat.BEZEICHNUNG || ']: [' || vSteelGrade || ']');
+        
+      IF vSteelGrade IS NOT NULL AND vQualCode IS NOT NULL THEN
+        vMatPrjRec.vMat.XCALIDAD := vSteelGrade || vQualCode;
+        vMatUpdated := TRUE;
+      END IF;
+
+      -- More updates can be added from here if required
+
+      -- Commit the changes
+      IF vMatUpdated THEN
+        pio_MatActionCtx.EK.FREIEINFO5 := LOCATION; -- Mark as modified in order to avoid recursive calls
+        kmpPES.MatAenderung(vMatPrjRec, pio_MatActionCtx.EK);
+        gloLogPrj.Dbg('Updated LOCAL ID [' || vMatPrjRec.vMat.BEZEICHNUNG ||
+                      ']: XCALIDAD (clase calidad) = [' || vMatPrjRec.vMat.XCALIDAD || ']');
+      END IF;
+    END IF;
+
+    -- Finally, we update the output parameter
+    pio_MatActionCtx.MatPrjRecOut_L(vI) := vMatPrjRec;
+
+  END LOOP;
+
+  gloLogPrj.traceOut(' ', LOCATION);
+END slabUpdate;
+
+
+-- ===========================================================================
+--
+-- PROCEDURE:   coilStatusUpdate
+--
+-- DESCRIPTION: updates coil status based on MESSE-980:
+--    - DCP: unblocked and allocated to a PO
+--    - DSP: unblocked and deallocated
+--    - BCP: blocked and allocated to a PO
+--    - BSP: blocked and deallocated.
+-- XCOILSTATUS is set to NULL for MATs that are not a coil.
+--
+--  Considerations: 
+--   - Aallocated/deallocated: if the coil is allocated to a Rework, MasterPOID 
+--     of the rework PO is considered.
+--   - Blocked: instead of blocked, we consider whether the coil has activa
+--     blocking defects or not.
+--
+-- USAGE:       Glo_HandlerList entry for
+--              ContextName = 'MatActionPES'
+--              HandlerType = 'postMatAction' 
+--
+-- HISTORY:     aperez 2025-08-01 created
+--
+-- ===========================================================================
+PROCEDURE coilStatusUpdate (
+  pio_MatActionCtx    IN OUT  kmpPES.typMatActionPESCtx
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'coilStatusUpdate';
+  vMatPrjRec        gloDefPrj.typMatPrjRec;  
+  vHasBlockingDefs  BOOLEAN;
+  vIsAllocated      BOOLEAN;
+  vNewStatus        MAT.XCOILSTATE%TYPE;
+  vEK               gloDefprj.typEreigniskontextprj := pio_MatActionCtx.EK;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  FOR vI IN 1..pio_MatActionCtx.MatPrjRecOut_L.COUNT 
+  LOOP  
+ 
+    -- Load MAT
+    vMatPrjRec  := pio_MatActionCtx.MatPrjRecOut_L(vI);
+    entMat.sel(vMatPrjRec);
+
+    -- Production statuses apply only for PRODUCTIVE coils, and actually the handler is setup only for coils
+    IF vMatPrjRec.vMat.TYP = entMat.TYPE_COIL AND vMatPrjRec.vMat.P_STATUS = entMAT.P_STATUS_PRODUCTION THEN
+      vIsAllocated := entMatPrx.isDeallocated(vMatPrjRec.vMat) = glo.FLAG_NO;
+      vHasBlockingDefs := entMatFehlerPrx.hasBlockingDefectOfType(vMatPrjRec.vMat.ME_ID);
+      gloLogPrj.Dbg('Allocated = [' || glo.to_varchar(vIsAllocated) 
+                    || ']; Has blocking defects: [' || glo.to_varchar(vHasBlockingDefs)
+                    || ']; Q Disp: [' || vMatprjRec.vMat.BEWERTUNGTECHNISCH
+                    || ']', LOCATION);
+
+      IF vMatPrjRec.vMat.BEWERTUNGTECHNISCH = kmpQMQDPrx.DOWNGRADE_3A THEN
+        vNewStatus := entMatPrx.PRODUCTION_STATUS_CHA;
+      ELSIF vIsAllocated AND NOT vHasBlockingDefs THEN
+        vNewStatus := entMatPrx.PRODUCTION_STATUS_DCP;
+      ELSIF NOT vIsAllocated AND NOT vHasBlockingDefs THEN
+        vNewStatus := entMatPrx.PRODUCTION_STATUS_DSP;
+      ELSIF vIsAllocated AND vHasBlockingDefs THEN
+        vNewStatus := entMatPrx.PRODUCTION_STATUS_BCP;
+      ELSIF NOT vIsAllocated AND vHasBlockingDefs THEN
+        vNewStatus := entMatPrx.PRODUCTION_STATUS_BSP;                
+      END IF;
+
+      gloLogPrj.Dbg('Old status: [' || vMatprjRec.vMat.XCOILSTATE || ']; New status: [' || vNewStatus || ']', LOCATION);
+      IF NOT glo.Equals(vNewStatus, vMatPrjRec.vMat.XCOILSTATE) THEN
+        vMatPrjRec.vMat.XCOILSTATE := vNewStatus;
+        -- We are using a local variable for the EK because the Quality handlers
+        -- that are called after this expect the context to be populated with the 
+        -- current operation 
+        vEK.FA_NR := vMatPrjRec.vMat.FA_NR;
+        vEK.AG_ID := vMatPrjRec.vMat.AG_ID;
+        kmpPES.MatAenderung(vMatPrjRec, vEK);
+        gloLogPrj.trace('UPDATED BEZEICHNUNG<'||vMatPrjRec.vMat.BEZEICHNUNG||
+                                  '> STATUS<'||vMatPrjRec.vMat.XCOILSTATE||'>', LOCATION);
+      ELSE
+        gloLogPrj.trace('NO UPDATE BEZEICHNUNG<'||vMatPrjRec.vMat.BEZEICHNUNG||'>', LOCATION);
+      END IF;    
+
+      pio_MatActionCtx.MatPrjRecOut_L(vI) := vMatPrjRec;
+    END IF;
+  END LOOP;
+
+  gloLogPrj.traceOut('', LOCATION);
+END coilStatusUpdate;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    L_CopyPrePOData4RewokPO
+--
+-- DESCRIPTION:  copies target dimension data from original PO to rework PO
+--
+-- HISTORY:     calvarez 2024-03-07 created
+--
+--
+-- ===========================================================================
+PROCEDURE L_CopyPrePOData4RewokPO(
+  pi_FA_NR             IN      FAG.FA_NR%TYPE
+)
+IS
+  LOCATION          CONSTANT gloLog.typLocation := PACKNAME||'L_CopyPrePOData4RewokPO';
+  vRewFA_NR         FAG.FA_NR%TYPE := pi_FA_NR;
+  vFA_NROri         FAG.FA_NR%TYPE;
+  vSQL              VARCHAR2(2000);
+  vFA_NRPre         FAG.FA_NR%TYPE;
+  vAG_IDPre         FAG.AG_ID%TYPE;
+BEGIN
+  gloLogPrj.traceIn('Copy prePO data for rework PO<' || vRewFA_NR || '>', LOCATION);
+  -- If rework order, get initial order
+  IF entFauPES.isReworkOrder(vRewFA_NR) AND tabFAUZ.exist(vRewFA_NR, 1) THEN --tabFAUZ.exist means material to be reworked has PO.
+    SELECT FA_NR_REF,AG_ID_REF INTO vFA_NRPre, vAG_IDPre
+      FROM FAUZ
+     WHERE FA_NR = vRewFA_NR
+       AND LFD_NR = 1;
+
+    gloLogPrj.trace('Original PO is ' || vFA_NRPre || '/' ||vAG_IDPre, LOCATION);
+    -- if no po, return 
+    IF vFA_NRPre IS NULL OR vAG_IDPre IS NULL THEN
+      gloLogPrj.trace('No initial order exists for rework order <' || vRewFA_NR || '>.', LOCATION);
+      RETURN;
+    END IF;
+
+  END IF;
+
+  gloLogPrj.trace('Previous PO is ' || vFA_NRPre || '/' ||vAG_IDPre, LOCATION);
+
+  FOR vi IN (SELECT COLUMN_NAME, DATA_TYPE FROM COLS
+                WHERE TABLE_NAME = 'FAG' AND COLUMN_NAME IN('OUTLENGTHMAX','OUTLENGTHMIN'
+                ,'OUTLENGTHTGT', 'OUTTHICKNESSMAX','OUTTHICKNESSMIN','OUTTHICKNESSTGT'
+                ,'OUTWEIGHTMAX','OUTWEIGHTMIN','OUTWEIGHTTGT','OUTWIDTHMAX','OUTWIDTHMIN','OUTWIDTHTGT')
+                ORDER BY COLUMN_ID)
+  LOOP
+
+    IF vi.DATA_TYPE IN ('VARCHAR2') THEN
+      vSQL :=  'DECLARE '
+                ||'vPre varchar2(200); '
+                ||'vorig  varchar2(200); '
+                ||'BEGIN  '
+                ||'SELECT MAX(' || vi.COLUMN_NAME ||') INTO vPre FROM FAG WHERE FA_NR = :1 AND AG_ID = :2; '
+                ||'SELECT MAX(' || vi.COLUMN_NAME ||'GEO) INTO vorig FROM FAU WHERE FA_NR = :3  ; '
+                ||'IF vorig IS NULL AND vPre IS NOT NULL  THEN '
+                ||'UPDATE FAU SET '|| vi.COLUMN_NAME ||'GEO  = vPre  WHERE  FA_NR = :3   ; '
+                ||' END IF; '
+                ||'END; ';
+      gloLogPrj.trace('copy FAU data from original FAU string:'||vSQL, LOCATION);
+
+      EXECUTE IMMEDIATE vSQL USING vFA_NRPre, vAG_IDPre, vRewFA_NR;
+    ELSIF  vi.DATA_TYPE IN ('DATE') THEN
+      vSQL :=  'DECLARE '
+                ||'vPre   DATE; '
+                ||'vorig  DATE; '
+                ||'BEGIN  '
+                ||'SELECT MAX(' || vi.COLUMN_NAME ||') INTO vPre FROM FAG WHERE FA_NR = :1 AND AG_ID = :2; '
+                ||'SELECT MAX(' || vi.COLUMN_NAME ||'GEO) INTO vorig FROM FAU WHERE FA_NR = :3  ; '
+                ||'IF vorig IS NULL AND vPre IS NOT NULL  THEN '
+                ||'UPDATE FAU SET '|| vi.COLUMN_NAME ||'GEO  = vPre  WHERE  FA_NR = :3   ; '
+                ||' END IF; '
+                ||'END; ';
+      gloLogPrj.trace('copy FAU data from original FAU date:'||vSQL, LOCATION);
+
+      EXECUTE IMMEDIATE vSQL USING vFA_NRPre, vAG_IDPre,vRewFA_NR ;
+
+    ELSIF   vi.DATA_TYPE IN ('NUMBER') THEN
+      vSQL :=  'DECLARE '
+                ||'vPre NUMBER; '
+                ||'vorig  NUMBER;'
+                ||'BEGIN  '
+                ||'SELECT MAX(' || vi.COLUMN_NAME ||') INTO vPre FROM FAG WHERE FA_NR = :1 AND AG_ID = :2; '
+                ||'SELECT MAX(' || vi.COLUMN_NAME ||'GEO) INTO vorig FROM FAU WHERE FA_NR = :3  ; '
+                ||'IF vorig IS NULL AND vPre IS NOT NULL  THEN '
+                ||'UPDATE FAU SET '|| vi.COLUMN_NAME ||'GEO  = vPre  WHERE  FA_NR = :3   ; '
+                ||' END IF; '
+                ||'END; ';
+      gloLogPrj.trace('copy FAU data from original FAU number:'||vSQL, LOCATION);
+      EXECUTE IMMEDIATE vSQL USING vFA_NRPre, vAG_IDPre, vRewFA_NR ;
+    END IF;
+  END LOOP;
+
+  --copy fag data from original fag to all rework fags
+  FOR ci IN (SELECT COLUMN_NAME, DATA_TYPE FROM COLS
+                WHERE TABLE_NAME = 'FAG' AND COLUMN_NAME IN('OUTLENGTHMAX','OUTLENGTHMIN'
+                ,'OUTLENGTHTGT', 'OUTTHICKNESSMAX','OUTTHICKNESSMIN','OUTTHICKNESSTGT'
+                ,'OUTWEIGHTMAX','OUTWEIGHTMIN','OUTWEIGHTTGT','OUTWIDTHMAX','OUTWIDTHMIN','OUTWIDTHTGT')
+                ORDER BY COLUMN_ID)
+  LOOP
+
+    IF ci.DATA_TYPE IN ('VARCHAR2') THEN
+      vSQL :=  'DECLARE '
+                ||'vPre varchar2(200); '
+                ||'vorig  varchar2(200); '
+                ||'BEGIN  '
+                ||'SELECT MAX(' || ci.COLUMN_NAME ||') INTO vPre FROM FAG WHERE FA_NR = :1 AND AG_ID = :2; '
+                ||'UPDATE FAG SET '|| ci.COLUMN_NAME ||'  = vPre  WHERE  FA_NR = :3 ; '
+                ||'END; ';
+      gloLogPrj.trace('copy fag data from original fag string:'||vSQL, LOCATION);
+
+      EXECUTE IMMEDIATE vSQL USING vFA_NRPre, vAG_IDPre,vRewFA_NR ;
+    ELSIF  ci.DATA_TYPE IN ('DATE') THEN
+      vSQL :=  'DECLARE '
+                ||'vPre   DATE; '
+                ||'vorig  DATE; '
+                ||'BEGIN  '
+                ||'SELECT MAX(' || ci.COLUMN_NAME ||') INTO vPre FROM FAG WHERE FA_NR = :1 AND AG_ID = :2; '
+                ||'UPDATE FAG SET '|| ci.COLUMN_NAME ||'  = vPre  WHERE  FA_NR = :3  ; '
+                ||'END; ';
+      gloLogPrj.trace('copy fag data from original fag date:'||vSQL, LOCATION);
+
+      EXECUTE IMMEDIATE vSQL USING vFA_NRPre, vAG_IDPre,vRewFA_NR ;
+
+    ELSIF   ci.DATA_TYPE IN ('NUMBER') THEN
+      vSQL :=  'DECLARE '
+                ||'vPre NUMBER; '
+                ||'vorig  NUMBER;'
+                ||'BEGIN  '
+                ||'SELECT MAX(' || ci.COLUMN_NAME ||') INTO vPre FROM FAG WHERE FA_NR = :1 AND AG_ID = :2; '
+                ||'UPDATE FAG SET '|| ci.COLUMN_NAME ||'  = vPre  WHERE  FA_NR = :3;'
+                ||'END; ';
+      gloLogPrj.trace('copy fag data from original fag number:'||vSQL, LOCATION);
+      EXECUTE IMMEDIATE vSQL USING vFA_NRPre, vAG_IDPre,vRewFA_NR ;
+    END IF;
+  END LOOP;
+
+  gloLogPrj.traceOut('', LOCATION);
+END L_CopyPrePOData4RewokPO;
+-- ===========================================================================
+-- PROCEDURE:   createAndActivateRework
+--
+-- DESCRIPTION: Create and activate rework
+-- ===========================================================================
+Procedure createAndActivateRework(
+  pi_TemplateId    IN              FAU_ST.FAU_ST_ID%TYPE,
+  pio_MatPrjRec    IN OUT NOCOPY   gloDefPrj.typMatPrjRec,
+  pio_EK           IN OUT NOCOPY   gloDefPrj.typEreignisKontextPrj
+)
+is
+  LOCATION     CONSTANT gloLog.typLocation := PACKNAME||'createAndActivateRework';
+
+  vMaterial         gloDefPrj.typMatPrjRec;
+  vMatList          typTMEId := typTMEId();
+  vMatR             typRMEId := typRMEId();
+  vFauSTId          fau.FAU_ST_ID%type;
+  vMatFehlers       gloDefPES.typMatFehler_L;
+  vMaterials        tabMat.typTabRow;
+
+  vOrigOrder        FAU%ROWTYPE;
+  vReworkOrder      FAU%ROWTYPE;
+begin
+
+  gloLogPrj.traceIn('pio_MatPrjRec.vMat.ME_ID<' || pio_MatPrjRec.vMat.ME_ID || '>', LOCATION);
+
+  --Save current PO
+  tabFAU.sel(pio_MatPrjRec.vMat.FA_NR, vOrigOrder, pi_raise => FALSE);
+
+  --Create list of materials
+  vMatR.MEId := pio_MatPrjRec.vMat.me_id;
+  vMatList.extend();
+  vMatList(vMatList.count()) := vMatR;
+
+  --Create Rework for material based on template
+  kmpQMReworkPes.defineReworkFromTemplate(pi_FAU_ST_ID_T  => pi_TemplateId
+                                         ,pi_ME_ID_L      => vMatList
+                                         ,pi_EK           => pio_EK
+                                         ,po_FAU_ST_ID_R  => vFauSTId
+                                         ,pi_reworkOptions  => NULL
+                                         );
+
+  --Activate the rework
+  kmpQMReworkPes.ActivateRework(pi_FAU_ST_ID        => vFauSTId
+                               ,pi_MatFehler_L      => vMatFehlers
+                               ,pi_Ereigniskontext  => pio_EK
+                               ,pi_IsMatRework      => true
+                               ,pi_ReworkReason     => null
+                               ,po_Materials        => vMaterials
+                                );
+
+  entMat.sel(pio_MatPrjRec);
+  pio_EK.FA_NR := pio_MatPrjRec.vMat.FA_NR;
+  pio_EK.AG_ID := pio_MatPrjRec.vMat.AG_ID;
+
+      -- Copy sales item info to rework order
+  IF vOrigOrder.FA_NR IS NOT NULL THEN
+    tabFAU.sel(pio_MatPrjRec.vMat.FA_NR, vReworkOrder);
+    vReworkOrder.AU_NR := vOrigOrder.AU_NR;
+    vReworkOrder.UPOS_NR := vOrigOrder.UPOS_NR;
+    vReworkOrder.TAPVERSION := vOrigOrder.TAPVERSION;
+    tabFAU.upd(vReworkOrder);
+  END IF;
+
+  L_CopyPrePOData4RewokPO(vReworkOrder.FA_NR);
+  
+  gloLogPrj.traceOut(' ', LOCATION);
+
+end createAndActivateRework; 
+
+-- ===========================================================================
+-- PROCEDURE:   addPackingRework
+--
+-- DESCRIPTION: Add re-packing rework after allocation if packing code has changed
+--
+-- USAGE:       Glo_HandlerList entry for
+--              ContextName = 'MatActionPES'
+--              HandlerType = 'postMatAction'
+--              Condition   = '{pio_MatActionCtx.Action} = gloDefPES.MATACTION_ALLOCATE'
+--
+-- HISTORY:     vp  12-09-2025, Need to chage TP_XXX parameters for CP_XXX
+--
+-- ===========================================================================
+PROCEDURE addPackingRework(
+  pio_MatActionCtx    IN OUT  kmpPES.typMatActionPESCtx
+)
+IS
+ LOCATION  CONSTANT gloLog.typLocation := PACKNAME ||'addPackingRework';
+ vDensity NUMBER := gloParameterPrj.GETDENSITYDEFAULT;
+
+ vMatPrjRec          gloDefPrj.typMatPrjRec;  
+ vFAG                FAG%ROWTYPE;
+ vPackingMatChar     MATCHAR%ROWTYPE;
+ vPackingPOChar      POCHAR%ROWTYPE;
+BEGIN
+
+  gloLogPrj.traceIn(' ', LOCATION);
+
+  FOR vI IN 1..pio_MatActionCtx.MatPrjRecOut_L.COUNT 
+  LOOP  
+
+      vMatPrjRec  := pio_MatActionCtx.MatPrjRecOut_L(vI);   
+
+      vPackingMatChar := kmpCharAuxPrx.getMatChar(
+          pi_MEID       => vMatPrjRec.vMAT.ME_ID,
+          pi_CHARNAME   => POCHAR_CP_PACKCD,
+          pi_RAISE      => FALSE
+      );
+
+      vPackingPOChar := kmpCharAuxPrx.getPoChar(
+          pi_POID       => vMatPrjRec.vMat.FA_NR,
+          pi_CHARNAME   => POCHAR_CP_PACKCD,
+          pi_RAISE      => FALSE
+      );   
+
+      IF vPackingMatChar.CVALUE IS NOT NULL AND 
+            NOT GLO.EQUALS(vPackingPOChar.CVALUE, vPackingMatChar.CVALUE) THEN
+      
+        tabFAG.sel(vMatPrjRec.vMat.FA_NR, vMatPrjRec.vMat.AG_ID, vFAG);
+
+        IF vFAG.AGTYP <> entAgStammdatenPrx.POSTEPTYPE_PAC THEN
+          createAndActivateRework(
+            pi_TemplateId    => 'REPACKING',
+            pio_MatPrjRec    => vMatPrjRec,
+            pio_EK           => pio_MatActionCtx.EK);
+        END IF;
+
+      END IF;    
+
+  END LOOP;
+
+  gloLogPrj.traceOut(' ', LOCATION);
+
+END addPackingRework;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    addReworkForCoilCut
+--
+-- DESCRIPTION:  HR coil cut in pickling line (MESSE-282)
+--               standalone procedure to be triggered by handler as a one of
+--               the last steps to created additional PO Step to cut HR coil
+--               on Pickling Line once Esmeralda sends such request by
+--               IsPickedAtDouble = Y
+--
+-- PARAMETER:    pio_MatInPrjRec_L is the list of input materials
+--               pio_MatOutPrjRec_L is the list of produced materials
+--               pio_EK is the event context of the caller
+--
+-- HISTORY:      mzietara 2024-11-04 created
+--
+-- ===========================================================================
+PROCEDURE addReworkForCoilCut(
+  pio_MatInPrjRec_L     IN OUT NOCOPY gloDefPrj.typMatPrjRec_L,
+  pio_MatOutPrjRec_L    IN OUT NOCOPY gloDefPrj.typMatPrjRec_L,
+  pio_EK                IN OUT NOCOPY gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION  CONSTANT  gloLog.typLocation := PACKNAME||'addReworkForCoilCut';
+  vFAU                FAU%ROWTYPE;  
+BEGIN
+  gloLogPrj.traceIn(' ', LOCATION);
+
+  IF pio_MatOutPrjRec_L(1).vMat.FA_NR IS NOT NULL THEN
+    tabFAU.sel(pio_MatOutPrjRec_L(1).vMat.FA_NR, vFAU);
+
+    IF kmpCharAuxPrx.getMatChar(
+          entMAT.getME_ID4LocalId(pio_MatOutPrjRec_L(1).vMat.XSLABID)
+        ,gloDefPrx.ESM_CUT_FLAG).CVALUE = glo.FLAG_YES
+    THEN
+      IF vFAU.ERPMATERIALNR = gloDefPrx.HR_MATERIAL THEN
+          createAndActivateRework(
+            pi_TemplateId    => 'CUT_HR_COIL',
+            pio_MatPrjRec    => pio_MatOutPrjRec_L(1),
+            pio_EK           => pio_EK);      
+      END IF;
+    END IF;
+  END IF;
+
+  gloLogPrj.traceOut(' ', LOCATION);      
+END addReworkForCoilCut;
+
+-- ===========================================================================
+END kmpPESPrx;
+

@@ -1,0 +1,401 @@
+create or replace PACKAGE BODY
+dlgMatPrx AS
+-- =========================================================================
+--
+-- Copyright (C) 2020 PSI Metals
+--
+-- PACKAGE:     dlgMatPrx
+--
+-- DESCRIPTION: Handler for generic dialog actions in Material Management screen
+--
+-- HISTORY:     MAH 2023-06-02 created
+--
+-- =========================================================================
+
+-- global constants
+-- ----------------
+PACKNAME  CONSTANT gloLog.typLocation := 'dlgMatPrx.';
+CRLF     	CONSTANT VARCHAR2(2)				:= CHR(13)||CHR(10);
+
+-- =========================================================================
+--
+-- PROCEDURE:     L_hasLoadStatusReceived
+--
+-- DESCRIPTION:   Check if LoadStatus message was already received from SAP
+--
+-- =========================================================================
+
+	FUNCTION L_hasLoadStatusReceived (
+		pi_MatId	IN MAT.BEZEICHNUNG%TYPE
+	) RETURN BOOLEAN IS
+		vCnt         	PLS_INTEGER :=0;
+	BEGIN
+	  SELECT COUNT(*) INTO vCnt
+		FROM MATCHAR Mch
+		JOIN MAT M ON M.ME_ID = Mch.ME_ID
+	   WHERE M.BEZEICHNUNG = pi_MatId
+			AND Mch.CHARNAME = 'STLOAD'
+			AND Mch.CVALUE 	= 'Y';
+
+		IF vCnt > 0 THEN
+			RETURN TRUE;
+		ELSE
+			RETURN FALSE;
+		END IF;
+	END L_hasLoadStatusReceived;
+-- =========================================================================
+--
+-- PROCEDURE:     checkSetAPA
+--
+-- DESCRIPTION:   Generic action for action id SETAPA
+--
+-- HISTORY:       MAH  2023-06-09 Created
+--
+-- @param pi_DlgContext        dialog context -> see comment to TypRDlgContext4Metals
+--
+-- @throws none
+-- @throws gloErr4<SYSTEM>.<ExceptionName>
+--          <edit description for exception here>
+--
+-- =========================================================================
+PROCEDURE checkSetAPA (
+ 	pi_DlgContext      IN TypRDlgContext4Metals)
+
+IS
+	LOCATION 	CONSTANT gloLog.typLocation := PACKNAME||'checkSetAPA';
+	vMatApaVD	XMATAPA_vd%ROWTYPE;
+	vMat 		MAT%ROWTYPE;
+
+BEGIN
+	gloLogPRJ.TraceIn('Check to see if material is APA', LOCATION);
+
+ 	FOR vIdx in 1..kmpddgtomapctx.tgmat.count
+	LOOP
+
+		vMatApaVD.ME_ID := kmpddgtomapctx.tgmat(vIdx).ME_ID;
+		tabMat.Sel(vMatApaVD.ME_ID, vMat);
+		vMatApaVD.BEZEICHNUNG := kmpddgtomapctx.tgmat(vIdx).BEZEICHNUNG;
+		IF 	vMat.XAPADATE IS NOT NULL THEN
+			vMatApaVD.XAPADATE := vMat.XAPADATE;
+			vMatApaVD.ISSELECTED :=glo.FLAG_YES;
+		ELSE
+			vMatApaVD.XAPADATE := NULL;
+			vMatApaVD.ISSELECTED := glo.FLAG_NO;
+		END IF;
+	kmpddgtomapctx.tgxmatapa_vd(vIdx) := vMatApaVD;
+	END LOOP;
+
+	gloLogPrj.traceOut(' ', LOCATION);
+END checkSetAPA;
+-- =========================================================================
+--
+-- PROCEDURE:     handleSetAPA
+--
+-- DESCRIPTION:   Generic action for action id SETAPA
+--
+-- HISTORY:       MAH  2023-06-02 Created
+--
+-- @param pi_DlgContext        dialog context -> see comment to TypRDlgContext4Metals
+--
+-- @throws none
+-- @throws gloErr4<SYSTEM>.<ExceptionName>
+--          <edit description for exception here>
+--
+-- =========================================================================
+
+PROCEDURE handleSetAPA (
+	pi_DlgContext IN TypRDlgContext4Metals,
+	pio_DlgResult  IN OUT TypTDlgResult4Metals
+)
+IS
+	LOCATION 	 CONSTANT gloLog.typLocation := PACKNAME||'handleSetAPA';
+  vMatPrjRec 	 gloDefPrj.typMatPrjRec;
+	vEC          gloDefPrj.typEreigniskontextPrj;
+	vWarnList		 VARCHAR2(2000);
+	vCoilCnt		 INTEGER := 0;
+BEGIN
+	gloLogPrj.TraceIn(' ', LOCATION);
+
+	FOR vIdx in 1..kmpddgtomapctx.tgxmatapa_vd.count
+	LOOP
+		gloLogPrj.trace('ISSELECTED:  ' || kmpddgtomapctx.tgxmatapa_vd(vIdx).ISSELECTED, LOCATION);
+		gloLogPrj.trace('XAPADATE:  ' || kmpddgtomapctx.tgxmatapa_vd(vIdx).XAPADATE, LOCATION);
+
+		IF kmpddgtomapctx.tgxmatapa_vd(vIdx).ISSELECTED = glo.FLAG_NO
+			AND kmpddgtomapctx.tgxmatapa_vd(vIdx).XAPADATE IS NOT NULL
+			AND L_hasLoadStatusReceived(kmpddgtomapctx.tgxmatapa_vd(vIdx).BEZEICHNUNG)
+		THEN
+			vWarnList := vWarnList||CRLF||kmpddgtomapctx.tgxmatapa_vd(vIdx).BEZEICHNUNG;
+			vCoilCnt	:= vCoilCnt + 1;
+		END IF;
+	END LOOP;
+
+	IF vWarnList IS NOT NULL THEN
+    IF gloConfirmation2.isEnabled AND NOT gloConfirmation2.isCheckConfirmed(LOCATION) THEN
+				IF vCoilCnt = 1 THEN
+					gloConfirmation2.setCheckObjName(GLOCONFIRMATION2.SIMPLE_CONFIRMATION_OBJNAME);
+				ELSE
+        	gloConfirmation2.setCheckObjName(GLOCONFIRMATION2.COMPLEX_CONFIRMATION_OBJNAME);
+				END IF;
+        gloConfirmation2.addCheckAttrValue(gloConfirmation2.MESSAGE_ATTRNAME, kmpDDGTO.DATATYPE_VARCHAR2,
+				gloLang.translate(gloMsg4PRJMD.packConfirmApaForLoadStatus(vWarnList), gloEnv.getLngCode()));
+				gloConfirmation2.requestConfirmation(LOCATION);
+    END IF;
+	END IF;
+
+	FOR vIdx in 1..kmpddgtomapctx.tgxmatapa_vd.count
+	LOOP
+		gloLogPrj.trace('ISSELECTED:  ' || kmpddgtomapctx.tgxmatapa_vd(vIdx).ISSELECTED, LOCATION);
+		entMat.sel(kmpddgtomapctx.tgxmatapa_vd(vIdx).ME_ID, vMatPrjRec);
+		vEC :=  kmpDDGtoMapCtx.vgEventContext;
+		vEC.AG_ID := vMatPrjRec.vMAT.AG_ID;
+		vEC.FA_NR := vMatPrjRec.vMAT.FA_NR;
+
+		IF 	kmpddgtomapctx.tgxmatapa_vd(vIdx).ISSELECTED = glo.FLAG_YES
+		THEN
+			entMatPrx.setAPA(vMatPrjRec, vEC);
+		ELSE
+			entMatPrx.RemoveAPA(vMatPrjRec, vEC);
+		END IF;
+	END LOOP;
+
+	gloLogPrj.traceOut(' ', LOCATION);
+
+END handleSetAPA;
+
+-- =========================================================================
+--
+-- PROCEDURE:     handleCloseHeat
+--
+-- DESCRIPTION:   Generic action for action id CLOSE_HEAT
+--
+-- =========================================================================
+PROCEDURE handleCloseHeat (
+	pi_DlgContext IN TypRDlgContext4Metals,
+	pio_DlgResult  IN OUT TypTDlgResult4Metals)
+
+IS
+	LOCATION 	CONSTANT gloLog.typLocation := PACKNAME||'handleCloseHeat';
+BEGIN
+	gloLogPRJ.TraceIn(' ', LOCATION);
+
+	kmpPESPrx.closeHeat(
+		pio_Heat => kmpDDGTOMAPCtx.tgXHeat(1)
+	   ,pio_EK   => kmpDDGTOMAPCtx.vgEventContext
+	);
+
+	gloLogPrj.traceOut(' ', LOCATION);
+
+END handleCloseHeat;
+
+-- =========================================================================
+--
+-- PROCEDURE:     handleBookOutScrap
+--
+-- DESCRIPTION:   Generic action for action id BOOKOUTSCRAP
+--
+-- HISTORY:       calvarez  2024-09-30 Created
+--
+--
+-- =========================================================================
+PROCEDURE handleBookOutScrap (
+  pi_DlgContext IN TypRDlgContext4Metals,
+  pio_DlgResult  IN OUT TypTDlgResult4Metals
+)
+IS
+	LOCATION 	CONSTANT gloLog.typLocation := PACKNAME||'handleBookOutScrap';
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+  vEK                gloDefPrj.typEreigniskontextPrj;
+BEGIN
+	gloLogPRJ.TraceIn(' ', LOCATION);
+	IF kmpDDGTOMAPCtx.tgMat.COUNT = 1 THEN
+    vMatPrjRec.vMAT.ME_ID := kmpDDGTOMapCtx.tgMat(1).ME_ID;
+		entMat.sel(vMatPrjRec);
+
+		-- ----------------------------------------
+		-- check if the material active
+		-- ----------------------------------------
+		IF glo.equals(vMatPrjRec.vMat.SYS_KZ, gloDef.SYS_KZ_GELOESCHT) THEN
+			gloErr4PRJMD.raiseMatUnactive(vMatPrjRec.vMat.BEZEICHNUNG);
+		END IF;
+
+		-- ----------------------------------------
+		-- check if the material is still allocated
+		-- ----------------------------------------
+		IF kmpCheckPES.isMatAngebunden(vMatPrjRec.vMat) OR vMatPrjRec.vMat.BEWERTUNGTECHNISCH <> '3A' THEN
+			gloErr4PRJMD.raiseScrapNotAllowed;
+		END IF;
+
+		kmpPES.MatVerschrottung(
+      pio_MatPrjRec       => vMatPrjRec,
+      pio_Ereigniskontext => kmpDDGTOMAPCtx.vgEventContext);
+
+	END IF;
+	gloLogPrj.traceOut(' ', LOCATION);
+
+END handleBookOutScrap;
+
+-- =========================================================================
+--
+-- FUNCTION:     isFirstOfSequence
+--
+-- DESCRIPTION:   Returns TRUE if material is first of his sequence
+--								If no step id is sent, the one from material record is used.
+--
+-- HISTORY:       calvarez 2024-04-29 created
+-- =========================================================================
+FUNCTION isFirstOfSequence (
+	pi_MeId           IN  MAT.ME_ID%TYPE,
+	pi_AG_ID					IN 	FAG.AG_ID%TYPE := NULL
+)RETURN BOOLEAN
+IS
+	vMatPrjRec		gloDefPrj.TypMatprjRec;
+BEGIN
+	vMatPrjRec.vMAT.ME_ID := pi_MeId;
+	entMat.sel(vMatPrjRec);
+	RETURN entMatPrx.isFirstOfSequence(vMatPrjRec, pi_AG_ID);
+END isFirstOfSequence;
+-- =========================================================================
+--
+-- FUNCTION:     isLastOfSequence
+--
+-- DESCRIPTION:   Returns TRUE if material is last of his sequence
+--								If no step id is sent, the one from material record is used.
+--
+-- HISTORY:       calvarez 2024-04-29 created
+-- =========================================================================
+FUNCTION isLastOfSequence (
+	pi_MeId           IN  MAT.ME_ID%TYPE,
+	pi_AG_ID					IN 	FAG.AG_ID%TYPE := NULL
+)RETURN BOOLEAN
+IS
+	vMatPrjRec		gloDefPrj.TypMatprjRec;
+BEGIN
+	vMatPrjRec.vMAT.ME_ID := pi_MeId;
+	entMat.sel(vMatPrjRec);
+	RETURN entMatPrx.isLastOfSequence(vMatPrjRec, pi_AG_ID);
+END isLastOfSequence;
+-- =========================================================================
+--
+-- FUNCTION:     getMatSteelGrade
+--
+-- DESCRIPTION:   Returns Steel Grade for material based on XHEAT.HEATGRADE
+--
+-- =========================================================================
+FUNCTION getMatSteelGrade (
+  pi_MeId         IN MAT.ME_ID%TYPE
+) RETURN XHEAT.HEATGRADE%TYPE
+IS
+	vMatPrjRec		gloDefPrj.TypMatprjRec;
+BEGIN
+	vMatPrjRec.vMAT.ME_ID := pi_MeId;
+	entMat.sel(vMatPrjRec);
+	RETURN vMatPrjRec.vMAT.GRADE;
+END getMatSteelGrade;
+
+-- =========================================================================
+--
+-- PROCEDURE:     checkCutScrap
+--
+-- DESCRIPTION:   Check unplanned cut action.
+--
+-- =========================================================================
+PROCEDURE checkCutScrap (
+  pi_DlgContext IN TypRDlgContext4Metals
+)
+IS
+  LOCATION     	CONSTANT gloLog.typLocation := PACKNAME||'checkCutScrap';
+  vIdxM        	BINARY_INTEGER;
+	vMat					MAT%ROWTYPE;
+	vParentMat		MAT%ROWTYPE;
+	vFagVP				FAGVP%ROWTYPE;
+	vPgz					PGZ%ROWTYPE;
+BEGIN
+  vIdxM:=dlgGAUtilPESPrj.checkNotNull4Mat(gloDD.CHECK_ONE_OR_MULTIPLE);
+
+  kmpDDGTOMAPCtx.tgMat(1).DICHTE := gloParameterPrj.GETDENSITYDEFAULT;
+
+	-- MESSE-1069: prevent action Cut Scrap if the coil is being processed in another line
+	-- Parent coils   --> scheduled to a program that is not cancelled nor finished
+	-- Children coils --> previous case or parent coil is not finished processing
+	tabMat.sel(kmpDDGTOMAPCtx.tgMat(1).ME_ID, vMat);
+	vPgz := entSemPGZ.getPGZ2FAGAndMe_Id(vMat.FA_NR, vMat.AG_ID, vMat.ME_ID, pi_WithException  => FALSE);
+
+	IF vPgz.P_STATUS NOT IN (entPGZ.P_STATUS_CANCELED, entPGZ.P_STATUS_FINISHED) THEN
+		tabFagVP.sel(vMat.FA_NR, vMat.AG_ID, 0, vFagVP);
+		gloErr4PrjMd.raiseCoilIsProcessing(vMat.BEZEICHNUNG, vFagVP.ANLAGE);
+
+	ELSIF kmpProdCoilPESPrx.isMotherCoilProductionStarted(vMat.ME_ID) THEN
+		vParentMat := entMatPrx.getParentCoil(vMat.ME_iD);
+		tabFagVP.sel(vParentMat.FA_NR, vParentMat.AG_ID, 0, vFagVP);
+		gloErr4PrjMd.raiseMotherCoilIsProcessing(vMat.BEZEICHNUNG, vParentMat.BEZEICHNUNG, vFagVP.ANLAGE);
+	END IF;
+
+END checkCutScrap;
+
+
+-- =========================================================================
+--
+-- PROCEDURE:     handleCutScrap
+--
+-- DESCRIPTION:   Perform handler of unplanned cut action.
+--                Changed for CR MESSE 1061 added confirmation for cutScrap 
+-- =========================================================================
+PROCEDURE handleCutScrap (
+  pi_DlgContext  IN     TypRDlgContext4Metals,
+  pio_DlgResult  IN OUT TypTDlgResult4Metals
+)
+IS
+  LOCATION      CONSTANT gloLog.typLocation := PACKNAME||'handleCutScrap';
+
+  vEK                    gloDefPrj.typEreigniskontextPrj := kmpDDGTOMAPCtx.vgEventContext;
+  vMatPrjRec             gloDefPrj.TypMatprjRec;
+  vAnlage                anlage%ROWTYPE;
+  vPParCatMask           gloDefPPAR.typPParCategoryMask;
+  vPParRefMask           gloDefPPAR.typPParReferenceMask;
+  vScrap_L               gloDefPES.typGeom_L;
+
+  vtypGeometrie          gloDefPES.typGeometrie;
+BEGIN
+  gloLogPrj.TraceIn('', LOCATION);
+  tabANLAGE.sel(ENTANLAGEPRX.LINE_SE_HR_HRM1, vAnlage);
+  entMat.sel(kmpDDGTOMAPCtx.tgMat(1).ME_ID, vMatPrjRec, pi_FlagLoadAllChars => TRUE);
+  gloLogPrj.trace('ME_ID CUTSCRAP  ' || kmpDDGTOMAPCtx.tgMat(1).ME_ID, LOCATION);
+  
+  
+  
+
+  vEK.FREIEINFO1 := gloDefPrx.MATEREIGNIS_FREIEINFO_REPAIR;
+
+  kmpProdPES.bookScrap(
+    pi_Anlage        =>  vAnlage
+   ,pio_MatPrjRec    =>  vMatPrjRec
+   ,pio_EK           =>  vEK
+   ,pio_PParCatMask  =>  vPParCatMask
+   ,pio_PParRefMask  =>  vPParRefMask
+   ,pio_TPPar        =>  kmpDDGTOMAPCtx.tgPPAR
+   ,pio_Scrap_L      =>  vScrap_L
+   ,pi_LO            =>  NULL );
+-- MESSE 1016 change
+IF gloConfirmation2.isEnabled AND NOT gloConfirmation2.isCheckConfirmed(LOCATION) THEN
+    gloLogPrj.Info('requesting confirmation',LOCATION);
+    gloConfirmation2.setCheckObjName('SIMPLE_CONFIRMATION');
+    gloConfirmation2.addCheckAttrValue(
+    gloConfirmation2.MESSAGE_ATTRNAME, kmpDDGTO.DATATYPE_VARCHAR2, 'Confirmar recorte!');
+    gloConfirmation2.requestConfirmation(LOCATION);
+END IF;          
+          
+  vMatPrjRec.vMat.GEW             := ROUND(vMatPrjRec.vMat.GEW);
+  vMatPrjRec.vMat.XPROCESSWEIGHT  := vMatPrjRec.vMat.GEW;
+  entGenericCharPrx.setValueC(vMatPrjRec.vMatCharCont, entMatWeightPrx.MATCHAR_WEIGHT_VALIDATED, NULL);
+
+  kmpPES.MatAenderung(vMatPrjRec, vEK);
+--END IF;
+  gloLogPrj.TraceOut('', LOCATION);
+
+END handleCutScrap;
+
+
+-- =========================================================================
+END dlgMatPrx;
+----

@@ -1,0 +1,2267 @@
+create or replace PACKAGE BODY kmpOD2FMMasterDataPrx AS
+-- ===========================================================================
+-- Copyright (C) 2008 PSI BT
+--
+-- PACKAGE:      kmpOD2FMMasterDataPrx
+--
+-- DESCRIPTION:  Read master data from OD and mantain it into Factory Model tables
+--
+-- HISTORY:      Calvarez 5-16-2024 created
+--
+--
+-- ===========================================================================
+--
+-- Global constants
+-- ----------------
+--
+PACKNAME     CONSTANT gloLog.typLocation := 'kmpOD2FMMasterDataPrx.';
+
+-- Global types
+-- ------------
+--
+-- Global variables
+-- ----------------
+--
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getGrades2
+--
+-- DESCRIPTION: Separate the different grades from CONDITION row
+--
+--
+-- ===========================================================================
+PROCEDURE L_getGrades2(
+  pi_Grades        IN PPC.PPC_MD_DER_CELLS.LOW_VALUE%TYPE,
+  po_GradeArr      OUT typTString,
+  po_CountGradeArr OUT NUMBER
+)
+IS
+  LOCATION   CONSTANT gloLog.typLocation := PACKNAME||'L_getGrades2';
+  I          INTEGER;
+  vK         INTEGER;
+  vGradesArr typTString := typTString();
+  vLenght    INTEGER;
+  vGrades    VARCHAR(550);
+  vFirst     INTEGER;
+  nbElem     INTEGER;
+
+BEGIN
+
+  vFirst  := INSTR(pi_Grades,'(');
+  vLenght := INSTR(pi_Grades,')') - vFirst - 1;
+  vGrades := substr(pi_Grades, vFirst+1, vLenght);
+  nbElem  := ROUND(vLenght / 7) ;
+  
+  IF nbElem = 1 THEN 
+    vGradesArr.EXTEND;
+    vGradesArr(1) := to_number(substr(vGrades, 2, 4));
+
+  ELSIF nbElem > 1 THEN 
+
+    FOR vk IN 1..nbElem
+    LOOP
+      I := instr(vGrades, ',');
+      vGradesArr.EXTEND;
+      IF I > 0 THEN
+        vGradesArr(vk) := to_number(substr(vGrades, 2, 4));
+        vGrades := substr(vGrades,I+1);
+      ELSE
+        vGradesArr(vk) := to_number(substr(vGrades, 2, 4));
+      END IF; 
+
+    END LOOP;
+  END IF;
+
+  po_GradeArr      := vGradesArr;
+  po_CountGradeArr := nbElem;
+
+END L_getGrades2;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_updateGradeMixMD
+--
+-- DESCRIPTION: reads heat grade mix MD from OD and mantains XCASTGRADETRANSITION.
+--
+-- HISTORY:     calvarez 2024-05-15 created
+--
+-- ===========================================================================
+PROCEDURE L_updateGradeMixMD
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_updateGradeMixMD';
+  vRow          XCASTGRADETRANSITION%ROWTYPE;
+  k             NUMBER := 0; 
+  m             NUMBER;  
+  vGrade1       NUMBER := 0;
+  vGrade1Prev   NUMBER := 0;
+  vGrades2Array typTString;
+  vNbGrades2    NUMBER;
+  vMezcla       NUMBER;
+
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- we empty table XCASTGRADETRANSITION
+  EXECUTE IMMEDIATE ('TRUNCATE TABLE XCASTGRADETRANSITION');
+
+  --  We read "QR_MEZCLA_GRADOS" rule to get the differents mixability conditions, 
+  -- store them and insert into XCASTGRADETRANSITION
+  FOR vMixGrade IN ( 
+    SELECT tc.DER_CELL_POS, tc.LOW_VALUE, tcol.DER_COL_POS, tcol.PAR_ID
+    FROM PPC.PPC_MD_DER_CELLS tc 
+    LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcol 
+    ON (tc.der_col_no = tcol.der_col_no) 
+    WHERE (tcol.der_col_no IN
+       (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcol2 
+        WHERE tcol2.der_table_no in 
+          (SELECT der_table_no FROM PPC.ppc_md_der_tables tt 
+           WHERE tt.der_table_name='QR_MEZCLA_GRADOS')))
+           ORDER by DER_CELL_POS, tcol.DER_COL_POS ASC 
+  )
+  LOOP
+      IF vMixGrade.PAR_ID = 'CA_ID' THEN
+        vGrade1        := to_number(vMixGrade.LOW_VALUE);
+        vRow.FIRSTGRADE := vGrade1;
+
+        IF vGrade1 != vGrade1Prev THEN
+          k           := k + 1;
+          m           := 0;
+          vGrade1Prev := vGrade1;
+        END IF;
+
+      END IF;
+      
+      IF vMixGrade.PAR_ID = 'CONDITION' THEN
+        L_getGrades2(vMixGrade.LOW_VALUE, vGrades2Array, vNbGrades2);     
+      END IF;
+
+      IF vMixGrade.PAR_ID = 'COD_MEZCLA' THEN 
+         IF vMixGrade.LOW_VALUE = 'NEX' THEN 
+            vMezcla  := 0; 
+         ELSE 
+            vMezcla := to_number(vMixGrade.LOW_VALUE);
+         END IF;
+      END IF;
+
+      IF vMixGrade.PAR_ID = 'COD_MEZCLA_TIPO' THEN 
+         vRow.FIRSTGRADE := vGrade1;
+
+         IF vMixGrade.LOW_VALUE = 'NEX'  THEN
+            IF vNbGrades2 IS NOT NULL THEN
+              FOR i in 1 .. vNbGrades2 LOOP
+                  m  := m + 1;
+                  vRow.SECONDGRADE := vGrades2Array(i);
+                  vRow.MIXTYPE := vMezcla;
+                  vRow.CODCOILSTOBLOCK :=  '0';
+                  tabXCASTGRADETRANSITION.ins(vRow, TRUE);
+
+              END LOOP; 
+            END IF;
+            vRow := NULL;
+            vGrades2Array := typTString();
+            vMezcla := NULL;
+            vNbGrades2 := NULL;
+         ELSE
+            IF vNbGrades2 IS NOT NULL THEN
+              FOR i in 1 .. vNbGrades2 LOOP
+                  m  := m + 1;
+                  vRow.SECONDGRADE := vGrades2Array(i);
+                  vRow.MIXTYPE := vMezcla;
+                  vRow.CODCOILSTOBLOCK :=  vMixGrade.LOW_VALUE;
+                  tabXCASTGRADETRANSITION.ins(vRow, TRUE);
+              END LOOP;
+            END IF;
+            vRow := NULL;
+            vGrades2Array := typTString();
+            vMezcla := NULL;     
+            vNbGrades2 := NULL;          
+         END IF;
+      END IF;
+
+  END LOOP;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END L_updateGradeMixMD;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getHR_DMT_ID
+--
+-- DESCRIPTION: Get the HR_DMT_ID value from CALC_INT_METAL_ROUTE_PAR rule
+--         
+-- HISTORY:     sbarreras 2024-05-27 created
+--           
+-- ===========================================================================
+PROCEDURE L_getHR_DMT_ID (
+  pi_STGRSTDNAME   IN  PPC.PPC_MD_DER_CELLS.LOW_VALUE%TYPE,
+  pi_CLASECALIDAD  IN  PPC.PPC_MD_DER_CELLS.LOW_VALUE%TYPE,
+  po_HR_DMT_ID     OUT PPC.PPC_MD_DER_CELLS.LOW_VALUE%TYPE,
+  po_PI_DMT_ID     OUT PPC.PPC_MD_DER_CELLS.LOW_VALUE%TYPE
+)
+IS
+  LOCATION      CONSTANT gloLog.typLocation := PACKNAME||'L_getHR_DMT_ID';
+  vNumRule      NUMBER;
+  vNumRuleAUX   NUMBER;
+  vHR_DMT_ID    PPC.PPC_MD_DER_CELLS.LOW_VALUE%TYPE;
+  vPI_DMT_ID    PPC.PPC_MD_DER_CELLS.LOW_VALUE%TYPE;
+  vCA_ID        VARCHAR2(4);
+  vCount        INTEGER;
+  vDER_CELL_POS NUMBER;
+  vLOW_VALUE    PPC.PPC_MD_DER_CELLS.LOW_VALUE%TYPE;
+
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- Step 1: We read the rule to find the row with the CLASE_CALIDAD 
+  BEGIN
+    SELECT tc2.DER_CELL_POS INTO vNumRule
+    FROM PPC.PPC_MD_DER_CELLS tc2 
+    LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcolA 
+    ON (tc2.der_col_no = tcolA.der_col_no) 
+    WHERE (tcolA.der_col_no IN
+      (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcolB 
+      WHERE tcolB.der_table_no in 
+        (SELECT der_table_no FROM PPC.ppc_md_der_tables tt2 
+         WHERE tt2.der_table_name = 'CALC_INT_METAL_ROUTE_PAR')
+         AND tcolB.PAR_ID = 'CLASE_CALIDAD'))
+    AND LOW_VALUE = pi_CLASECALIDAD
+    ORDER by DER_CELL_POS, tcolA.DER_COL_POS ASC;
+
+  EXCEPTION WHEN NO_DATA_FOUND THEN
+  -- Step 2: If not found, read the CA_ID. If more than 1 row, filter with CP_STGRSTDNAME 
+    vCA_ID := substr(pi_CLASECALIDAD, 1, 4);
+
+    BEGIN 
+      SELECT COUNT (*) INTO vCount
+      FROM PPC.PPC_MD_DER_CELLS tc2 
+      LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcolA 
+      ON (tc2.der_col_no = tcolA.der_col_no) 
+      WHERE (tcolA.der_col_no IN
+         (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcolB 
+          WHERE tcolB.der_table_no in 
+          (SELECT der_table_no FROM PPC.ppc_md_der_tables tt2 
+           WHERE tt2.der_table_name = 'CALC_INT_METAL_ROUTE_PAR')
+           AND tcolB.PAR_ID = 'CA_ID'))
+      AND LOW_VALUE = vCA_ID
+      ORDER by DER_CELL_POS, tcolA.DER_COL_POS ASC;
+
+      IF vCount = 1 THEN
+      -- If it exists only one row with CA_ID, we take it
+        SELECT tc2.DER_CELL_POS INTO vNumRule
+        FROM PPC.PPC_MD_DER_CELLS tc2 
+        LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcolA 
+        ON (tc2.der_col_no = tcolA.der_col_no) 
+        WHERE (tcolA.der_col_no IN
+          (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcolB 
+          WHERE tcolB.der_table_no in 
+            (SELECT der_table_no FROM PPC.ppc_md_der_tables tt2 
+            WHERE tt2.der_table_name = 'CALC_INT_METAL_ROUTE_PAR')
+            AND tcolB.PAR_ID = 'CA_ID'))
+          AND LOW_VALUE = vCA_ID
+          ORDER by DER_CELL_POS, tcolA.DER_COL_POS ASC;
+      ELSIF vCount > 1 THEN
+        -- If more than 1 row fot the CA_ID, filter with the CP_STGRSTDNAME 
+        FOR vRule1 IN ( 
+            SELECT tc2.*
+            FROM PPC.PPC_MD_DER_CELLS tc2 
+            LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcolA 
+            ON (tc2.der_col_no = tcolA.der_col_no) 
+            WHERE (tcolA.der_col_no IN
+              (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcolB 
+                WHERE tcolB.der_table_no in 
+                (SELECT der_table_no FROM PPC.ppc_md_der_tables tt2 
+                WHERE tt2.der_table_name = 'CALC_INT_METAL_ROUTE_PAR')
+                AND tcolB.PAR_ID = 'CA_ID'))
+            AND LOW_VALUE = vCA_ID
+            ORDER by DER_CELL_POS, tcolA.DER_COL_POS ASC
+        )
+        LOOP
+            BEGIN
+              SELECT tc2.DER_CELL_POS , tc2.LOW_VALUE  
+              INTO vDER_CELL_POS, vLOW_VALUE
+              FROM PPC.PPC_MD_DER_CELLS tc2 
+              LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcolA 
+              ON (tc2.der_col_no = tcolA.der_col_no) 
+              WHERE (tcolA.der_col_no IN
+                (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcolB 
+                  WHERE tcolB.der_table_no in 
+                  (SELECT der_table_no FROM PPC.ppc_md_der_tables tt2 
+                  WHERE tt2.der_table_name = 'CALC_INT_METAL_ROUTE_PAR')
+                  AND tcolB.PAR_ID = 'CP_STGRSTDNAME'))
+             -- AND LOW_VALUE = pi_STGRSTDNAME
+              AND DER_CELL_POS = vRule1.DER_CELL_POS
+              ORDER by DER_CELL_POS, tcolA.DER_COL_POS ASC;
+              -- if CP_STGRSTDNAME found , take the Rule number
+              IF vLOW_VALUE = pi_STGRSTDNAME THEN 
+                 vNumRuleAUX := vDER_CELL_POS;
+              ELSE
+                 vNumRuleAUX := NULL;
+              END IF;
+
+            EXCEPTION WHEN NO_DATA_FOUND THEN
+            -- If no row for CP_STGRSTDNAME for the CA_ID, take it because it should be the last
+            -- rule, valid for the rest of CP_STGRSTDNAME didn't read before
+              vNumRuleAUX := vRule1.DER_CELL_POS;
+            END;
+
+            IF vNumRuleAUX IS NOT NULL THEN
+               vNumRule := vNumRuleAUX;
+               EXIT; 
+            END IF;
+        END LOOP;
+
+      END IF;
+    EXCEPTION WHEN NO_DATA_FOUND THEN
+      vNumRule := NULL;
+      -- QUESTION: Should we raise an exception if we don't find the value??
+    END;   
+  END;
+
+  -- Step 3: We get the HR_DMT_ID associated with rule
+  vHR_DMT_ID := '';
+  vPI_DMT_ID := '';
+
+  IF vNumRule IS NOT NULL THEN
+    -- Get the 'HR_DMT_ID' value
+    BEGIN
+      SELECT tc3.LOW_VALUE INTO vHR_DMT_ID
+      FROM PPC.ppc_md_der_cells tc3 
+      LEFT JOIN PPC.ppc_md_der_columns tcolC 
+      ON (tc3.der_col_no = tcolC.der_col_no) 
+      WHERE (tcolC.der_col_no IN
+        (SELECT der_col_no FROM PPC.ppc_md_der_columns tcolD 
+        where tcolD.der_table_no IN 
+          (SELECT der_table_no FROM PPC.ppc_md_der_tables tt3 
+            WHERE tt3.der_table_name = 'CALC_INT_METAL_ROUTE_PAR')
+            AND tcolD.PAR_ID = 'HR_DMT_ID'))
+      AND DER_CELL_POS = vNumRule;
+    EXCEPTION WHEN NO_DATA_FOUND THEN
+      vHR_DMT_ID := '';
+    END;    
+
+    -- Get the 'PI_DMT_ID' value
+    BEGIN
+      SELECT tc3.LOW_VALUE INTO vPI_DMT_ID
+      FROM PPC.ppc_md_der_cells tc3 
+      LEFT JOIN PPC.ppc_md_der_columns tcolC 
+      ON (tc3.der_col_no = tcolC.der_col_no) 
+      WHERE (tcolC.der_col_no IN
+        (SELECT der_col_no FROM PPC.ppc_md_der_columns tcolD 
+        where tcolD.der_table_no IN 
+          (SELECT der_table_no FROM PPC.ppc_md_der_tables tt3 
+            WHERE tt3.der_table_name = 'CALC_INT_METAL_ROUTE_PAR')
+            AND tcolD.PAR_ID = 'PI_DMT_ID'))
+      AND DER_CELL_POS = vNumRule;
+    EXCEPTION WHEN NO_DATA_FOUND THEN
+      vPI_DMT_ID := '';
+    END; 
+  END IF; 
+
+  po_HR_DMT_ID := vHR_DMT_ID;
+  po_PI_DMT_ID := vPI_DMT_ID;  
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END L_getHR_DMT_ID;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getLINE_FEASIBILITY
+--
+-- DESCRIPTION: Get the information from L_getLINE_FEASIBILITY_HR and
+--                  LINE_FEASIBILITY_PI rules
+--
+-- HISTORY:     sbarreras 2024-05-27 created
+--              ManiSaxena 2025-11-04 MESSE-1656 Adding SERNO column in XDCPC table and insertion of field from below procedure
+--  
+-- ===========================================================================
+PROCEDURE L_getLINE_FEASIBILITY(
+  pi_valueSearch  IN PPC.ppc_md_der_cells.low_VALUE%TYPE,
+  pi_colSearch    IN PPC.PPC_MD_DER_COLUMNS.PAR_ID%TYPE,  
+  pi_rule         IN PPC.ppc_md_der_tables.der_table_name%TYPE,
+  pi_format       IN VARCHAR2,
+  pi_grade        IN VARCHAR2,
+  pi_quality      IN VARCHAR2
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_getLINE_FEASIBILITY';
+  vDcpc         XDCPC%ROWTYPE;
+BEGIN
+
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  FOR vRule1 IN ( 
+                SELECT cell1.DER_CELL_POS 
+                FROM PPC.PPC_MD_DER_CELLS cell1 
+                LEFT JOIN PPC.PPC_MD_DER_COLUMNS col1 
+                ON (cell1.der_col_no = col1.der_col_no) 
+                WHERE (col1.der_col_no IN
+                  (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS col2 
+                    WHERE col2.der_table_no in 
+                    (SELECT der_table_no FROM PPC.ppc_md_der_tables tab1 
+                    WHERE tab1.der_table_name= pi_rule)
+                    AND col2.PAR_ID = pi_colSearch))
+                  AND LOW_VALUE = pi_valueSearch
+                ORDER by DER_CELL_POS
+                )
+  LOOP
+    
+    vDcpc              := NULL;
+    vDcpc.FORMAT       := pi_format;
+    vDcpc.GRADE        := to_number(pi_grade);
+    vDcpc.QUALITY      := pi_quality;
+
+    FOR vRule2 IN ( 
+      select cell2.high_value, cell2.low_value, cell2.range_type, col3.DER_COL_POS, col3.PAR_ID
+      from PPC.ppc_md_der_cells cell2 
+      left join PPC.ppc_md_der_columns col3 
+      on (cell2.der_col_no = col3.der_col_no) 
+      where (col3.der_col_no in
+        (select der_col_no from PPC.ppc_md_der_columns col4 
+         where col4.der_table_no in 
+          (select der_table_no from PPC.ppc_md_der_tables tab2 
+          where tab2.der_table_name= pi_rule)
+          AND (  col4.PAR_ID = 'THICKNESS' 
+              OR col4.PAR_ID = 'WIDTH'
+              OR col4.PAR_ID = 'FEASIBILITY_HR_DMT' 
+              OR col4.PAR_ID = 'FEASIBILITY_PI_DMT')
+        ))
+      AND DER_CELL_POS = vRule1.DER_CELL_POS
+      ORDER by col3.DER_COL_POS ASC
+    )
+    LOOP 
+
+      IF vRule2.PAR_ID = 'THICKNESS' THEN
+         IF vRule2.RANGE_TYPE = '[]' THEN
+            vDcpc.MINTHICKNESS := to_number(vRule2.LOW_VALUE);
+            vDcpc.MAXTHICKNESS := to_number(vRule2.HIGH_VALUE);
+         ELSIF vRule2.RANGE_TYPE = '[)' THEN
+            vDcpc.MINTHICKNESS := to_number(vRule2.LOW_VALUE);
+            vDcpc.MAXTHICKNESS := to_number(vRule2.HIGH_VALUE) - 0.01 ;
+         ELSIF vRule2.RANGE_TYPE = '(]' THEN
+            vDcpc.MINTHICKNESS := to_number(vRule2.LOW_VALUE) + 0.01;
+            vDcpc.MAXTHICKNESS := to_number(vRule2.HIGH_VALUE);
+         ELSIF vRule2.RANGE_TYPE = '()' THEN
+            vDcpc.MINTHICKNESS := to_number(vRule2.LOW_VALUE) + 0.01;
+            vDcpc.MAXTHICKNESS := to_number(vRule2.HIGH_VALUE) - 0.01;
+         END IF;   
+      END IF;  
+
+      IF vRule2.PAR_ID = 'WIDTH' THEN
+         IF vRule2.RANGE_TYPE = '[]' THEN
+            vDcpc.MINWIDTH     := to_number(vRule2.LOW_VALUE);
+            vDcpc.MAXWIDTH     := to_number(vRule2.HIGH_VALUE);
+         ELSIF vRule2.RANGE_TYPE = '[)' THEN
+            vDcpc.MINWIDTH     := to_number(vRule2.LOW_VALUE);
+            vDcpc.MAXWIDTH     := to_number(vRule2.HIGH_VALUE) - 1 ;
+         ELSIF vRule2.RANGE_TYPE = '(]' THEN
+            vDcpc.MINWIDTH     := to_number(vRule2.LOW_VALUE) + 1;
+            vDcpc.MAXWIDTH     := to_number(vRule2.HIGH_VALUE);
+         ELSIF vRule2.RANGE_TYPE = '()' THEN
+            vDcpc.MINWIDTH     := to_number(vRule2.LOW_VALUE) + 1;
+            vDcpc.MAXWIDTH     := to_number(vRule2.HIGH_VALUE) - 1;
+         END IF;      
+      END IF;    
+
+      IF (vRule2.PAR_ID = 'FEASIBILITY_HR_DMT' AND vDcpc.FORMAT = 'BN')
+      OR (vRule2.PAR_ID = 'FEASIBILITY_PI_DMT' AND vDcpc.FORMAT = 'PI')
+      THEN
+         vDcpc.FEASIBILITY     := vRule2.LOW_VALUE;
+      END IF; 
+
+    END LOOP;
+
+    -- assign SERNO, insert, then increment counter on success (for MESSE-1656)
+    vDcpc.SERNO := XDCPC_SQ.NEXTVAL; --vioSerno;
+    tabXDCPC.ins(vDCPC, TRUE);
+        
+  END LOOP;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END L_getLINE_FEASIBILITY;
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getRanges
+--
+-- DESCRIPTION: Get the information from CALC_INT_METAL_ROUTE_PAR rule and
+--              LINE_FEASIBILITY_HR / LINE_FEASIBILITY_PI rules to get 
+--              the different ranges for hot rolled and pickled coils
+--
+-- HISTORY:     sbarreras 2024-05-27 created
+--  
+-- ===========================================================================
+PROCEDURE L_getRanges(
+  pi_HR_value      IN  PPC.ppc_md_der_cells.low_VALUE%TYPE,
+  pi_PI_value      IN  PPC.ppc_md_der_cells.low_VALUE%TYPE,  
+  pi_grade         IN  VARCHAR2,
+  pi_quality       IN  VARCHAR2
+)
+IS
+  LOCATION   CONSTANT gloLog.typLocation := PACKNAME||'L_getRanges';
+  vHR_DMT_ID PPC.PPC_MD_DER_CELLS.LOW_VALUE%TYPE;
+  vPI_DMT_ID PPC.PPC_MD_DER_CELLS.LOW_VALUE%TYPE;  
+
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  vHR_DMT_ID := pi_HR_value;
+  vPI_DMT_ID := pi_PI_value;  
+  
+  IF vHR_DMT_ID IS NOT NULL THEN
+    -- Step 4: We get the ranges for black coils
+    L_getLINE_FEASIBILITY (vHR_DMT_ID, 'HR_DMT_ID', 'LINE_FEASIBILITY_HR', 'BN', pi_grade, pi_quality);
+  END IF;
+
+  IF vPI_DMT_ID IS NOT NULL THEN  
+    -- Step 5: We get the ranges for pickled coils
+    L_getLINE_FEASIBILITY (vPI_DMT_ID, 'PI_DMT_ID', 'LINE_FEASIBILITY_PI', 'PI', pi_grade, pi_quality);
+  END IF;
+  
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END L_getRanges;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_updateDcpcMD
+--
+-- DESCRIPTION: Get the DCPC information from OD and mantains XDCPC table  
+--
+-- HISTORY:     sbarreras 2024-05-27 created
+--
+-- ===========================================================================
+PROCEDURE L_updateDcpcMD
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_updateDcpcMD';
+  vDcpc         XDCPC%ROWTYPE;
+  k             NUMBER;  
+  vGrade        VARCHAR2(4);
+  vClaseCalidad VARCHAR(8);
+  vQuality      VARCHAR2(30);  
+  vSTGRSTDNAME  PPC.PPC_MD_DER_CELLS.LOW_VALUE%TYPE;
+  vRanges       tlgESMPrx.TTypeDcpcRangeArr;
+  nbElem        NUMBER ;
+  vHR_DMT_ID    PPC.PPC_MD_DER_CELLS.LOW_VALUE%TYPE;
+  vPI_DMT_ID    PPC.PPC_MD_DER_CELLS.LOW_VALUE%TYPE;
+  vFlagRanges   BOOLEAN;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- we empty table XDCPC
+
+  EXECUTE IMMEDIATE ('TRUNCATE TABLE XDCPC');
+
+  vQuality := ''; 
+  vGrade   := '';
+  vClaseCalidad := '';   
+
+  -- Step 1: We read "TE0_CALC_CLASECALIDAD" rule to get the differents CLASE_CALIDAD
+  FOR vROW1 IN ( 
+                SELECT tc.der_col_no, tc.der_cell_pos, tc.low_value, tcol.DER_COL_POS, tcol.PAR_ID
+                FROM PPC.PPC_MD_DER_CELLS tc 
+                LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcol 
+                ON (tc.der_col_no = tcol.der_col_no) 
+                WHERE (tcol.der_col_no IN
+                  (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcol2 
+                    WHERE tcol2.der_table_no in 
+                    (SELECT der_table_no FROM PPC.ppc_md_der_tables tt 
+                    WHERE tt.der_table_name='TE0_CALC_CLASECALIDAD')))
+                --AND DER_CELL_POS > 2  -- to avoid the PE_DUMMY_CALIDAD and NON_PRIME
+                ORDER by DER_CELL_POS, tcol.DER_COL_POS ASC
+                )
+  LOOP
+      vFlagRanges := false;
+
+      --IF vROW1.DER_COL_NAME = 'CTT' THEN 
+      IF vROW1.PAR_ID = 'STG_NAME' THEN  -- CTT
+        vQuality     := NULL;
+        vSTGRSTDNAME := NULL;
+      END IF;
+
+      --IF vROW1.DER_COL_NAME = 'CALIDAD A2C' THEN
+      IF vROW1.PAR_ID = 'CP_STGRNAME' THEN  -- CALIDAD A2C
+        vQuality     := vROW1.LOW_VALUE;
+      END IF;
+
+      IF vROW1.PAR_ID = 'CP_STGRSTDNAME' THEN
+        vSTGRSTDNAME := vROW1.LOW_VALUE;
+      END IF;
+
+      IF vROW1.PAR_ID = 'CLASE_CALIDAD' THEN
+        IF vQuality IS NULL AND vSTGRSTDNAME IS NULL THEN
+           CONTINUE;
+        END IF;
+
+        vGrade        := substr(vROW1.LOW_VALUE, 1, 4);
+        vClaseCalidad := substr(vROW1.LOW_VALUE, 1, 8);
+               
+        L_getHR_DMT_ID (vSTGRSTDNAME, vClaseCalidad, vHR_DMT_ID, vPI_DMT_ID);
+
+        L_getRanges (vHR_DMT_ID, vPI_DMT_ID, vGrade, vQuality);        
+
+      END IF; 
+
+  END LOOP;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END L_updateDcpcMD;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getCU_RES
+--
+-- DESCRIPTION: Get the Residual Level for CU from IQ_CALC_RESIDUAL_LEVEL_CU table  
+--
+-- HISTORY:     sbarreras 2025-04-10 created
+--
+-- ===========================================================================
+PROCEDURE L_getCU_RES(
+   pi_ResLevel  IN  VARCHAR2,
+   po_CU_RES    OUT PPC.PPC_MD_DER_CELLS.LOW_VALUE%TYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_getCU_RES';
+  vNumRule   NUMBER;
+  vCU_RES    PPC.PPC_MD_DER_CELLS.LOW_VALUE%TYPE; 
+
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- Step 1: We read the rule to find the row with the input RESIDUAL_LEVEL  
+  BEGIN
+    SELECT tc2.DER_CELL_POS INTO vNumRule
+    FROM PPC.PPC_MD_DER_CELLS tc2 
+    LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcolA 
+    ON (tc2.der_col_no = tcolA.der_col_no) 
+    WHERE (tcolA.der_col_no IN
+      (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcolB 
+      WHERE tcolB.der_table_no in 
+        (SELECT der_table_no FROM PPC.ppc_md_der_tables tt2 
+         WHERE tt2.der_table_name = 'IQ_CALC_RESIDUAL_LEVEL_CU')
+         AND tcolB.PAR_ID = 'RESIDUAL_LEVEL'))
+    AND LOW_VALUE = pi_ResLevel
+    ORDER by DER_CELL_POS, tcolA.DER_COL_POS ASC;
+
+  EXCEPTION WHEN NO_DATA_FOUND THEN
+    -- If residual level not found we take the last rule that is the "default" one
+    SELECT MAX(tc2.DER_CELL_POS) INTO vNumRule
+    FROM PPC.PPC_MD_DER_CELLS tc2 
+    LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcolA 
+    ON (tc2.der_col_no = tcolA.der_col_no) 
+    WHERE (tcolA.der_col_no IN
+        (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcolB 
+        WHERE tcolB.der_table_no in 
+          (SELECT der_table_no FROM PPC.ppc_md_der_tables tt2 
+          WHERE tt2.der_table_name = 'IQ_CALC_RESIDUAL_LEVEL_CU')));
+  END;
+
+    -- Step 3: We get the CU_RES associated with rule
+  vCU_RES := '';
+
+  IF vNumRule IS NOT NULL THEN
+    -- Get the 'CU_RES' value
+    BEGIN
+      SELECT tc3.LOW_VALUE INTO vCU_RES
+      FROM PPC.ppc_md_der_cells tc3 
+      LEFT JOIN PPC.ppc_md_der_columns tcolC 
+      ON (tc3.der_col_no = tcolC.der_col_no) 
+      WHERE (tcolC.der_col_no IN
+        (SELECT der_col_no FROM PPC.ppc_md_der_columns tcolD 
+        where tcolD.der_table_no IN 
+          (SELECT der_table_no FROM PPC.ppc_md_der_tables tt3 
+            WHERE tt3.der_table_name = 'IQ_CALC_RESIDUAL_LEVEL_CU')
+            AND tcolD.PAR_ID = 'CU_RES'))
+      AND DER_CELL_POS = vNumRule;
+    EXCEPTION WHEN NO_DATA_FOUND THEN
+      vCU_RES := '';
+    END; 
+  END IF;
+
+  po_CU_RES := vCU_RES;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END L_getCU_RES;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_updateResLevelMD
+--
+-- DESCRIPTION: Get the Residual Level calculation MD from OD and mantains XRESLEVELTHICKCALC AND XRESLEVELENDCALC tables  
+--
+-- HISTORY:     calvarez 2024-06-10 created
+--              vp       2025-10-16, Need to chage TP_XXX parameters for CP_XXX
+--
+-- ===========================================================================
+PROCEDURE L_updateResLevelMD
+IS
+  LOCATION  CONSTANT        gloLog.typLocation := PACKNAME||'L_updateResLevelMD';
+  vResLevelThickCalc        XRESLEVELTHICKCALC%ROWTYPE;
+  vResLevelEndCalc          XRESLEVELENDCALC%ROWTYPE;
+  vGrade                    NUMBER := 0;
+  vSerno                    NUMBER := 1;
+  vCondition                VARCHAR2 (100 CHAR);
+  vInitialResLevel          VARCHAR2 (10 CHAR);
+  vCU_RES                   VARCHAR2 (5  CHAR);
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- we empty table XRESLEVELTHICKCALC
+  EXECUTE IMMEDIATE ('TRUNCATE TABLE XRESLEVELTHICKCALC');
+
+  --  We read "IQ_CALC_RESIDUAL_LEVEL_THICK" rule to get parameters (grade, clase calidad and thickness)
+  -- needed for Residual Level calculation and insert them into XRESLEVELTHICKCALC
+  FOR vThickParams IN ( 
+    SELECT tc.DER_CELL_POS, tc.HIGH_VALUE, tc.LOW_VALUE, tc.RANGE_TYPE, tcol.DER_COL_POS, tcol.PAR_ID
+    FROM PPC.PPC_MD_DER_CELLS tc 
+    LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcol 
+    ON (tc.der_col_no = tcol.der_col_no) 
+    WHERE (tcol.der_col_no IN
+       (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcol2 
+        WHERE tcol2.der_table_no in 
+          (SELECT der_table_no FROM PPC.ppc_md_der_tables tt 
+           WHERE tt.der_table_name='IQ_CALC_RESIDUAL_LEVEL_THICK')))
+           ORDER by DER_CELL_POS, tcol.DER_COL_POS ASC 
+  )
+  LOOP
+    IF vThickParams.PAR_ID = 'CA_ID' THEN
+      vGrade        := vThickParams.LOW_VALUE;
+      vResLevelThickCalc.GRADE := vGrade;
+    END IF;
+    
+    IF vThickParams.PAR_ID = 'CLASE_CALIDAD' THEN
+      vResLevelThickCalc.CLASECALIDAD := vThickParams.LOW_VALUE;     
+    END IF;
+
+    IF vThickParams.PAR_ID = 'STG_NAME' THEN
+      vResLevelThickCalc.QUALITYNAME := vThickParams.LOW_VALUE;     
+    END IF;
+
+    IF vThickParams.PAR_ID = 'THICKNESS' THEN 
+        IF vThickParams.RANGE_TYPE = '[]' THEN
+        vResLevelThickCalc.MINTHICKNESS := to_number(vThickParams.LOW_VALUE);
+        vResLevelThickCalc.MAXTHICKNESS := to_number(vThickParams.HIGH_VALUE);
+      ELSIF vThickParams.RANGE_TYPE = '[)' THEN
+        vResLevelThickCalc.MINTHICKNESS := to_number(vThickParams.LOW_VALUE);
+        vResLevelThickCalc.MAXTHICKNESS := to_number(vThickParams.HIGH_VALUE) - 0.01 ;
+      ELSIF vThickParams.RANGE_TYPE = '(]' THEN
+        vResLevelThickCalc.MINTHICKNESS := to_number(vThickParams.LOW_VALUE) + 0.01;
+        vResLevelThickCalc.MAXTHICKNESS := to_number(vThickParams.HIGH_VALUE);
+      ELSIF vThickParams.RANGE_TYPE = '()' THEN
+        vResLevelThickCalc.MINTHICKNESS := to_number(vThickParams.LOW_VALUE) + 0.01;
+        vResLevelThickCalc.MAXTHICKNESS := to_number(vThickParams.HIGH_VALUE) - 0.01;
+      END IF;   
+    END IF;
+
+    IF vThickParams.PAR_ID = 'RESIDUAL_LEVEL_THICK' THEN 
+      vResLevelThickCalc.RESLEVEL := vThickParams.LOW_VALUE;  
+
+      L_getCU_RES(vResLevelThickCalc.RESLEVEL, vCU_RES);
+
+      --vResLevelThickCalc.MINCU := vCU_RES;
+      vResLevelThickCalc.MAXCU := to_number(vCU_RES);
+
+      vResLevelThickCalc.SERNO := vSerno;
+
+      tabXRESLEVELTHICKCALC.ins(vResLevelThickCalc, TRUE);  
+      vSerno := vSerno + 1;
+
+      vResLevelThickCalc := NULL;    
+
+    END IF;
+
+  END LOOP; 
+  
+
+  -- Gather MD for table XRESLEVELENDCALC
+  vSerno := 1;
+    -- we empty table XRESLEVELENDCALC
+  EXECUTE IMMEDIATE ('TRUNCATE TABLE XRESLEVELENDCALC');
+
+  SELECT LISTAGG(DISTINCT RESLEVEL, ',')
+   INTO vInitialResLevel
+  FROM XRESLEVELTHICKCALC;
+
+  --  We read "IQ_CALC_RESIDUAL_LEVEL" rule to get parameters (initial residual level, clase calidad, sold to
+  -- and usage code) needed for final Residual Level calculation and insert them into XRESLEVELENDCALC
+  FOR vThickParams IN ( 
+    SELECT tc.DER_CELL_POS, tc.HIGH_VALUE, tc.LOW_VALUE, tc.RANGE_TYPE, tcol.DER_COL_POS, tcol.PAR_ID
+    FROM PPC.PPC_MD_DER_CELLS tc 
+    LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcol 
+    ON (tc.der_col_no = tcol.der_col_no) 
+    WHERE (tcol.der_col_no IN
+       (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcol2 
+        WHERE tcol2.der_table_no in 
+          (SELECT der_table_no FROM PPC.ppc_md_der_tables tt 
+           WHERE tt.der_table_name='IQ_CALC_RESIDUAL_LEVEL')))
+           ORDER by DER_CELL_POS, tcol.DER_COL_POS ASC 
+  )
+  LOOP
+
+    IF vThickParams.PAR_ID = 'CONDITION' THEN
+      
+      vCondition := REPLACE(vThickParams.LOW_VALUE,'\TE\RESIDUAL_LEVEL_THICK','');
+      IF vCondition LIKE '%<>%' THEN
+        vResLevelEndCalc.CONDITION := REPLACE(vInitialResLevel,REGEXP_SUBSTR( vCondition,  '\d' ));
+      END IF;
+      IF vCondition LIKE '%=%' THEN
+        vResLevelEndCalc.CONDITION := REGEXP_SUBSTR( vCondition,  '\d' );
+        glologprj.dbg('ini res level = ' ||  vResLevelEndCalc.CONDITION);
+      END IF;     
+
+    END IF;  
+
+
+    IF vThickParams.PAR_ID = 'CLASE_CALIDAD' THEN
+      vResLevelEndCalc.CLASECALIDAD := vThickParams.LOW_VALUE;
+    END IF;  
+
+    IF vThickParams.PAR_ID = 'SOLD_TO' THEN
+      vResLevelEndCalc.SOLDTO := vThickParams.LOW_VALUE;
+    END IF; 
+ 
+    IF vThickParams.PAR_ID IN ('CP_USE','TP_USE') THEN          --MESSE-811
+      vResLevelEndCalc.USECODE := vThickParams.LOW_VALUE;
+    END IF;        
+
+    IF vThickParams.PAR_ID = 'RESIDUAL_LEVEL' THEN
+
+      vResLevelEndCalc.RESLEVEL  := REPLACE(vThickParams.LOW_VALUE,'\TE\RESIDUAL_LEVEL_THICK','');
+      vResLevelEndCalc.SERNO := vSerno;
+      tabXRESLEVELENDCALC.ins(vResLevelEndCalc, TRUE);  
+      vResLevelEndCalc := NULL;
+      vSerno := vSerno + 1;
+
+    END IF;             
+    
+  END LOOP;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END L_updateResLevelMD;
+/*-- ===========================================================================
+--
+-- PROCEDURE:   L_updateBasauriFeasibilityMD
+--
+-- DESCRIPTION: Get Basauri line feasibility and store it in XBASPLFEASIBILITY table
+--
+-- HISTORY:     calvarez 2024-07-11 created
+--
+-- ===========================================================================
+PROCEDURE L_updateBasauriFeasibilityMD
+IS
+  LOCATION  CONSTANT        gloLog.typLocation := PACKNAME||'L_updateBasauriFeasibilityMD';
+  vBasPlFeasibilty          XBASPLFEASIBILITY%ROWTYPE;
+  vGrade                    VARCHAR2(80 CHAR);
+  vSerno                    NUMBER := 1;
+  vCondition                VARCHAR2 (100 CHAR);
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- we empty table XBASPLFEASIBILITY
+  EXECUTE IMMEDIATE ('TRUNCATE TABLE XBASPLFEASIBILITY');
+
+  --  We read "LINE_FEASIBILITY_PI_EXT" rule to get parameters (grade, thickness and width)
+  FOR vFeasParams IN ( 
+    SELECT tc.DER_CELL_POS, tc.HIGH_VALUE, tc.LOW_VALUE, tc.RANGE_TYPE, tcol.DER_COL_POS, tcol.PAR_ID
+    FROM PPC.PPC_MD_DER_CELLS tc 
+    LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcol 
+    ON (tc.der_col_no = tcol.der_col_no) 
+    WHERE (tcol.der_col_no IN
+       (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcol2 
+        WHERE tcol2.der_table_no in 
+          (SELECT der_table_no FROM PPC.ppc_md_der_tables tt 
+           WHERE tt.der_table_name='LINE_FEASIBILITY_PI_EXT')))
+           ORDER by DER_CELL_POS, tcol.DER_COL_POS ASC 
+  )
+  LOOP
+    IF vFeasParams.PAR_ID = 'CONDITION' THEN
+      vGrade        := REGEXP_SUBSTR(REPLACE(vFeasParams.LOW_VALUE,'''',''), '\(([^}]+)\)', 1,1,NULL,1);
+      vBasPlFeasibilty.GRADE := vGrade;
+    END IF;
+
+    IF vFeasParams.PAR_ID = 'THICKNESS' THEN 
+      IF vFeasParams.RANGE_TYPE = '[]' THEN
+        vBasPlFeasibilty.MINTHICKNESS := to_number(vFeasParams.LOW_VALUE);
+        vBasPlFeasibilty.MAXTHICKNESS := to_number(vFeasParams.HIGH_VALUE);
+      ELSIF vFeasParams.RANGE_TYPE = '[)' THEN
+        vBasPlFeasibilty.MINTHICKNESS := to_number(vFeasParams.LOW_VALUE);
+        vBasPlFeasibilty.MAXTHICKNESS := to_number(vFeasParams.HIGH_VALUE) - 0.01 ;
+      ELSIF vFeasParams.RANGE_TYPE = '(]' THEN
+        vBasPlFeasibilty.MINTHICKNESS := to_number(vFeasParams.LOW_VALUE) + 0.01;
+        vBasPlFeasibilty.MAXTHICKNESS := to_number(vFeasParams.HIGH_VALUE);
+      ELSIF vFeasParams.RANGE_TYPE = '()' THEN
+        vBasPlFeasibilty.MINTHICKNESS := to_number(vFeasParams.LOW_VALUE) + 0.01;
+        vBasPlFeasibilty.MAXTHICKNESS := to_number(vFeasParams.HIGH_VALUE) - 0.01;
+      END IF;   
+    END IF;
+
+    IF vFeasParams.PAR_ID = 'WIDTH' THEN 
+      IF vFeasParams.RANGE_TYPE = '[]' THEN
+        vBasPlFeasibilty.MINWIDTH := to_number(vFeasParams.LOW_VALUE);
+        vBasPlFeasibilty.MAXWIDTH := to_number(vFeasParams.HIGH_VALUE);
+      ELSIF vFeasParams.RANGE_TYPE = '[)' THEN
+        vBasPlFeasibilty.MINWIDTH := to_number(vFeasParams.LOW_VALUE);
+        vBasPlFeasibilty.MAXWIDTH := to_number(vFeasParams.HIGH_VALUE) - 0.01 ;
+      ELSIF vFeasParams.RANGE_TYPE = '(]' THEN
+        vBasPlFeasibilty.MINWIDTH := to_number(vFeasParams.LOW_VALUE) + 0.01;
+        vBasPlFeasibilty.MAXWIDTH := to_number(vFeasParams.HIGH_VALUE);
+      ELSIF vFeasParams.RANGE_TYPE = '()' THEN
+        vBasPlFeasibilty.MINWIDTH := to_number(vFeasParams.LOW_VALUE) + 0.01;
+        vBasPlFeasibilty.MAXWIDTH := to_number(vFeasParams.HIGH_VALUE) - 0.01;
+      END IF;   
+      vBasPlFeasibilty.SERNO := vSerno;
+      tabXBASPLFEASIBILITY.ins(vBasPlFeasibilty, TRUE);  
+      vSerno := vSerno + 1;
+      vBasPlFeasibilty := NULL;              
+    END IF;
+  END LOOP; 
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END L_updateBasauriFeasibilityMD;
+*/
+-- ===========================================================================
+--
+-- PROCEDURE:   L_updateClaseCalidad2Qual
+--
+-- DESCRIPTION: Get Basauri line feasibility and store it in XBASPLFEASIBILITY table
+--
+-- HISTORY:     calvarez 2024-07-11 created
+--
+-- ===========================================================================
+PROCEDURE L_updateClaseCalidad2Qual
+IS
+  LOCATION  CONSTANT        gloLog.typLocation := PACKNAME||'L_updateClaseCalidad2Qual';
+  vClaseCal2Qual            XCLASECALIDAD2QUALITY%ROWTYPE;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- we empty table XCLASECALIDAD2QUALITY
+  EXECUTE IMMEDIATE ('TRUNCATE TABLE XCLASECALIDAD2QUALITY');
+
+  --  We read "TE0_CALC_CLASECALIDAD" rule to get parameters 
+  FOR vFeasParams IN ( 
+    SELECT tc.DER_CELL_POS, tc.HIGH_VALUE, tc.LOW_VALUE, tc.RANGE_TYPE, tcol.DER_COL_POS, tcol.PAR_ID
+    FROM PPC.PPC_MD_DER_CELLS tc 
+    LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcol 
+    ON (tc.der_col_no = tcol.der_col_no) 
+    WHERE (tcol.der_col_no IN
+       (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcol2 
+        WHERE tcol2.der_table_no in 
+          (SELECT der_table_no FROM PPC.ppc_md_der_tables tt 
+           WHERE tt.der_table_name='TE0_CALC_CLASECALIDAD')))
+           ORDER by DER_CELL_POS, tcol.DER_COL_POS ASC 
+  )
+  LOOP
+    --IF vFeasParams.DER_COL_NAME = 'CALIDAD' THEN
+    IF vFeasParams.PAR_ID = 'CP_STGRNAME' THEN   -- CALIDAD A2C
+      vClaseCal2Qual.QUALITY := vFeasParams.LOW_VALUE;
+    END IF;
+
+    IF vFeasParams.PAR_ID = 'STG_NAME' THEN   
+      vClaseCal2Qual.QUALITYNAME := vFeasParams.LOW_VALUE;
+    END IF;
+
+    IF vFeasParams.PAR_ID = 'CLASE_CALIDAD' THEN 
+      vClaseCal2Qual.CLASECALIDAD := vFeasParams.LOW_VALUE;
+    END IF;
+
+    IF vFeasParams.PAR_ID = 'IND_RET_CCMM' THEN 
+      vClaseCal2Qual.ISRETCCMM := vFeasParams.LOW_VALUE;
+      tabXCLASECALIDAD2QUALITY.ins(vClaseCal2Qual, TRUE);  
+      vClaseCal2Qual := NULL;   
+    END IF;
+    
+  END LOOP; 
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END L_updateClaseCalidad2Qual;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_updateXCarb
+--
+-- DESCRIPTION: Get XCarb MD for reports and calculation related to coil
+--
+-- HISTORY:     calvarez 2025-01-30 created
+--
+-- ===========================================================================
+PROCEDURE L_updateXCarb
+IS
+  LOCATION  CONSTANT        gloLog.typLocation := PACKNAME||'L_updateXCarb';
+  vXCarb                    XVLXCARB%ROWTYPE;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- we empty table XCLASECALIDAD2QUALITY
+  EXECUTE IMMEDIATE ('TRUNCATE TABLE XVLXCARB');
+
+  --  We read "TE0_CALC_CLASECALIDAD" rule to get parameters 
+  FOR vFeasParams IN ( 
+    SELECT tc.DER_CELL_POS, tc.HIGH_VALUE, tc.LOW_VALUE, tc.RANGE_TYPE, tcol.DER_COL_POS, tcol.PAR_ID
+    FROM PPC.PPC_MD_DER_CELLS tc 
+    LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcol 
+    ON (tc.der_col_no = tcol.der_col_no) 
+    WHERE (tcol.der_col_no IN
+       (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcol2 
+        WHERE tcol2.der_table_no in 
+          (SELECT der_table_no FROM PPC.ppc_md_der_tables tt 
+           WHERE tt.der_table_name='RRP_INDICATOR_XCARB')))
+           ORDER by DER_CELL_POS, tcol.DER_COL_POS ASC 
+  )
+  LOOP
+    --IF vFeasParams.DER_COL_NAME = 'CALIDAD' THEN
+    IF vFeasParams.PAR_ID = 'XCARB_TYPE' THEN   -- CALIDAD A2C
+      vXCarb.XCARBTYP := vFeasParams.LOW_VALUE;
+    END IF;
+
+    IF vFeasParams.PAR_ID = 'EMISIONES_CO2' THEN   
+      vXCarb.CO2 := vFeasParams.LOW_VALUE;
+    END IF;
+
+    IF vFeasParams.PAR_ID = 'CHATARRA' THEN 
+      vXCarb.SCRAP := vFeasParams.LOW_VALUE;
+    END IF;
+
+    IF vFeasParams.PAR_ID = 'PRIORIDAD_XCARB' THEN 
+      vXCarb.PRIORITY := vFeasParams.LOW_VALUE;
+      tabXVLXCARB.ins(vXCarb, TRUE);  
+      vXCarb := NULL;   
+    END IF;
+    
+  END LOOP; 
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END L_updateXCarb;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_updateElongCalc
+--
+-- DESCRIPTION: Get XCarb MD for reports and calculation related to coil
+--
+-- HISTORY:     calvarez 2025-01-30 created
+--
+-- ===========================================================================
+PROCEDURE L_updateElongCalc
+IS
+  LOCATION  CONSTANT        gloLog.typLocation := PACKNAME||'L_updateElongCalc';
+  vElonCalc                 XELONCALC%ROWTYPE;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- we empty table XCLASECALIDAD2QUALITY
+  EXECUTE IMMEDIATE ('TRUNCATE TABLE XELONCALC');
+
+  --  We read "TE0_CALC_CLASECALIDAD" rule to get parameters 
+  FOR vFeasParams IN ( 
+    SELECT tc.DER_CELL_POS, tc.HIGH_VALUE, tc.LOW_VALUE, tc.RANGE_TYPE, tcol.DER_COL_POS, tcol.PAR_ID
+    FROM PPC.PPC_MD_DER_CELLS tc 
+    LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcol 
+    ON (tc.der_col_no = tcol.der_col_no) 
+    WHERE (tcol.der_col_no IN
+       (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcol2 
+        WHERE tcol2.der_table_no in 
+          (SELECT der_table_no FROM PPC.ppc_md_der_tables tt 
+           WHERE tt.der_table_name='MES_TAB_CORRECCION_ALARGAM')))
+           ORDER by DER_CELL_POS, tcol.DER_COL_POS ASC 
+  )
+  LOOP
+    --IF vFeasParams.DER_COL_NAME = 'CALIDAD' THEN
+    IF vFeasParams.PAR_ID = 'ESPESOR_MIN' THEN   -- CALIDAD A2C
+      vElonCalc.MINTHICKNESS := vFeasParams.LOW_VALUE;
+    END IF;
+
+    IF vFeasParams.PAR_ID = 'ESPESOR_MAX' THEN   
+      vElonCalc.MAXTHICKNESS := vFeasParams.LOW_VALUE;
+    END IF;
+
+    IF vFeasParams.PAR_ID = 'CORRECCION_ALARGAMIENTO' THEN 
+      vElonCalc.VALUE := vFeasParams.LOW_VALUE;
+      tabXELONCALC.ins(vElonCalc, TRUE);  
+      vElonCalc := NULL;   
+    END IF;
+    
+  END LOOP; 
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END L_updateElongCalc;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_updateDummyCalidad
+--
+-- DESCRIPTION: Get quality and thickness tolerances for dummy orders
+--
+-- HISTORY:     sbarreras 2025-04-04 created
+--              vp  2025-10-16, Need to chage TP_XXX parameters for CP_XXX
+--
+-- ===========================================================================
+PROCEDURE L_updateDummyCalidad
+IS
+  LOCATION  CONSTANT        gloLog.typLocation := PACKNAME||'L_updateDummyCalidad';
+  vDummyCal                 XPEDUMMYCALIDAD%ROWTYPE;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- we empty table XPEDUMMYCALIDAD
+  EXECUTE IMMEDIATE ('TRUNCATE TABLE XPEDUMMYCALIDAD');
+
+  --  We read "PE_DUMMY_CALIDAD" rule to get parameters
+  FOR vDummyParams IN (
+    SELECT tc.DER_CELL_POS, tc.HIGH_VALUE, tc.LOW_VALUE, tc.RANGE_TYPE, tcol.DER_COL_POS, tcol.PAR_ID
+    FROM PPC.PPC_MD_DER_CELLS tc
+    LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcol
+    ON (tc.der_col_no = tcol.der_col_no)
+    WHERE (tcol.der_col_no IN
+       (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcol2
+        WHERE tcol2.der_table_no in
+          (SELECT der_table_no FROM PPC.ppc_md_der_tables tt
+           WHERE tt.der_table_name='PE_DUMMY_CALIDAD')))
+           ORDER by DER_CELL_POS, tcol.DER_COL_POS ASC
+  )
+  LOOP
+    IF vDummyParams.PAR_ID = 'GRADO_COLADA' THEN   -- CALIDAD A2C
+      vDummyCal.HEATGRADE := vDummyParams.LOW_VALUE;
+    END IF;
+
+    IF vDummyParams.PAR_ID = 'CLASE_CALIDAD' THEN
+      vDummyCal.CLASECALIDAD := vDummyParams.LOW_VALUE;
+    END IF;
+
+    IF vDummyParams.PAR_ID = 'CP_STGRNAME' THEN
+      vDummyCal.STGRNAME := vDummyParams.LOW_VALUE;
+    END IF;
+
+    IF vDummyParams.PAR_ID = 'THICK_TOL_MIN_CA' AND vDummyParams.LOW_VALUE IS NOT NULL THEN
+      vDummyCal.THICK_TOL_MIN_CA := to_number(vDummyParams.LOW_VALUE);
+    END IF;
+
+    IF vDummyParams.PAR_ID = 'THICK_TOL_MAX_CA' AND vDummyParams.LOW_VALUE IS NOT NULL THEN
+      vDummyCal.THICK_TOL_MAX_CA := to_number(vDummyParams.LOW_VALUE);
+    END IF;
+
+    IF vDummyParams.PAR_ID = 'WIDTH_TOL_MAX_CA' AND vDummyParams.LOW_VALUE IS NOT NULL THEN
+      vDummyCal.WIDTH_TOL_MAX_CA := to_number(vDummyParams.LOW_VALUE);
+    END IF;     
+
+    IF vDummyParams.PAR_ID = 'SPECIMENDIRECTIONCODE' THEN
+      vDummyCal.SPECIMENDIRECTIONCODE := vDummyParams.LOW_VALUE;
+    END IF;
+    
+  
+
+    IF vDummyParams.PAR_ID = 'YS2' THEN
+      IF vDummyParams.RANGE_TYPE = '[]' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.YS2_MIN := to_number(vDummyParams.LOW_VALUE);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.YS2_MAX := to_number(vDummyParams.HIGH_VALUE);
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '[)' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.YS2_MIN := to_number(vDummyParams.LOW_VALUE);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.YS2_MAX := to_number(vDummyParams.HIGH_VALUE - 1);
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '(]' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.YS2_MIN := to_number(vDummyParams.LOW_VALUE + 1);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.YS2_MAX := to_number(vDummyParams.HIGH_VALUE);
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '()' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.YS2_MIN := to_number(vDummyParams.LOW_VALUE + 1);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.YS2_MAX := to_number(vDummyParams.HIGH_VALUE - 1);
+        END IF;
+      END IF;
+    END IF;
+
+    IF vDummyParams.PAR_ID = 'YS5' THEN
+      IF vDummyParams.RANGE_TYPE = '[]' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.YS5_MIN := to_number(vDummyParams.LOW_VALUE);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.YS5_MAX := to_number(vDummyParams.HIGH_VALUE);
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '[)' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.YS5_MIN := to_number(vDummyParams.LOW_VALUE);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.YS5_MAX := to_number(vDummyParams.HIGH_VALUE - 1);
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '(]' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.YS5_MIN := to_number(vDummyParams.LOW_VALUE + 1);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.YS5_MAX := to_number(vDummyParams.HIGH_VALUE);
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '()' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.YS5_MIN := to_number(vDummyParams.LOW_VALUE + 1);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.YS5_MAX := to_number(vDummyParams.HIGH_VALUE - 1);
+        END IF;
+      END IF;
+    END IF;
+
+    IF vDummyParams.PAR_ID = 'YSH' THEN
+      IF vDummyParams.RANGE_TYPE = '[]' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.YSH_MIN := to_number(vDummyParams.LOW_VALUE);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.YSH_MAX := to_number(vDummyParams.HIGH_VALUE);
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '[)' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.YSH_MIN := to_number(vDummyParams.LOW_VALUE);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.YSH_MAX := to_number(vDummyParams.HIGH_VALUE - 1);
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '(]' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.YSH_MIN := to_number(vDummyParams.LOW_VALUE + 1);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.YSH_MAX := to_number(vDummyParams.HIGH_VALUE);
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '()' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.YSH_MIN := to_number(vDummyParams.LOW_VALUE + 1);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.YSH_MAX := to_number(vDummyParams.HIGH_VALUE - 1);
+        END IF;
+      END IF;
+    END IF;
+
+    IF vDummyParams.PAR_ID = 'YSL' THEN
+      IF vDummyParams.RANGE_TYPE = '[]' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.YSL_MIN := to_number(vDummyParams.LOW_VALUE);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.YSL_MAX := to_number(vDummyParams.HIGH_VALUE);
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '[)' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.YSL_MIN := to_number(vDummyParams.LOW_VALUE);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.YSL_MAX := to_number(vDummyParams.HIGH_VALUE - 1);
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '(]' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.YSL_MIN := to_number(vDummyParams.LOW_VALUE + 1);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.YSL_MAX := to_number(vDummyParams.HIGH_VALUE);
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '()' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.YSL_MIN := to_number(vDummyParams.LOW_VALUE + 1);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.YSL_MAX := to_number(vDummyParams.HIGH_VALUE - 1);
+        END IF;
+      END IF;
+    END IF;
+
+    IF vDummyParams.PAR_ID = 'UTS' THEN
+      IF vDummyParams.RANGE_TYPE = '[]' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.UTS_MIN := to_number(vDummyParams.LOW_VALUE);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.UTS_MAX := to_number(vDummyParams.HIGH_VALUE);
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '[)' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.UTS_MIN := to_number(vDummyParams.LOW_VALUE);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.UTS_MAX := to_number(vDummyParams.HIGH_VALUE - 1);
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '(]' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.UTS_MIN := to_number(vDummyParams.LOW_VALUE + 1);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.UTS_MAX := to_number(vDummyParams.HIGH_VALUE);
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '()' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.UTS_MIN := to_number(vDummyParams.LOW_VALUE + 1);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.UTS_MAX := to_number(vDummyParams.HIGH_VALUE - 1);
+        END IF;
+       END IF;        
+      END IF;
+      
+      --- MESSE-901 DT PE_DUMMY_CALIDAD has a new parameter (CP_YSMEASTCOND_1)
+
+     IF vDummyParams.PAR_ID IN ('CP_YSMEASTCOND_1', 'TP_YSMEASTCOND_1') THEN          --MESSE-811
+      vDummyCal.CP_YSMEASTCOND_1 := vDummyParams.LOW_VALUE;   
+      
+      tabXPEDUMMYCALIDAD.ins(vDummyCal, TRUE);
+      vDummyCal := NULL;
+    END IF;
+
+   
+
+  END LOOP;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END L_updateDummyCalidad;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_updateTargetCu
+--
+-- DESCRIPTION: Get target CU data for 4CMD calculation
+--
+-- HISTORY:     calvarez 2025-01-30 created
+--
+-- ===========================================================================
+PROCEDURE L_updateTargetCu
+IS
+  LOCATION  CONSTANT        gloLog.typLocation := PACKNAME||'L_updateElongCalc';
+  vTargetChem               XTARGETCHEM%ROWTYPE;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  vTargetChem.Element := 'Cu';
+
+  -- we empty table XTARGETCHEM
+  EXECUTE IMMEDIATE ('TRUNCATE TABLE XTARGETCHEM');
+
+  --  We read "IQ_CALC_RESIDUAL_LEVEL_CU" rule to get parameters 
+  FOR vFeasParams IN ( 
+    SELECT tc.DER_CELL_POS, tc.HIGH_VALUE, tc.LOW_VALUE, tc.RANGE_TYPE, tcol.DER_COL_POS, tcol.PAR_ID
+    FROM PPC.PPC_MD_DER_CELLS tc 
+    LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcol 
+    ON (tc.der_col_no = tcol.der_col_no) 
+    WHERE (tcol.der_col_no IN
+       (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcol2 
+        WHERE tcol2.der_table_no in 
+          (SELECT der_table_no FROM PPC.ppc_md_der_tables tt 
+           WHERE tt.der_table_name='IQ_CALC_RESIDUAL_LEVEL_CU')))
+           ORDER by DER_CELL_POS, tcol.DER_COL_POS ASC 
+  )
+  LOOP
+    --IF vFeasParams.DER_COL_NAME = 'CALIDAD' THEN
+    IF vFeasParams.PAR_ID = 'RESIDUAL_LEVEL' THEN   -- CALIDAD A2C
+      vTargetChem.RESIDLEV := vFeasParams.LOW_VALUE;
+    END IF;
+
+    IF vFeasParams.PAR_ID = 'CU_RES' THEN 
+      vTargetChem.RECH := vFeasParams.LOW_VALUE;
+      IF vTargetChem.RESIDLEV IS NOT NULL THEN
+        tabXTARGETCHEM.ins(vTargetChem, TRUE);  
+      END IF;
+      vTargetChem.RESIDLEV := NULL;   
+    END IF;
+    
+  END LOOP; 
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END L_updateTargetCu;
+-- ===========================================================================
+--
+-- PROCEDURE:   L_updateDummyElong
+--
+-- DESCRIPTION: Get target ELONG data for 58CM calculation
+--
+-- HISTORY:     A.Kar 2025-07-22 created
+--
+-- ===========================================================================
+PROCEDURE L_updateDummyElong
+IS
+  LOCATION  CONSTANT        gloLog.typLocation := PACKNAME||'L_updateDummyCalidad';
+  vDummyCal                 XPEDUMMYELONG%ROWTYPE;
+  vSerno                    NUMBER := 1;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- we empty table XPEDUMMYELONG
+  EXECUTE IMMEDIATE ('TRUNCATE TABLE XPEDUMMYELONG');
+
+  --  We read "PE_DUMMY_CALIDAD" rule to get parameters
+  FOR vDummyParams IN (
+    SELECT tc.DER_CELL_POS, tc.HIGH_VALUE, tc.LOW_VALUE, tc.RANGE_TYPE, tcol.DER_COL_POS, tcol.PAR_ID
+    FROM PPC.PPC_MD_DER_CELLS tc
+    LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcol
+    ON (tc.der_col_no = tcol.der_col_no)
+    WHERE (tcol.der_col_no IN
+       (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcol2
+        WHERE tcol2.der_table_no in
+          (SELECT der_table_no FROM PPC.ppc_md_der_tables tt
+           WHERE tt.der_table_name='TEST_DUMMY_ELONG')))
+           ORDER by DER_CELL_POS, tcol.DER_COL_POS ASC
+  )
+  LOOP   
+    IF vDummyParams.PAR_ID = 'CLASE_CALIDAD' THEN
+      vDummyCal.CLASECALIDAD := vDummyParams.LOW_VALUE;    
+    END IF; 
+    IF vDummyParams.PAR_ID = 'THICKNESS' THEN
+      IF vDummyParams.RANGE_TYPE = '[]' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.THICK_MIN := to_number(vDummyParams.LOW_VALUE);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.THICK_MAX := to_number(vDummyParams.HIGH_VALUE);
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '[)' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.THICK_MIN := to_number(vDummyParams.LOW_VALUE);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.THICK_MAX := to_number(vDummyParams.HIGH_VALUE);
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '(]' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.THICK_MIN := to_number(vDummyParams.LOW_VALUE);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.THICK_MAX := to_number(vDummyParams.HIGH_VALUE);
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '()' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.THICK_MIN := to_number(vDummyParams.LOW_VALUE);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.THICK_MAX := to_number(vDummyParams.HIGH_VALUE);
+        END IF;
+      END IF;
+    END IF;    
+
+    IF vDummyParams.PAR_ID = 'ELONG' THEN
+      IF vDummyParams.RANGE_TYPE = '[]' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.ELONG_MIN := to_number(vDummyParams.LOW_VALUE);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.ELONG_MAX := to_number(vDummyParams.HIGH_VALUE);
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '[)' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.ELONG_MIN := to_number(vDummyParams.LOW_VALUE);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.ELONG_MAX := to_number(vDummyParams.HIGH_VALUE );
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '(]' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.ELONG_MIN := to_number(vDummyParams.LOW_VALUE);
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.ELONG_MAX := to_number(vDummyParams.HIGH_VALUE);
+        END IF;
+      ELSIF vDummyParams.RANGE_TYPE = '()' THEN
+        IF vDummyParams.LOW_VALUE IS NOT NULL THEN
+          vDummyCal.ELONG_MIN := to_number(vDummyParams.LOW_VALUE );
+        END IF;
+        IF vDummyParams.HIGH_VALUE IS NOT NULL THEN
+          vDummyCal.ELONG_MAX := to_number(vDummyParams.HIGH_VALUE );
+        END IF;
+      END IF;
+
+       vDummyCal.SERNO := vSerno;
+      tabXPEDUMMYELONG.ins(vDummyCal, TRUE);
+	   vSerno := vSerno + 1;
+	   
+      vDummyCal := NULL;
+    END IF;
+
+  END LOOP;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END L_updateDummyElong;
+-- ===========================================================================
+--
+-- PROCEDURE:   L_updateBasauriFeasibilityMD
+--
+-- DESCRIPTION: Get Basauri line feasibility and store it in XEXTLINEFEASIBILITY table
+--
+-- HISTORY:     ManiSaxena 2025-07-23 created
+--              ManiSaxena 2025-08-29 MESSE 1111 New Derivation tables from external lines (adding ANLAGE for different repair lines)
+-- ===========================================================================
+PROCEDURE L_updateBasauriFeasibilityMD(vioSerno IN OUT NUMBER)
+IS
+  LOCATION  CONSTANT        gloLog.typLocation := PACKNAME||'L_updateBasauriFeasibilityMD';
+  vFEASIBILITY              XEXTLINEFEASIBILITY%ROWTYPE;
+  vGrade                    VARCHAR2(500 CHAR);
+  --vSerno                    NUMBER := 1;
+  --vioSerno                  IN OUT NUMBER;
+  vCondition                VARCHAR2 (100 CHAR);
+  vANLAGE                   VARCHAR2(50) := 'AS-RP-INL1';
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  --  We read "LINE_FEASIBILITY_PI_EXT" rule to get parameters (grade, thickness and width)
+  FOR vFeasParams IN (
+    SELECT tc.DER_CELL_POS, tc.HIGH_VALUE, tc.LOW_VALUE, tc.RANGE_TYPE, tcol.DER_COL_POS, tcol.PAR_ID
+    FROM PPC.PPC_MD_DER_CELLS tc
+    LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcol
+    ON (tc.der_col_no = tcol.der_col_no)
+    WHERE (tcol.der_col_no IN
+       (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcol2
+        WHERE tcol2.der_table_no in
+          (SELECT der_table_no FROM PPC.ppc_md_der_tables tt
+           WHERE tt.der_table_name='FACTIBILIDAD_CORTEBORDES_BAS')))
+           ORDER by DER_CELL_POS, tcol.DER_COL_POS ASC
+  )
+  LOOP
+    IF vFeasParams.PAR_ID = 'CONDITION' THEN
+      vGrade        := REGEXP_SUBSTR(REPLACE(vFeasParams.LOW_VALUE,'''',''), '\(([^}]+)\)', 1,1,NULL,1);
+      vFEASIBILITY.GRADE := vGrade;
+    END IF;
+
+    IF vFeasParams.PAR_ID = 'THICKNESS' THEN
+      IF vFeasParams.RANGE_TYPE = '[]' THEN
+        vFEASIBILITY.MINTHICKNESS := to_number(vFeasParams.LOW_VALUE);
+        vFEASIBILITY.MAXTHICKNESS := to_number(vFeasParams.HIGH_VALUE);
+      ELSIF vFeasParams.RANGE_TYPE = '[)' THEN
+        vFEASIBILITY.MINTHICKNESS := to_number(vFeasParams.LOW_VALUE);
+        vFEASIBILITY.MAXTHICKNESS := to_number(vFeasParams.HIGH_VALUE) - 0.01 ;
+      ELSIF vFeasParams.RANGE_TYPE = '(]' THEN
+        vFEASIBILITY.MINTHICKNESS := to_number(vFeasParams.LOW_VALUE) + 0.01;
+        vFEASIBILITY.MAXTHICKNESS := to_number(vFeasParams.HIGH_VALUE);
+      ELSIF vFeasParams.RANGE_TYPE = '()' THEN
+        vFEASIBILITY.MINTHICKNESS := to_number(vFeasParams.LOW_VALUE) + 0.01;
+        vFEASIBILITY.MAXTHICKNESS := to_number(vFeasParams.HIGH_VALUE) - 0.01;
+      END IF;
+    END IF;
+
+    IF vFeasParams.PAR_ID = 'WIDTH' THEN
+      IF vFeasParams.RANGE_TYPE = '[]' THEN
+        vFEASIBILITY.MINWIDTH := to_number(vFeasParams.LOW_VALUE);
+        vFEASIBILITY.MAXWIDTH := to_number(vFeasParams.HIGH_VALUE);
+      ELSIF vFeasParams.RANGE_TYPE = '[)' THEN
+        vFEASIBILITY.MINWIDTH := to_number(vFeasParams.LOW_VALUE);
+        vFEASIBILITY.MAXWIDTH := to_number(vFeasParams.HIGH_VALUE) - 0.01 ;
+      ELSIF vFeasParams.RANGE_TYPE = '(]' THEN
+        vFEASIBILITY.MINWIDTH := to_number(vFeasParams.LOW_VALUE) + 0.01;
+        vFEASIBILITY.MAXWIDTH := to_number(vFeasParams.HIGH_VALUE);
+      ELSIF vFeasParams.RANGE_TYPE = '()' THEN
+        vFEASIBILITY.MINWIDTH := to_number(vFeasParams.LOW_VALUE) + 0.01;
+        vFEASIBILITY.MAXWIDTH := to_number(vFeasParams.HIGH_VALUE) - 0.01;
+      END IF;
+      --vBasCORTEBORDES.SERNO := vSerno;
+      vFEASIBILITY.SERNO := vioSerno;
+      vFEASIBILITY.ANLAGE := vANLAGE;
+      tabXEXTLINEFEASIBILITY.ins(vFEASIBILITY, TRUE);
+      --vSerno := vSerno + 1;
+      vioSerno := vioSerno + 1;
+      vFEASIBILITY := NULL;
+    END IF;
+  END LOOP;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END L_updateBasauriFeasibilityMD;
+-- ===========================================================================
+--
+-- PROCEDURE:   L_updateSecorFeasibilityMD
+--
+-- DESCRIPTION: Get Secor line feasibility and store it in XEXTLINEFEASIBILITY table
+--
+-- HISTORY:     ManiSaxena 2025-07-23 created
+--
+-- ===========================================================================
+PROCEDURE L_updateSecorFeasibilityMD(vioSerno IN OUT NUMBER)
+IS
+  LOCATION  CONSTANT        gloLog.typLocation := PACKNAME || 'L_updateSecorFeasibilityMD';
+  vFEASIBILITY              XEXTLINEFEASIBILITY%ROWTYPE;
+  vGrade                    VARCHAR2(500 CHAR);
+  --vSerno                    NUMBER := 1;
+  --vioSerno                  IN OUT NUMBER;
+  vCondition                VARCHAR2(100 CHAR);
+  vANLAGE                   VARCHAR2(50) := 'SC-RP-INL1';
+  prevCellPos               NUMBER := NULL;
+BEGIN
+  gloLogPrj.TraceIn('', LOCATION);
+
+  --  We read "LINE_FEASIBILITY_PI_EXT" rule to get parameters (grade, thickness and width)
+  FOR vFeasParams IN (
+    SELECT tc.DER_CELL_POS, tc.HIGH_VALUE, tc.LOW_VALUE, tc.RANGE_TYPE, tcol.DER_COL_POS, tcol.PAR_ID
+    FROM PPC.PPC_MD_DER_CELLS tc
+    LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcol
+      ON (tc.der_col_no = tcol.der_col_no)
+    WHERE (tcol.der_col_no IN (
+      SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcol2
+      WHERE tcol2.der_table_no IN (
+        SELECT der_table_no FROM PPC.ppc_md_der_tables tt
+        WHERE tt.der_table_name = 'FACTIBILIDAD_CORTEBORDES_SECOR')))
+    ORDER BY DER_CELL_POS, tcol.DER_COL_POS ASC
+  )
+  LOOP
+    -- Insert previous record if DER_CELL_POS changes
+    IF prevCellPos IS NOT NULL AND vFeasParams.DER_CELL_POS != prevCellPos THEN
+      vFEASIBILITY.SERNO := vioSerno;
+      vFEASIBILITY.ANLAGE := vANLAGE;
+      tabXEXTLINEFEASIBILITY.ins(vFEASIBILITY, TRUE);
+      vioSerno := vioSerno + 1;
+      vFEASIBILITY := NULL;
+    END IF;
+
+    prevCellPos := vFeasParams.DER_CELL_POS;
+
+    IF vFeasParams.PAR_ID = 'CONDITION' THEN
+      vGrade := REGEXP_SUBSTR(REPLACE(vFeasParams.LOW_VALUE, '''', ''), '\(([^}]+)\)', 1, 1, NULL, 1);
+      vFEASIBILITY.GRADE := vGrade;
+    ELSIF vFeasParams.PAR_ID = 'THICKNESS' THEN
+      CASE vFeasParams.RANGE_TYPE
+        WHEN '[]' THEN
+          vFEASIBILITY.MINTHICKNESS := TO_NUMBER(vFeasParams.LOW_VALUE);
+          vFEASIBILITY.MAXTHICKNESS := TO_NUMBER(vFeasParams.HIGH_VALUE);
+        WHEN '[)' THEN
+          vFEASIBILITY.MINTHICKNESS := TO_NUMBER(vFeasParams.LOW_VALUE);
+          vFEASIBILITY.MAXTHICKNESS := TO_NUMBER(vFeasParams.HIGH_VALUE) - 0.01;
+        WHEN '(]' THEN
+          vFEASIBILITY.MINTHICKNESS := TO_NUMBER(vFeasParams.LOW_VALUE) + 0.01;
+          vFEASIBILITY.MAXTHICKNESS := TO_NUMBER(vFeasParams.HIGH_VALUE);
+        WHEN '()' THEN
+          vFEASIBILITY.MINTHICKNESS := TO_NUMBER(vFeasParams.LOW_VALUE) + 0.01;
+          vFEASIBILITY.MAXTHICKNESS := TO_NUMBER(vFeasParams.HIGH_VALUE) - 0.01;
+      END CASE;
+    ELSIF vFeasParams.PAR_ID = 'WIDTH' THEN
+      CASE vFeasParams.RANGE_TYPE
+        WHEN '[]' THEN
+          vFEASIBILITY.MINWIDTH := TO_NUMBER(vFeasParams.LOW_VALUE);
+          vFEASIBILITY.MAXWIDTH := TO_NUMBER(vFeasParams.HIGH_VALUE);
+        WHEN '[)' THEN
+          vFEASIBILITY.MINWIDTH := TO_NUMBER(vFeasParams.LOW_VALUE);
+          vFEASIBILITY.MAXWIDTH := TO_NUMBER(vFeasParams.HIGH_VALUE) - 0.01;
+        WHEN '(]' THEN
+          vFEASIBILITY.MINWIDTH := TO_NUMBER(vFeasParams.LOW_VALUE) + 0.01;
+          vFEASIBILITY.MAXWIDTH := TO_NUMBER(vFeasParams.HIGH_VALUE);
+        WHEN '()' THEN
+          vFEASIBILITY.MINWIDTH := TO_NUMBER(vFeasParams.LOW_VALUE) + 0.01;
+          vFEASIBILITY.MAXWIDTH := TO_NUMBER(vFeasParams.HIGH_VALUE) - 0.01;
+      END CASE;
+    END IF;
+  END LOOP;
+
+  -- Insert the last record
+  IF prevCellPos IS NOT NULL THEN
+    vFEASIBILITY.SERNO := vioSerno;
+    vFEASIBILITY.ANLAGE := vANLAGE;
+    tabXEXTLINEFEASIBILITY.ins(vFEASIBILITY, TRUE);
+    vioSerno := vioSerno + 1;
+  END IF;
+
+  gloLogPrj.TraceOut('', LOCATION);
+END L_updateSecorFeasibilityMD;
+-- ===========================================================================
+--
+-- PROCEDURE:   L_updateSESFeasibilityMDnew
+--
+-- DESCRIPTION: Get SES line feasibility and store it in XEXTLINEFEASIBILITY table
+--
+-- HISTORY:     ManiSaxena 2025-07-23 created
+--              ManiSaxena 2025-10-08 MESSE-1111 Adding CODSHPTO column in table and fetch info from OD table
+-- ===========================================================================
+PROCEDURE L_updateSESFeasibilityMD(vioSerno IN OUT NUMBER)
+IS
+  LOCATION  CONSTANT        gloLog.typLocation := PACKNAME||'L_updateSESFeasibilityMD';
+  vFEASIBILITY              XEXTLINEFEASIBILITY%ROWTYPE;
+  vGrade                    VARCHAR2(500 CHAR);
+  vCODSHPTO                 VARCHAR2(500);
+  --vSerno                    NUMBER := 1;
+  --vioSerno                  IN OUT NUMBER;
+  vCondition                VARCHAR2 (100 CHAR);
+  vANLAGE                   VARCHAR2(50) := 'SE-CR-PCL1';
+  prevCellPos               NUMBER := NULL;
+BEGIN
+  gloLogPrj.TraceIn('', LOCATION);
+
+  --  We read "LINE_FEASIBILITY_PI_EXT" rule to get parameters (grade, thickness and width)
+  FOR vFeasParams IN (
+    SELECT tc.DER_CELL_POS, tc.HIGH_VALUE, tc.LOW_VALUE, tc.RANGE_TYPE, tcol.DER_COL_POS, tcol.PAR_ID,tcol.DER_COL_NAME
+    FROM PPC.PPC_MD_DER_CELLS tc
+    LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcol
+      ON (tc.der_col_no = tcol.der_col_no)
+    WHERE (tcol.der_col_no IN (
+      SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcol2
+      WHERE tcol2.der_table_no IN (
+        SELECT der_table_no FROM PPC.ppc_md_der_tables tt
+        WHERE tt.der_table_name = 'FACTIBILIDAD_CORTEBORDES_SES')))
+    ORDER BY DER_CELL_POS, tcol.DER_COL_POS ASC
+  )
+  LOOP
+    -- Insert previous record if DER_CELL_POS changes
+    IF prevCellPos IS NOT NULL AND vFeasParams.DER_CELL_POS != prevCellPos THEN
+      vFEASIBILITY.SERNO := vioSerno;
+      vFEASIBILITY.ANLAGE := vANLAGE;
+      tabXEXTLINEFEASIBILITY.ins(vFEASIBILITY, TRUE);
+      vioSerno := vioSerno + 1;
+      vFEASIBILITY := NULL;
+    END IF;
+
+    prevCellPos := vFeasParams.DER_CELL_POS;
+
+    IF vFeasParams.DER_COL_NAME = 'CONDITION' THEN
+      vGrade := REGEXP_SUBSTR(REPLACE(vFeasParams.LOW_VALUE, '''', ''), '\(([^}]+)\)', 1, 1, NULL, 1);
+      vFEASIBILITY.GRADE := vGrade;
+    ELSIF vFeasParams.DER_COL_NAME = 'THICKNESS' THEN
+      CASE vFeasParams.RANGE_TYPE
+        WHEN '[]' THEN
+          vFEASIBILITY.MINTHICKNESS := TO_NUMBER(vFeasParams.LOW_VALUE);
+          vFEASIBILITY.MAXTHICKNESS := TO_NUMBER(vFeasParams.HIGH_VALUE);
+        WHEN '[)' THEN
+          vFEASIBILITY.MINTHICKNESS := TO_NUMBER(vFeasParams.LOW_VALUE);
+          vFEASIBILITY.MAXTHICKNESS := TO_NUMBER(vFeasParams.HIGH_VALUE) - 0.01;
+        WHEN '(]' THEN
+          vFEASIBILITY.MINTHICKNESS := TO_NUMBER(vFeasParams.LOW_VALUE) + 0.01;
+          vFEASIBILITY.MAXTHICKNESS := TO_NUMBER(vFeasParams.HIGH_VALUE);
+        WHEN '()' THEN
+          vFEASIBILITY.MINTHICKNESS := TO_NUMBER(vFeasParams.LOW_VALUE) + 0.01;
+          vFEASIBILITY.MAXTHICKNESS := TO_NUMBER(vFeasParams.HIGH_VALUE) - 0.01;
+      END CASE;
+    ELSIF vFeasParams.DER_COL_NAME = 'WIDTH' THEN
+      CASE vFeasParams.RANGE_TYPE
+        WHEN '[]' THEN
+          vFEASIBILITY.MINWIDTH := TO_NUMBER(vFeasParams.LOW_VALUE);
+          vFEASIBILITY.MAXWIDTH := TO_NUMBER(vFeasParams.HIGH_VALUE);
+        WHEN '[)' THEN
+          vFEASIBILITY.MINWIDTH := TO_NUMBER(vFeasParams.LOW_VALUE);
+          vFEASIBILITY.MAXWIDTH := TO_NUMBER(vFeasParams.HIGH_VALUE) - 0.01;
+        WHEN '(]' THEN
+          vFEASIBILITY.MINWIDTH := TO_NUMBER(vFeasParams.LOW_VALUE) + 0.01;
+          vFEASIBILITY.MAXWIDTH := TO_NUMBER(vFeasParams.HIGH_VALUE);
+        WHEN '()' THEN
+          vFEASIBILITY.MINWIDTH := TO_NUMBER(vFeasParams.LOW_VALUE) + 0.01;
+          vFEASIBILITY.MAXWIDTH := TO_NUMBER(vFeasParams.HIGH_VALUE) - 0.01;
+      END CASE;
+    ELSIF vFeasParams.DER_COL_NAME = 'CODSHPTO' THEN
+      vCODSHPTO := REGEXP_SUBSTR(REPLACE(vFeasParams.LOW_VALUE, '''', ''), '\(([^}]+)\)', 1, 1, NULL, 1);
+      vFEASIBILITY.CODSHPTO := vCODSHPTO;
+    END IF;
+  END LOOP;
+
+  -- Insert the last record
+  IF prevCellPos IS NOT NULL THEN
+    vFEASIBILITY.SERNO := vioSerno;
+    vFEASIBILITY.ANLAGE := vANLAGE;
+    tabXEXTLINEFEASIBILITY.ins(vFEASIBILITY, TRUE);
+    vioSerno := vioSerno + 1;
+  END IF;
+
+  gloLogPrj.TraceOut('', LOCATION);
+
+END L_updateSESFeasibilityMD;
+-- ===========================================================================
+--
+-- PROCEDURE:   L_updateBasauriFeasibilityMD_RP
+--
+-- DESCRIPTION: Get Basauri line feasibility and store it in XEXTLINEFEASIBILITY table
+--
+-- HISTORY:     ManiSaxena 2025-08-26 created
+--
+-- ===========================================================================
+PROCEDURE L_updateBasauriFeasibilityMD_RP(vioSerno IN OUT NUMBER)
+IS
+  LOCATION  CONSTANT        gloLog.typLocation := PACKNAME||'L_updateBasauriFeasibilityMD_RP';
+  vFEASIBILITY              XEXTLINEFEASIBILITY%ROWTYPE;
+  vGrade                    VARCHAR2(500 CHAR);
+  --vSerno                    NUMBER := 1;
+  --vioSerno                  IN OUT NUMBER;
+  vCondition                VARCHAR2 (100 CHAR);
+  vANLAGE                   VARCHAR2(50) := 'AS-RP-INL1';
+  prevCellPos               NUMBER := NULL;
+BEGIN
+  gloLogPrj.TraceIn('', LOCATION);
+
+  --  We read "LINE_FEASIBILITY_PI_EXT" rule to get parameters (grade, thickness and width)
+  FOR vFeasParams IN (
+    SELECT tc.DER_CELL_POS, tc.HIGH_VALUE, tc.LOW_VALUE, tc.RANGE_TYPE, tcol.DER_COL_POS, tcol.PAR_ID
+    FROM PPC.PPC_MD_DER_CELLS tc
+    LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcol
+      ON (tc.der_col_no = tcol.der_col_no)
+    WHERE (tcol.der_col_no IN (
+      SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcol2
+      WHERE tcol2.der_table_no IN (
+        SELECT der_table_no FROM PPC.ppc_md_der_tables tt
+        WHERE tt.der_table_name = 'FACTIBILIDAD_REPROCESO_BAS')))
+    ORDER BY DER_CELL_POS, tcol.DER_COL_POS ASC
+  )
+  LOOP
+    -- Insert previous record if DER_CELL_POS changes
+    IF prevCellPos IS NOT NULL AND vFeasParams.DER_CELL_POS != prevCellPos THEN
+      vFEASIBILITY.SERNO := vioSerno;
+      vFEASIBILITY.ANLAGE := vANLAGE;
+      tabXEXTLINEFEASIBILITY.ins(vFEASIBILITY, TRUE);
+      vioSerno := vioSerno + 1;
+      vFEASIBILITY := NULL;
+    END IF;
+
+    prevCellPos := vFeasParams.DER_CELL_POS;
+
+    IF vFeasParams.PAR_ID = 'CONDITION' THEN
+      vGrade := REGEXP_SUBSTR(REPLACE(vFeasParams.LOW_VALUE, '''', ''), '\(([^}]+)\)', 1, 1, NULL, 1);
+      vFEASIBILITY.GRADE := vGrade;
+    ELSIF vFeasParams.PAR_ID = 'THICKNESS' THEN
+      CASE vFeasParams.RANGE_TYPE
+        WHEN '[]' THEN
+          vFEASIBILITY.MINTHICKNESS := TO_NUMBER(vFeasParams.LOW_VALUE);
+          vFEASIBILITY.MAXTHICKNESS := TO_NUMBER(vFeasParams.HIGH_VALUE);
+        WHEN '[)' THEN
+          vFEASIBILITY.MINTHICKNESS := TO_NUMBER(vFeasParams.LOW_VALUE);
+          vFEASIBILITY.MAXTHICKNESS := TO_NUMBER(vFeasParams.HIGH_VALUE) - 0.01;
+        WHEN '(]' THEN
+          vFEASIBILITY.MINTHICKNESS := TO_NUMBER(vFeasParams.LOW_VALUE) + 0.01;
+          vFEASIBILITY.MAXTHICKNESS := TO_NUMBER(vFeasParams.HIGH_VALUE);
+        WHEN '()' THEN
+          vFEASIBILITY.MINTHICKNESS := TO_NUMBER(vFeasParams.LOW_VALUE) + 0.01;
+          vFEASIBILITY.MAXTHICKNESS := TO_NUMBER(vFeasParams.HIGH_VALUE) - 0.01;
+      END CASE;
+    ELSIF vFeasParams.PAR_ID = 'WIDTH' THEN
+      CASE vFeasParams.RANGE_TYPE
+        WHEN '[]' THEN
+          vFEASIBILITY.MINWIDTH := TO_NUMBER(vFeasParams.LOW_VALUE);
+          vFEASIBILITY.MAXWIDTH := TO_NUMBER(vFeasParams.HIGH_VALUE);
+        WHEN '[)' THEN
+          vFEASIBILITY.MINWIDTH := TO_NUMBER(vFeasParams.LOW_VALUE);
+          vFEASIBILITY.MAXWIDTH := TO_NUMBER(vFeasParams.HIGH_VALUE) - 0.01;
+        WHEN '(]' THEN
+          vFEASIBILITY.MINWIDTH := TO_NUMBER(vFeasParams.LOW_VALUE) + 0.01;
+          vFEASIBILITY.MAXWIDTH := TO_NUMBER(vFeasParams.HIGH_VALUE);
+        WHEN '()' THEN
+          vFEASIBILITY.MINWIDTH := TO_NUMBER(vFeasParams.LOW_VALUE) + 0.01;
+          vFEASIBILITY.MAXWIDTH := TO_NUMBER(vFeasParams.HIGH_VALUE) - 0.01;
+      END CASE;
+    END IF;
+  END LOOP;
+
+  -- Insert the last record
+  IF prevCellPos IS NOT NULL THEN
+    vFEASIBILITY.SERNO := vioSerno;
+    vFEASIBILITY.ANLAGE := vANLAGE;
+    tabXEXTLINEFEASIBILITY.ins(vFEASIBILITY, TRUE);
+    vioSerno := vioSerno + 1;
+  END IF;
+
+  gloLogPrj.TraceOut('', LOCATION);
+
+END L_updateBasauriFeasibilityMD_RP;
+-- ===========================================================================
+--
+-- PROCEDURE:   L_updateSecorFeasibilityMD_RP
+--
+-- DESCRIPTION: Get SECOR line feasibility and store it in XEXTLINEFEASIBILITY table
+--
+-- HISTORY:     ManiSaxena 2025-08-26 created
+--
+-- ===========================================================================
+PROCEDURE L_updateSecorFeasibilityMD_RP(vioSerno IN OUT NUMBER)
+IS
+  LOCATION  CONSTANT        gloLog.typLocation := PACKNAME||'L_updateSecorFeasibilityMD_RP';
+  vFEASIBILITY              XEXTLINEFEASIBILITY%ROWTYPE;
+  vGrade                    VARCHAR2(500 CHAR);
+  --vSerno                    NUMBER := 1;
+  --vioSerno                  IN OUT NUMBER;
+  vCondition                VARCHAR2 (100 CHAR);
+  vANLAGE                   VARCHAR2(50) := 'SC-RP-INL1';
+  prevCellPos               NUMBER := NULL;
+BEGIN
+  gloLogPrj.TraceIn('', LOCATION);
+
+  --  We read "LINE_FEASIBILITY_PI_EXT" rule to get parameters (grade, thickness and width)
+  FOR vFeasParams IN (
+    SELECT tc.DER_CELL_POS, tc.HIGH_VALUE, tc.LOW_VALUE, tc.RANGE_TYPE, tcol.DER_COL_POS, tcol.PAR_ID
+    FROM PPC.PPC_MD_DER_CELLS tc
+    LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcol
+      ON (tc.der_col_no = tcol.der_col_no)
+    WHERE (tcol.der_col_no IN (
+      SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcol2
+      WHERE tcol2.der_table_no IN (
+        SELECT der_table_no FROM PPC.ppc_md_der_tables tt
+        WHERE tt.der_table_name = 'FACTIBILIDAD_REPROCESO_SECOR')))
+    ORDER BY DER_CELL_POS, tcol.DER_COL_POS ASC
+  )
+  LOOP
+    -- Insert previous record if DER_CELL_POS changes
+    IF prevCellPos IS NOT NULL AND vFeasParams.DER_CELL_POS != prevCellPos THEN
+      vFEASIBILITY.SERNO := vioSerno;
+      vFEASIBILITY.ANLAGE := vANLAGE;
+      tabXEXTLINEFEASIBILITY.ins(vFEASIBILITY, TRUE);
+      vioSerno := vioSerno + 1;
+      vFEASIBILITY := NULL;
+    END IF;
+
+    prevCellPos := vFeasParams.DER_CELL_POS;
+
+    IF vFeasParams.PAR_ID = 'CONDITION' THEN
+      vGrade := REGEXP_SUBSTR(REPLACE(vFeasParams.LOW_VALUE, '''', ''), '\(([^}]+)\)', 1, 1, NULL, 1);
+      vFEASIBILITY.GRADE := vGrade;
+    ELSIF vFeasParams.PAR_ID = 'THICKNESS' THEN
+      CASE vFeasParams.RANGE_TYPE
+        WHEN '[]' THEN
+          vFEASIBILITY.MINTHICKNESS := TO_NUMBER(vFeasParams.LOW_VALUE);
+          vFEASIBILITY.MAXTHICKNESS := TO_NUMBER(vFeasParams.HIGH_VALUE);
+        WHEN '[)' THEN
+          vFEASIBILITY.MINTHICKNESS := TO_NUMBER(vFeasParams.LOW_VALUE);
+          vFEASIBILITY.MAXTHICKNESS := TO_NUMBER(vFeasParams.HIGH_VALUE) - 0.01;
+        WHEN '(]' THEN
+          vFEASIBILITY.MINTHICKNESS := TO_NUMBER(vFeasParams.LOW_VALUE) + 0.01;
+          vFEASIBILITY.MAXTHICKNESS := TO_NUMBER(vFeasParams.HIGH_VALUE);
+        WHEN '()' THEN
+          vFEASIBILITY.MINTHICKNESS := TO_NUMBER(vFeasParams.LOW_VALUE) + 0.01;
+          vFEASIBILITY.MAXTHICKNESS := TO_NUMBER(vFeasParams.HIGH_VALUE) - 0.01;
+      END CASE;
+    ELSIF vFeasParams.PAR_ID = 'WIDTH' THEN
+      CASE vFeasParams.RANGE_TYPE
+        WHEN '[]' THEN
+          vFEASIBILITY.MINWIDTH := TO_NUMBER(vFeasParams.LOW_VALUE);
+          vFEASIBILITY.MAXWIDTH := TO_NUMBER(vFeasParams.HIGH_VALUE);
+        WHEN '[)' THEN
+          vFEASIBILITY.MINWIDTH := TO_NUMBER(vFeasParams.LOW_VALUE);
+          vFEASIBILITY.MAXWIDTH := TO_NUMBER(vFeasParams.HIGH_VALUE) - 0.01;
+        WHEN '(]' THEN
+          vFEASIBILITY.MINWIDTH := TO_NUMBER(vFeasParams.LOW_VALUE) + 0.01;
+          vFEASIBILITY.MAXWIDTH := TO_NUMBER(vFeasParams.HIGH_VALUE);
+        WHEN '()' THEN
+          vFEASIBILITY.MINWIDTH := TO_NUMBER(vFeasParams.LOW_VALUE) + 0.01;
+          vFEASIBILITY.MAXWIDTH := TO_NUMBER(vFeasParams.HIGH_VALUE) - 0.01;
+      END CASE;
+    END IF;
+  END LOOP;
+
+  -- Insert the last record
+  IF prevCellPos IS NOT NULL THEN
+    vFEASIBILITY.SERNO := vioSerno;
+    vFEASIBILITY.ANLAGE := vANLAGE;
+    tabXEXTLINEFEASIBILITY.ins(vFEASIBILITY, TRUE);
+    vioSerno := vioSerno + 1;
+  END IF;
+
+  gloLogPrj.TraceOut('', LOCATION);
+
+END L_updateSecorFeasibilityMD_RP;
+-- ===========================================================================
+--
+-- PROCEDURE:   L_updateSESFeasibilityMD_RP
+--
+-- DESCRIPTION: Get SES line feasibility and store it in XEXTLINEFEASIBILITY table
+--
+-- HISTORY:     ManiSaxena 2025-08-26 created
+--              ManiSaxena 2025-10-08 MESSE-1111 Adding CODSHPTO column in table and fetch info from OD table
+-- ===========================================================================
+PROCEDURE L_updateSESFeasibilityMD_RP(vioSerno IN OUT NUMBER)
+IS
+  LOCATION  CONSTANT        gloLog.typLocation := PACKNAME||'L_updateSESFeasibilityMD_RP';
+  vFEASIBILITY              XEXTLINEFEASIBILITY%ROWTYPE;
+  vGrade                    VARCHAR2(500 CHAR);
+  vCODSHPTO                 VARCHAR2(500);
+  --vSerno                    NUMBER := 1;
+  --vioSerno                  IN OUT NUMBER;
+  vCondition                VARCHAR2 (100 CHAR);
+  vANLAGE                   VARCHAR2(50) := 'SE-CR-PCL1';
+  prevCellPos               NUMBER := NULL;
+BEGIN
+  gloLogPrj.TraceIn('', LOCATION);
+
+  --  We read "LINE_FEASIBILITY_PI_EXT" rule to get parameters (grade, thickness and width)
+  FOR vFeasParams IN (
+    SELECT tc.DER_CELL_POS, tc.HIGH_VALUE, tc.LOW_VALUE, tc.RANGE_TYPE, tcol.DER_COL_POS, tcol.PAR_ID,tcol.DER_COL_NAME
+    FROM PPC.PPC_MD_DER_CELLS tc
+    LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcol
+      ON (tc.der_col_no = tcol.der_col_no)
+    WHERE (tcol.der_col_no IN (
+      SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcol2
+      WHERE tcol2.der_table_no IN (
+        SELECT der_table_no FROM PPC.ppc_md_der_tables tt
+        WHERE tt.der_table_name = 'FACTIBILIDAD_REPROCESO_SES')))
+    ORDER BY DER_CELL_POS, tcol.DER_COL_POS ASC
+  )
+  LOOP
+    -- Insert previous record if DER_CELL_POS changes
+    IF prevCellPos IS NOT NULL AND vFeasParams.DER_CELL_POS != prevCellPos THEN
+      vFEASIBILITY.SERNO := vioSerno;
+      vFEASIBILITY.ANLAGE := vANLAGE;
+      tabXEXTLINEFEASIBILITY.ins(vFEASIBILITY, TRUE);
+      vioSerno := vioSerno + 1;
+      vFEASIBILITY := NULL;
+    END IF;
+
+    prevCellPos := vFeasParams.DER_CELL_POS;
+
+    IF vFeasParams.DER_COL_NAME = 'CONDITION' THEN
+      vGrade := REGEXP_SUBSTR(REPLACE(vFeasParams.LOW_VALUE, '''', ''), '\(([^}]+)\)', 1, 1, NULL, 1);
+      vFEASIBILITY.GRADE := vGrade;
+    ELSIF vFeasParams.DER_COL_NAME = 'THICKNESS' THEN
+      CASE vFeasParams.RANGE_TYPE
+        WHEN '[]' THEN
+          vFEASIBILITY.MINTHICKNESS := TO_NUMBER(vFeasParams.LOW_VALUE);
+          vFEASIBILITY.MAXTHICKNESS := TO_NUMBER(vFeasParams.HIGH_VALUE);
+        WHEN '[)' THEN
+          vFEASIBILITY.MINTHICKNESS := TO_NUMBER(vFeasParams.LOW_VALUE);
+          vFEASIBILITY.MAXTHICKNESS := TO_NUMBER(vFeasParams.HIGH_VALUE) - 0.01;
+        WHEN '(]' THEN
+          vFEASIBILITY.MINTHICKNESS := TO_NUMBER(vFeasParams.LOW_VALUE) + 0.01;
+          vFEASIBILITY.MAXTHICKNESS := TO_NUMBER(vFeasParams.HIGH_VALUE);
+        WHEN '()' THEN
+          vFEASIBILITY.MINTHICKNESS := TO_NUMBER(vFeasParams.LOW_VALUE) + 0.01;
+          vFEASIBILITY.MAXTHICKNESS := TO_NUMBER(vFeasParams.HIGH_VALUE) - 0.01;
+      END CASE;
+    ELSIF vFeasParams.DER_COL_NAME = 'WIDTH' THEN
+      CASE vFeasParams.RANGE_TYPE
+        WHEN '[]' THEN
+          vFEASIBILITY.MINWIDTH := TO_NUMBER(vFeasParams.LOW_VALUE);
+          vFEASIBILITY.MAXWIDTH := TO_NUMBER(vFeasParams.HIGH_VALUE);
+        WHEN '[)' THEN
+          vFEASIBILITY.MINWIDTH := TO_NUMBER(vFeasParams.LOW_VALUE);
+          vFEASIBILITY.MAXWIDTH := TO_NUMBER(vFeasParams.HIGH_VALUE) - 0.01;
+        WHEN '(]' THEN
+          vFEASIBILITY.MINWIDTH := TO_NUMBER(vFeasParams.LOW_VALUE) + 0.01;
+          vFEASIBILITY.MAXWIDTH := TO_NUMBER(vFeasParams.HIGH_VALUE);
+        WHEN '()' THEN
+          vFEASIBILITY.MINWIDTH := TO_NUMBER(vFeasParams.LOW_VALUE) + 0.01;
+          vFEASIBILITY.MAXWIDTH := TO_NUMBER(vFeasParams.HIGH_VALUE) - 0.01;
+      END CASE;
+    ELSIF vFeasParams.DER_COL_NAME = 'CODSHPTO' THEN
+      vCODSHPTO := REGEXP_SUBSTR(REPLACE(vFeasParams.LOW_VALUE, '''', ''), '\(([^}]+)\)', 1, 1, NULL, 1);
+      vFEASIBILITY.CODSHPTO := vCODSHPTO;
+    END IF;
+  END LOOP;
+
+  -- Insert the last record
+  IF prevCellPos IS NOT NULL THEN
+    vFEASIBILITY.SERNO := vioSerno;
+    vFEASIBILITY.ANLAGE := vANLAGE;
+    tabXEXTLINEFEASIBILITY.ins(vFEASIBILITY, TRUE);
+    vioSerno := vioSerno + 1;
+  END IF;
+
+  gloLogPrj.TraceOut('', LOCATION);
+
+END L_updateSESFeasibilityMD_RP;
+-- ===========================================================================
+--
+-- PROCEDURE:   L_updateDefect
+--
+-- DESCRIPTION: Get CODSHPTO data for 4DM2 calculation
+--
+-- HISTORY:     ManiSaxena 2025-12-03 created
+--
+-- ===========================================================================
+PROCEDURE L_updateDefect(p_dummy IN BOOLEAN DEFAULT TRUE)
+IS
+  LOCATION  CONSTANT        gloLog.typLocation := PACKNAME||'L_updateDefect';
+  vDummyDefect              XCLIENTESDECAPADO%ROWTYPE;
+  vSerno                    SIMPLE_INTEGER:=1;
+  CURSOR C_ODTAB IS
+  SELECT tc.DER_CELL_POS, tc.HIGH_VALUE, tc.LOW_VALUE, tc.RANGE_TYPE, tcol.DER_COL_POS, tcol.PAR_ID
+    FROM PPC.PPC_MD_DER_CELLS tc
+    LEFT JOIN PPC.PPC_MD_DER_COLUMNS tcol
+    ON (tc.der_col_no = tcol.der_col_no)
+    WHERE (tcol.der_col_no IN
+       (SELECT der_col_no FROM PPC.PPC_MD_DER_COLUMNS tcol2
+        WHERE tcol2.der_table_no IN
+          (SELECT der_table_no FROM PPC.ppc_md_der_tables tt
+           WHERE tt.der_table_name='CLIENTES_DECAPADO_MARCHA_ATRAS')))
+           ORDER BY DER_CELL_POS, tcol.DER_COL_POS ASC;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- we empty table XCLIENTESDECAPADO
+  EXECUTE IMMEDIATE ('TRUNCATE TABLE XCLIENTESDECAPADO');
+
+  --  We read "CLIENTES_DECAPADO_MARCHA_ATRAS" rule to get parameters
+  FOR vFeasParams IN C_ODTAB
+  LOOP
+    IF vFeasParams.PAR_ID = 'SHIP_TO' THEN
+      vDummyDefect.CODSHPTO_MIN := vFeasParams.LOW_VALUE;
+      vDummyDefect.CODSHPTO_MAX := vFeasParams.HIGH_VALUE;
+
+    vDummyDefect.SERNO := vSerno;
+    tabXCLIENTESDECAPADO.ins(vDummyDefect, TRUE);
+    vSerno := vSerno + 1;
+    END IF;
+  END LOOP;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+EXCEPTION
+WHEN OTHERS THEN NULL;
+END L_updateDefect;
+-- ===========================================================================
+--
+-- PROCEDURE:   L_updateMaster
+--
+-- DESCRIPTION: Get all line feasibility and store it in XEXTLINEFEASIBILITY table
+--
+-- HISTORY:     ManiSaxena 2025-07-23 created
+--
+-- ===========================================================================
+PROCEDURE L_updateMaster
+IS
+  LOCATION  CONSTANT        gloLog.typLocation := PACKNAME||'L_updateMaster';
+  vSerno                    NUMBER := 1;
+
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- we empty table XEXTLINEFEASIBILITY
+  EXECUTE IMMEDIATE ('TRUNCATE TABLE XEXTLINEFEASIBILITY');
+
+  --For CORTEBORDES BASAURI (Insertion)
+    L_updateBasauriFeasibilityMD(vSerno);
+
+  --For CORTEBORDES SECOR (Insertion)
+    L_updateSecorFeasibilityMD(vSerno);    
+
+  --For CORTEBORDES SES (Insertion)
+    L_updateSESFeasibilityMD(vSerno);    
+
+  --For REPROCESO BASAURI (Insertion)
+    L_updateBasauriFeasibilityMD_RP(vSerno);
+
+  --For REPROCESO SECOR (Insertion)
+    L_updateSecorFeasibilityMD_RP(vSerno);    
+
+  --For REPROCESO SES (Insertion)
+    L_updateSESFeasibilityMD_RP(vSerno); 
+
+  gloLogPrj.TraceOut ('',LOCATION);    
+
+END L_updateMaster;    
+
+-- ===========================================================================
+--
+-- PROCEDURE:   updateMD
+--
+-- DESCRIPTION: reads MD from OD and mantains FM tables.
+--
+-- HISTORY:     calvarez 2024-05-15 created
+--
+-- ===========================================================================
+PROCEDURE updateMD
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'updateMD';
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- Get Mixability information
+  --L_updateGradeMixMD;
+
+  -- Get DCPC information
+  --L_updateDcpcMD;
+
+  -- Update Res Level calculation MD
+  --L_updateResLevelMD;
+
+  -- -- Update Basauri PL feasibiity MD
+  ---- L_updateBasauriFeasibilityMD;
+  
+  -- Update Basauri, Secor, SES feasibiity MD
+  --L_updateMaster; 
+
+  -- Update Clase-Calidad to Quality MD
+  --L_updateClaseCalidad2Qual;
+
+  -- XCarb types
+  --L_updateXCarb;
+
+  -- Elongation calculation MD
+  --L_updateElongCalc;
+
+  -- Dummy Orders information
+  --L_updateDummyCalidad;
+
+  -- Dummy Orders information
+  --L_updateTargetCu;
+
+   -- Dummy Elong for defect 58CM
+  --L_updateDummyElong;
+
+   -- Dummy Defect for 4DM2
+  L_updateDefect;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END updateMD;
+
+-- =========================================================================
+--
+-- PROCEDURE:   dispatch
+--
+-- DESCRIPTION: Dispatcher for cyclic update events
+--
+-- HISTORY:     sbarreras 2024-06-05 created
+--
+-- =========================================================================
+PROCEDURE dispatch (
+  pi_Id            IN      NUMBER,
+  pi_Code          IN      gloIPC.typMesgCode,
+  pi_Data          IN      gloIPC.typMesgBuf,
+  pi_Sender        IN      gloIPC.typIPCName,
+  pi_Prio          IN      INTEGER,
+  pi_DtCreated     IN      DATE
+)
+IS
+  LOCATION     CONSTANT gloLog.typLocation := PACKNAME || 'dispatch';
+
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  --Call update procedure
+  updateMD;
+   
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END dispatch;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   DefaultErrorHandler
+--
+-- DESCRIPTION: IPC-message error-handler for the cyclic process 
+--
+-- @param pi_SQLCode    SQL-Error-Code wich occured in IPC-handling
+-- @param pi_ErrText    Error text derived from SQL-Error or exception
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE DefaultErrorHandler (
+  pi_SQLCode      IN      INTEGER,
+  pi_ErrText      IN      VARCHAR2
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'DefaultErrorHandler';
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- For the moment we just log the error.
+  gloLogPrj.Err('Error during the MD charge. Error code: [' || pi_SQLCode || ']. Message: [' || pi_ErrText || '].');
+
+  gloLogPrj.TraceOut ('',LOCATION);
+  
+END DefaultErrorHandler;
+
+END kmpOD2FMMasterDataPrx;

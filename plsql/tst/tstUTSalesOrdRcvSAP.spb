@@ -1,0 +1,202 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: apatra $ $Date:: 2023-10-24 19:43:12 +0530 #$ $Revision: 1284 $
+tstUTSalesOrdRcvSAP AS
+-- =========================================================================
+--
+-- Copyright (C) 2013 PSI Metals
+--
+-- PACKAGE:     tstUTSalesOrdRcvSAP
+--
+-- DESCRIPTION: Package for testing ERP SIBB SAPSTD Sales Order Rcv message
+--
+--
+-- HISTORY:     fkayali 2018-05-14 created
+--
+-- =========================================================================
+-- @NOWRAP
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'tstUTSalesOrdRcvSAP.';
+
+
+-- local types
+-- -----------
+
+-- local variables
+-- ----------------
+TCQ_OD_S   CONSTANT VARCHAR2(10) := 'TCQ_OD_S';
+TCQ_SAP_S  CONSTANT VARCHAR2(10) := 'TCQ_SAP_S';
+
+
+-- ============================================================================
+--
+--  NAME:        beforeAll
+--
+--  DESCRIPTION: setup the environment for all tests (happens once in the very beginning)
+--
+-- ============================================================================
+PROCEDURE beforeAll
+IS
+BEGIN
+  tstSetupERP.beforeAll;
+END;
+
+-- ============================================================================
+--
+--  NAME:        beforeEach
+--
+--  DESCRIPTION: setup the environment for each test (happens before each test)
+--
+-- ============================================================================
+PROCEDURE beforeEach
+IS
+BEGIN
+  tstSetupERP.beforeEach;
+END;
+
+-- ============================================================================
+--
+--  NAME:        afterAll
+--
+--  DESCRIPTION: clean up the environment after all tests are done (happens once)
+--
+-- ============================================================================
+PROCEDURE afterAll
+IS
+BEGIN
+  tstSetupERP.afterAll;
+END;
+
+-- ============================================================================
+--
+--  NAME:        afterEach
+--
+--  DESCRIPTION: clean up the environment after each test (happens after each test)
+--
+-- ============================================================================
+PROCEDURE afterEach
+IS
+BEGIN
+  tstSetupERP.afterEach;
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   SalesOrdRcv
+--
+-- DESCRIPTION: test sales order based on template
+--
+-- =========================================================================
+PROCEDURE SalesOrdRcv
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'SalesOrdRcv';
+  vMsgData           tc_csvbuf2.TBuffer;
+  vERP_Control       ERP_CONTROL%ROWTYPE;
+  vtTAUP             tabTAUP.typTabRow;
+  vERPOrderId        Demand.OrderId%TYPE;
+  tMessageRecs       tstHlp.typTabTcqMsg;
+  vSalesOrdRcv       tlgSAPxPSIPrj.TSalesOrdRcv;
+BEGIN
+
+  tstHlpGetMsgRcvSAP.GetSalesOrderRcv(
+    pi_OrderKind        =>  'MTO',
+    pi_NrSO             =>  1,
+    pio_SalesOrdRcv     =>  vSalesOrdRcv
+  );
+
+ -- simulate reciving Sales order message
+  tstHlp.startWatchingQueue(TCQ_OD_S);
+
+ tlgSAPxPSIPrj.serialize(vSalesOrdRcv, vMsgData);
+  BEGIN
+    tstHlpERPSIBB.doMessage('PSI_SAP_ARB', 'SAP', tlgSAPXPSIPRJ.TLG_SalesOrdRcv, vMsgData );
+  EXCEPTION WHEN OTHERS THEN
+    gloLogPrj.dbg('vMsgData=<'||gloTlg.getClobData()||'>', LOCATION);
+    gloLogPrj.ERR(SQLERRM, LOCATION);
+    gloLogPrj.ERR(DBMS_UTILITY.FORMAT_ERROR_BACKTRACE);
+    raise;
+  END;
+
+  tstHlp.logGiven('Sales order Rcv messge is handled', LOCATION);
+  -- Checks
+  -- Message satus
+  vERP_Control := tstHlpERPSIBB.getERPControl;
+  ut.expect( vERP_Control.state, 'Unexpected message Status in ERP_Control' ).to_( equal(entERP_Control.STATE_FINISHED ) );
+
+  vtTAUP := entERPOrderPrj.getNewSalesOrderItemPos (vERP_Control.ORDERID);
+  ut.expect( vtTAUP.COUNT, 'wrong number of sales order item demand' ).to_( equal(4) );
+
+  tstHlp.logThen('Sales order/Items/Positions are booked in status new', LOCATION);
+
+
+  tstHlp.stopWatchingQueue(TCQ_OD_S);
+  tMessageRecs := tstHlp.getMessageRecs(TCQ_OD_S, tlgODxPOLPrj.TLG_SalesOrderPOL2OD);
+
+  -- Forwarding the sales order to od
+  ut.expect(tMessageRecs.Count).to_equal(1);
+  tstHlp.logThen('the sales order item is forwarded to OD', LOCATION);
+
+END SalesOrdRcv;
+
+-- =========================================================================
+--
+-- PROCEDURE:   testSalesOrderPOL2OD
+--
+-- DESCRIPTION: test SalesOrderPOL2OD msg
+--
+-- =========================================================================
+PROCEDURE testSalesOrderPOL2OD
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'testSalesOrderPOL2OD';
+  vMsgData           tc_csvbuf2.TBuffer;
+  vERP_Control       ERP_CONTROL%ROWTYPE;
+  vtTAUP             tabTAUP.typTabRow;
+  vERPOrderId        Demand.OrderId%TYPE;
+  tMessageRecs       tstHlp.typTabTcqMsg;
+  vSalesOrdRcv       tlgSAPxPSIPrj.TSalesOrdRcv;
+BEGIN
+
+  tstHlpGetMsgRcvSAP.GetSalesOrderRcv(
+    pi_OrderKind        =>  'MTO',
+    pi_NrSO             =>  1,
+    pio_SalesOrdRcv     =>  vSalesOrdRcv
+  );
+
+ -- simulate reciving Sales order message
+  tstHlp.startWatchingQueue(TCQ_OD_S);
+
+  tlgSAPxPSIPrj.serialize(vSalesOrdRcv, vMsgData);
+    BEGIN
+      tstHlpERPSIBB.doMessage('PSI_SAP_ARB', 'SAP', tlgSAPXPSIPRJ.TLG_SalesOrdRcv, vMsgData );
+    EXCEPTION WHEN OTHERS THEN
+      gloLogPrj.dbg('vMsgData=<'||gloTlg.getClobData()||'>', LOCATION);
+      gloLogPrj.ERR(SQLERRM, LOCATION);
+      gloLogPrj.ERR(DBMS_UTILITY.FORMAT_ERROR_BACKTRACE);
+      raise;
+    END;
+
+  tstHlp.logGiven('Sales order Rcv messge is handled', LOCATION);
+  -- Checks
+  -- Message satus
+  vERP_Control := tstHlpERPSIBB.getERPControl;
+  ut.expect( vERP_Control.state, 'Unexpected message Status in ERP_Control' ).to_( equal(entERP_Control.STATE_FINISHED ) );
+
+  vtTAUP := entERPOrderPrj.getNewSalesOrderItemPos (vERP_Control.ORDERID);
+  ut.expect( vtTAUP.COUNT, 'wrong number of sales order item demand' ).to_( equal(4) );
+
+  tstHlp.logThen('Sales order/Items/Positions are booked in status new', LOCATION);
+
+
+  tstHlp.stopWatchingQueue(TCQ_OD_S);
+  tMessageRecs := tstHlp.getMessageRecs(TCQ_OD_S, tlgODxPOLPrj.TLG_SalesOrderPOL2OD);
+
+  -- Forwarding the sales order to od
+  ut.expect(tMessageRecs.Count).to_equal(1);
+  tstHlp.logThen('the sales order item is forwarded to OD', LOCATION);
+
+END testSalesOrderPOL2OD;
+-- =========================================================================
+END tstUTSalesOrdRcvSAP;
+

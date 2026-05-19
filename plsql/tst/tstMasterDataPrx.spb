@@ -1,0 +1,112 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: mahmed $ $Date:: 2023-06-26 20:52:29 +0530 #$ $Revision: 322 $
+tstMasterDataPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     tstMasterDataPrx
+--
+-- DESCRIPTION: Master Data related tests 
+--
+-- HISTORY:     mahmed 2023-06-20 created
+--
+-- last update $Author: mahmed $ $Date:: 2023-06-26 20:52:29 +0530 #$ $Revision: 322 $
+--
+-- ===========================================================================
+-- local constants
+-- ---------------
+PACKNAME  CONSTANT gloLog.typLocation := 'tstMasterDataPrx.';
+-- local types
+-- -----------
+-- local variables
+-- ---------------
+-- ============================================================================
+--
+--  NAME:        tstProductionArea
+--
+--  DESCRIPTION: Testing Production Area Values
+--
+---- ============================================================================
+-- %test
+PROCEDURE tstProductionArea
+IS
+BEGIN
+ut.expect(tabVLBEREICH.exist('SE-ST')).to_equal(TRUE);
+ut.expect(tabVLBEREICH.exist('SE-WH')).to_equal(TRUE);
+ut.expect(tabVLBEREICH.exist('SE-RP')).to_equal(TRUE);
+ut.expect(tabVLBEREICH.exist('EXT')).to_equal(TRUE);
+ut.expect(tabVLBEREICH.exist('SE-CR')).to_equal(TRUE);
+ut.expect(tabVLBEREICH.exist('SE-HR')).to_equal(TRUE);
+END;
+
+-- ============================================================================
+--
+--  NAME:        tstProductionLineTypes
+--
+--  DESCRIPTION: Test for Line Type
+--
+---- ============================================================================
+-- %test
+PROCEDURE tstProductionLineTypes
+IS
+BEGIN
+ut.expect(tabVLANLAGENART.exist('CC')).to_equal(TRUE);
+ut.expect(tabVLANLAGENART.exist('HRM')).to_equal(TRUE);
+ut.expect(tabVLANLAGENART.exist('PAC')).to_equal(TRUE);
+ut.expect(tabVLANLAGENART.exist('PL')).to_equal(TRUE);
+ut.expect(tabVLANLAGENART.exist('REP')).to_equal(TRUE);
+ut.expect(tabVLANLAGENART.exist('WAREHOUSE')).to_equal(TRUE);
+END;
+
+-- ============================================================================
+--
+--  NAME:        tstProductionLine
+--
+--  DESCRIPTION: Test for Lines
+--
+---- ============================================================================
+-- %test
+PROCEDURE tstProductionLine
+IS
+BEGIN
+ut.expect(tabANLAGE.exist('SE-CR-PCL1')).to_equal(TRUE);
+ut.expect(tabANLAGE.exist('SE-HR-HRM1')).to_equal(TRUE);
+ut.expect(tabANLAGE.exist('SE-RP-PAL')).to_equal(TRUE);
+ut.expect(tabANLAGE.exist('SC-RP-INL1')).to_equal(TRUE);
+ut.expect(tabANLAGE.exist('QC')).to_equal(TRUE);
+ut.expect(tabANLAGE.exist('SE-ST-CCS2')).to_equal(TRUE);
+ut.expect(tabANLAGE.exist('AS-CR-PCL1')).to_equal(TRUE);
+ut.expect(tabANLAGE.exist('AS-RP-INL1')).to_equal(TRUE);
+ut.expect(tabANLAGE.exist('SE-ST-CCS1')).to_equal(TRUE);
+ut.expect(tabANLAGE.exist('SE-WH-WHS')).to_equal(TRUE);
+ut.expect(tabANLAGE.exist('RTS')).to_equal(TRUE);
+END;
+
+-- ============================================================================
+--
+--  NAME:        tstPOStep
+--
+--  DESCRIPTION: Test for PO Steps
+--
+---- ============================================================================
+-- %test
+PROCEDURE tstPOStep
+IS
+BEGIN
+ut.expect(tabAG_STAMMDATEN.exist('CC')).to_equal(TRUE);
+ut.expect(tabAG_STAMMDATEN.exist('FQC')).to_equal(TRUE);
+ut.expect(tabAG_STAMMDATEN.exist('HR')).to_equal(TRUE);
+ut.expect(tabAG_STAMMDATEN.exist('IQC')).to_equal(TRUE);
+ut.expect(tabAG_STAMMDATEN.exist('PAC')).to_equal(TRUE);
+ut.expect(tabAG_STAMMDATEN.exist('PL')).to_equal(TRUE);
+ut.expect(tabAG_STAMMDATEN.exist('REP')).to_equal(TRUE);
+ut.expect(tabAG_STAMMDATEN.exist('RTS')).to_equal(TRUE);
+ut.expect(tabAG_STAMMDATEN.exist('TL')).to_equal(TRUE);
+END;
+-- =============================================================================
+END tstMasterDataPrx;
+
+
+
+

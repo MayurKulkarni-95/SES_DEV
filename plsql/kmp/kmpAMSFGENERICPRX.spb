@@ -1,0 +1,282 @@
+create or replace PACKAGE BODY "KMPAMSFGENERICPRX" AS
+-- =========================================================================================================
+-- PACKAGE:     AMSGENERICAS
+-- Author: Zigor
+-- Creation date: 05/09/2024  
+-- DESCRIPTION: Generic Procedures and Functions generates by AMS.
+-- =========================================================================================================
+
+function elemquinvalue (p_me_id varchar2,
+                        p_characteristicname varchar2) return number is
+-- =========================================================================================================
+-- MODIFICATION HISTORY
+-- Person     Date       Comments
+-- ------  ----------  ------------------------------------------------------------------------------------
+--  ZOA    05/09/2024   Returns the last value of the chemical element
+--                      Input parameters:
+--                            p_me_id: Internal material identification
+--                            p_characteristicname : Name of the characteristic
+--                       
+-- =========================================================================================================                        
+   v_valor inspectionlotch.currentvaluenum%type;
+begin
+
+    begin
+        select ilc.currentvaluenum into v_valor    
+        from mat m, 
+             qmtestlot tl, 
+             inspectionlotch ilc, 
+             qmcharacteristic qmch, 
+             qmoperation qmo, 
+             testinstructionhead th
+         where (m.me_id = tl.matid or (m.xhrcoilid is not null and entmat.getme_id4localid(m.xhrcoilid) = tl.matid))
+          and th.sampmatid  = (select max(sampmatid) from xqd_heat_analysis_vd where me_id = m.me_id) 
+          and tl.inspectionlotid = ilc.inspectionlotid 
+          and ilc.characteristicname = qmch.characteristicname
+          and qmch.operationnumber = qmo.operationnumber
+          and qmo.testclass = 'CHEM'
+          and qmch.operationnumber = th.qmoperation
+          and tl.testinstructionid = th.testinstructionid
+          --and ilc.characteristicname = p_characteristicname
+          and qmch.testcharname = p_characteristicname
+          and me_id = p_me_id;
+    exception
+       when others then
+            v_valor :=  null;
+    end;
+
+    return(v_valor);
+
+end elemquinvalue;
+
+function cod_defecto (p_me_id varchar2,
+                      p_defect_number number) return varchar2 is
+-- =========================================================================================================
+-- MODIFICATION HISTORY
+-- Person     Date       Comments
+-- ------  ----------  ------------------------------------------------------------------------------------
+--  ZOA    12/09/2024   Returns the defect code that is in "p_defect_number" position
+--                      Input parameters:
+--                            p_me_id: Internal material identification
+--                            p_defect_number : Defect number that you want to display
+--                       
+-- =========================================================================================================                        
+   v_defecto matfehler.fehlertyp%type;
+begin
+
+    begin
+        select cod_defecto into v_defecto
+        from (select rownum numero,
+                     mf.fehlertyp cod_defecto
+              from matfehler mf
+              where mf.fehlerverursacher != 'SYS'
+                and mf.fehlermandant  = 'RD4PSI'
+                and mf.me_id = p_me_id
+                and mf.sys_kz = 'A'
+              order by mf.lfd_nr)
+        where numero = p_defect_number;
+
+    exception
+               when others then
+                    v_defecto :=  null;
+    end;
+
+    return(v_defecto);
+
+end cod_defecto;
+
+function cod_mod_defecto (p_me_id varchar2,
+                          p_defect_number number) return varchar2 is
+-- =========================================================================================================
+-- MODIFICATION HISTORY
+-- Person     Date       Comments
+-- ------  ----------  ------------------------------------------------------------------------------------
+--  ZOA    12/09/2024   Returns the modification defect code that is in "p_defect_number" position
+--                      Input parameters:
+--                            p_me_id: Internal material identification
+--                            p_defect_number : Defect number that you want to display
+--                       
+-- =========================================================================================================                        
+   v_mod_defecto matfehler.fehlertyp%type;
+begin
+
+    begin
+        select cod_mod_defecto into v_mod_defecto
+        from (select rownum numero,
+                     decode(mf.dterledigung,null,null,'8'||substr(mf.fehlertyp,2,3)) cod_mod_defecto
+              from matfehler mf
+              where mf.fehlerverursacher != 'SYS'
+                and mf.fehlermandant  = 'RD4PSI'
+                and mf.me_id = p_me_id
+                and mf.sys_kz = 'A'
+              order by mf.lfd_nr)
+        where numero = p_defect_number;
+
+    exception
+               when others then
+                    v_mod_defecto :=  null;
+    end;
+
+    return(v_mod_defecto);
+
+end cod_mod_defecto;
+
+function revisado_departamento (p_me_id varchar2,
+                                p_characteristicname varchar2,
+                                p_value varchar2) return varchar2 is
+-- =========================================================================================================
+-- MODIFICATION HISTORY
+-- Person     Date       Comments
+-- ------  ----------  ------------------------------------------------------------------------------------
+--  ZOA    18/09/2024   Returns currentvalue or a.aenderer of p_characteristicname
+--                      Input parameters:
+--                            p_me_id: Internal material identification
+--                            p_characteristicname : Name of the characteristic
+--                            p_value: 'V' (value) or 'U' (User who modified the value)
+--                            
+--                       
+-- =========================================================================================================                        
+   v_valor    inspectionlotch.currentvalue%type;
+   v_usuario  inspectionlotch.aenderer%type;
+begin
+
+    begin
+        select inspectionlotch.currentvalue,inspectionlotch.aenderer into v_valor, v_usuario                                
+        from mat m, 
+              xmat_qd qd, 
+              samp_mat, 
+              testinstructionhead tihead, 
+              inspectionlot,
+              inspectionlotch
+        where m.me_id = qd.me_id(+)
+          and qd.selfcon_samp_ident = samp_mat.samp_ident(+)
+          and samp_mat.sampmatid = tihead.sampmatid(+)
+          and nvl(inspectionlot.reftype,'TEST') = 'TEST'
+          and tihead.testinstructionid = inspectionlot.refkey(+)
+          and inspectionlot.inspectionlotid = inspectionlotch.inspectionlotid
+          and inspectionlotch.characteristicname = p_characteristicname
+          and m.me_id = p_me_id;
+
+    exception
+        when others then
+            v_valor :=  null;
+            v_usuario := null;
+    end;
+
+    if p_value = 'V' then
+       return(v_valor);
+    elsif p_value = 'U' then   
+       return(v_usuario);
+    else
+       return (null);
+    end if;
+
+end revisado_departamento;
+
+function turno_desde (p_fecha_lamincacion date) return varchar2 is
+-- =========================================================================================================
+-- MODIFICATION HISTORY
+-- Person     Date       Comments
+-- ------  ----------  ------------------------------------------------------------------------------------
+--  ZOA    23/09/09/2024   Returns currentvalue or a.aenderer of p_characteristicname
+--                      Input parameters:
+--                         p_fecha_lamincacion: production_date
+--                                        
+-- =========================================================================================================                        
+   v_turno_desde   varchar2(5);
+   v_turno_desde_1 varchar2(5) := '06:00';
+   v_turno_desde_2 varchar2(5) := '14:00';
+   v_turno_desde_3 varchar2(5) := '22:00';
+
+
+begin
+
+    if to_char (p_fecha_lamincacion, 'HH24:MI') >= v_turno_desde_1
+         and to_char (p_fecha_lamincacion, 'HH24:MI') < v_turno_desde_2 then
+        v_turno_desde := v_turno_desde_1;
+    elsif  to_char (p_fecha_lamincacion, 'HH24:MI') >= v_turno_desde_2
+            and to_char (p_fecha_lamincacion, 'HH24:MI') < v_turno_desde_3 then
+        v_turno_desde := v_turno_desde_2;
+    else
+        v_turno_desde := v_turno_desde_3;
+    end if;
+
+    return(v_turno_desde);
+
+end turno_desde;
+
+function turno_hasta (p_fecha_lamincacion date) return varchar2 is
+-- =========================================================================================================
+-- MODIFICATION HISTORY
+-- Person     Date       Comments
+-- ------  ----------  ------------------------------------------------------------------------------------
+--  ZOA    23/09/09/2024   Returns currentvalue or a.aenderer of p_characteristicname
+--                      Input parameters:
+--                         p_fecha_lamincacion: production_date
+--                                        
+-- =========================================================================================================                        
+   v_turno_hasta   varchar2(5);
+   v_turno_desde_1 varchar2(5) := '06:00';
+   v_turno_desde_2 varchar2(5) := '14:00';
+   v_turno_desde_3 varchar2(5) := '22:00';
+
+
+begin
+
+    if to_char (p_fecha_lamincacion, 'HH24:MI') >= v_turno_desde_1
+         and to_char (p_fecha_lamincacion, 'HH24:MI') < v_turno_desde_2 then
+        v_turno_hasta := '13:59';
+    elsif  to_char (p_fecha_lamincacion, 'HH24:MI') >= v_turno_desde_2
+            and to_char (p_fecha_lamincacion, 'HH24:MI') < v_turno_desde_3 then
+        v_turno_hasta := '21:59';
+    else
+        v_turno_hasta := '05:59';
+    end if;
+
+    return(v_turno_hasta);
+
+end turno_hasta;
+
+function ensayo_programado (p_me_id varchar2) return varchar2 is
+-- =========================================================================================================
+-- MODIFICATION HISTORY
+-- Person     Date       Comments
+-- ------  ----------  ------------------------------------------------------------------------------------
+--  ZOA    17/03/2025   Returns "E" sin la bobina tiene un ensayo programado
+--                      Input parameters:
+--                        p_me_id: Internal planificaion identification
+
+--                                        
+-- =========================================================================================================                        
+   v_valor       varchar2(1);
+   v_traccion    varchar2(100);
+   v_resiliencia varchar2(100);
+
+begin
+
+   select nvl(kmpsamppesprx.gettraction(p_me_id),'N') into v_traccion from dual;
+
+   if substr(v_traccion,1,1) <> 'N' then
+      v_valor := 'E';
+   end if;
+
+   if v_valor is null then
+
+      select kmpsamppesprx.getResilience(p_me_id) into v_resiliencia from dual;
+
+      if substr(v_resiliencia,1,1) <> 'N' then
+         v_valor := 'E';
+      end if;
+
+   end if;
+
+   return(v_valor);
+
+exception
+    when others then
+        return(null);
+
+end ensayo_programado; 
+
+
+END KMPAMSFGENERICPRX;

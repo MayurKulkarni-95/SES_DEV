@@ -1,0 +1,154 @@
+CREATE OR REPLACE PACKAGE BODY
+entMatFehlerPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     entMatFehlerPrx
+--
+-- DESCRIPTION: 
+--
+-- HISTORY:    
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'entMatFehlerPrx.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+
+-- ===========================================================================
+--
+-- PROCEDURE:    settleDefect
+--
+-- DESCRIPTION:  Settle Material Defect
+--
+-- ===========================================================================
+PROCEDURE settleDefect (
+  pio_MatPrjRec      IN OUT  gloDefPrj.TypMatprjRec,
+  pi_DefectType      IN       MATFEHLER.FEHLERTYP%TYPE,
+  pio_EK             IN OUT  gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION      CONSTANT gloLog.typLocation := PACKNAME||'settleDefect';
+  vMatFehler_L           gloDefPES.typMatFehler_L;
+  vEAttr_L               gloDef.typEreignisAttr_L;
+  vCount                 INT;
+BEGIN
+  BEGIN
+  SELECT * INTO vMatFehler_L(1)
+    FROM matFehler
+   WHERE fehlerTyp    = pi_DefectType
+     AND flagIsActive = glo.flag_yes
+     AND me_id        =  pio_MatPrjRec.vMat.me_id;
+  EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+      RETURN;
+    WHEN TOO_MANY_ROWS THEN
+      gloErr4DD.raiseError('wrong data for mat with more than 1 defect<' ||
+                           pi_DefectType || '>, localNo<' || pio_MatPrjRec.vMat.bezeichnung || '>');
+  END;
+
+  kmpPES.MATFEHLERERLEDIGEN(
+        PIO_MATPRJREC       => pio_MatPrjRec,
+        PIO_EK              => pio_EK,
+        PIO_MATFEHLER_L     => vMatFehler_L,
+        PI_EATTR_L          => vEAttr_L
+  );
+
+END settleDefect;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    createDefect
+--
+-- DESCRIPTION:  Create Material Defect
+--
+-- ===========================================================================
+PROCEDURE createDefect(
+  pio_MatPrjRec       IN OUT gloDefPrj.typMatPrjRec,
+  pio_ECtx            IN OUT gloDefPrj.typEreigniskontextPrj,
+  pi_DefectType       IN     MATFEHLER.FEHLERTYP%TYPE,
+  pi_DefectOriginator IN     MATFEHLER.FEHLERVERURSACHER%TYPE := NULL,
+  pi_DefectSide       IN     MATFEHLER.DEFECT_SIDE%TYPE       := NULL,
+  pi_LayerNo          IN     MATFEHLER.LAYERNO%TYPE           := NULL,
+  pi_BlockMode        IN     MATFEHLER.BLOCKMODE%TYPE         := gloDefQM.BLOCKMODE_NONE,
+  pi_BlockAgTyp       IN     MATFEHLER.BLOCKAGTYP%TYPE        := NULL,
+  pi_xFrom            IN     MATFEHLER.XPOSVON%TYPE           := NULL,
+  pi_xTo              IN     MATFEHLER.XPOSBIS%TYPE           := NULL,
+  pi_yFrom            IN     MATFEHLER.YPOSVON%TYPE           := NULL,
+  pi_yTo              IN     MATFEHLER.YPOSBIS%TYPE           := NULL
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'CreateDefect';
+
+  vMatPrjRecOrig  gloDefPrj.typMatPrjRec;
+  vMatDefect      MATFEHLER%ROWTYPE;
+  vMatDefect_L    gloDefPES.typMatFehler_L;
+
+BEGIN
+  vMatPrjRecOrig := pio_MatPrjRec;
+
+  vMatDefect.ME_ID             := pio_MatPrjRec.vMat.ME_ID;
+  vMatDefect.FEHLERTYP         := pi_DefectType;
+  vMatDefect.FEHLERVERURSACHER := pi_DefectOriginator;
+  vMatDefect.XPOSVON           := pi_xFrom;
+  vMatDefect.XPOSBIS           := pi_xTo;
+  vMatDefect.YPOSVON           := pi_yFrom;
+  vMatDefect.YPOSBIS           := pi_yTo;
+  vMatDefect.DEFECT_SIDE       := pi_DefectSide;
+  vMatDefect.LAYERNO           := pi_LayerNo;
+  vMatDefect.BLOCKMODE         := pi_BlockMode;
+  vMatDefect.BLOCKAGTYP        := pi_BlockAgTyp;
+  vMatDefect.KZSPERRT          := glo.Flag_No;
+  IF vMatDefect.BLOCKMODE = gloDefQM.BLOCKMODE_IMMEDIATE THEN
+    vMatDefect.KZSPERRT := glo.Flag_Yes;
+  END IF;
+
+  vMatDefect_L.DELETE();
+  vMatDefect_L(1) := vMatDefect;
+
+  kmpPES.MatFehlerErfassen( pio_MatPrjRec, pio_ECtx, vMatDefect_L );
+
+  -- kmpMatFehlerPES.postDefectCreate will take care of
+  -- triggering QM action handlers (i.e. create Quality journal entry)
+  -- -------------------------------------------------------------------
+  kmpMatFehlerPES.postDefectCreate(pio_MatPrjRec, vMatPrjRecOrig,
+                                   vMatDefect_L, pio_ECtx);
+END;
+-- ===========================================================================
+--
+-- PROCEDURE:    hasDefectOfType
+--
+-- DESCRIPTION:  Checks if a material has an active defect of a given defect type.
+--
+-- ===========================================================================
+FUNCTION hasDefectOfType (
+  pi_Me_Id IN MAT.Me_Id%TYPE
+ ,pi_DefectType IN  VLFehlerTyp.FehlerTyp%TYPE := NULL
+) RETURN BOOLEAN
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'hasDefectOfType';
+  tDefect   tabMatFehler.typTabRow;
+  vRet      BOOLEAN := FALSE;
+
+BEGIN
+  kmpMatFehlerPES.getActMatFehler(pi_Me_Id => pi_Me_Id, po_MatFehler_L => tDefect);
+  FOR i IN 1..tDefect.COUNT
+  LOOP
+    IF pi_DefectType IS NULL OR tDefect(i).FehlerTyp = pi_DefectType 
+    THEN
+      vRet := TRUE;
+      EXIT;
+    END IF;
+  END LOOP;
+  RETURN vRet;
+END;
+-- =========================================================================
+END entMatFehlerPrx;

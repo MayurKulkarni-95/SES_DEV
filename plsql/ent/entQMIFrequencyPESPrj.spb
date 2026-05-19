@@ -1,0 +1,516 @@
+CREATE OR REPLACE PACKAGE BODY
+-- (PRJ) last update $Author: lnevrala $ $Date:: 2023-08-30 19:43:43 +0530 #$ $Revision: 779 $
+-- (STD) last update #Author: ASprock # #Date:: 2018-05-14 15:47:24 +0200 ## #Revision: 141220 #
+entQMIFrequencyPESPrj  AS
+-- ===========================================================================
+-- Copyright (C) 2008 PSI BT
+--
+-- PACKAGE:      entQMIFrequencyPESPrj
+--
+-- DESCRIPTION:  Elementary functions on entity QMIFrequency
+--
+-- HISTORY:      pwb  09.06.08 created
+--
+-- ===========================================================================
+--
+-- Global constants
+-- ----------------
+
+-- Global types
+-- ------------
+
+-- Global variables
+-- ----------------
+PACKNAME CONSTANT gloLog.typLocation := 'entQMIFrequencyPESPrj.';
+SEPARATOR    CONSTANT VARCHAR2(1)  := '*';
+
+-- ===========================================================================
+--
+-- FUNCTION:  getHeatID
+--
+-- DESCRIPTION: get Heatno from MAT or LOT
+--
+-- HISTORY:      spo  01.05.13 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+FUNCTION getHeatID(
+  pi_MATREFTYPE        IN       VARCHAR2,
+  pi_MATID             IN       VARCHAR2
+) RETURN MAT.HEATNO%TYPE
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME || 'getHeatID';
+  vHeatID           MAT.HEATNO%TYPE;
+BEGIN
+  vHeatID := NULL;
+  BEGIN
+    IF pi_MATREFTYPE = 'MAT' THEN
+      SELECT HeatNo INTO vHeatID FROM mat WHERE me_id = pi_MATID;
+    ELSIF pi_MATREFTYPE = 'LOT' THEN
+      SELECT HeatNo INTO vHeatID FROM lot WHERE LotID = pi_MATID;
+    END IF;
+  EXCEPTION WHEN NO_DATA_FOUND THEN
+    vHeatID := NULL;
+  END;
+  RETURN vHeatID;
+END;
+
+-- ===========================================================================
+--
+-- FUNCTION:  getLotID
+--
+-- DESCRIPTION: get LOT ID from MAT or LOT
+--
+-- HISTORY:      spo  01.05.13 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+FUNCTION getLotID(
+  pi_MATREFTYPE        IN       VARCHAR2,
+  pi_MATID             IN       VARCHAR2
+) RETURN LOTITEM.LOTID%TYPE
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME || 'getLotID';
+  vLotID            LOTITEM.LOTID%TYPE;
+BEGIN
+  vLotID := NULL;
+  BEGIN
+    IF pi_MATREFTYPE = 'MAT' THEN
+      vLotID := kmpUtilsQM.getActiveLotId4Mat(pi_MATID);
+    ELSIF pi_MATREFTYPE = 'LOT' THEN
+      vLotID := pi_MATID;
+    END IF;
+  EXCEPTION WHEN NO_DATA_FOUND THEN
+    vLotID := NULL;
+  END;
+  RETURN vLotID;
+END;
+
+-- ===========================================================================
+--
+-- FUNCTION:  getAnnealingID
+--
+-- DESCRIPTION: get Annealing ID to mat
+--
+-- HISTORY:      spo  18.12.14 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+FUNCTION getAnnealingID(
+  pi_MATREFTYPE        IN       VARCHAR2,
+  pi_MATID             IN       VARCHAR2
+) RETURN VARCHAR2
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME || 'getAnnealingID';
+  vAnnID            VARCHAR2(20);
+BEGIN
+  vAnnID := NULL;
+  -- to avoid dependencies to Annealing this part is done per dynamic sql
+  IF glo.TO_BOOLEAN(gloComp.isCompInstalled(pi_ComponentName => 'BAF')) THEN
+    IF pi_MATREFTYPE = 'MAT' THEN
+      EXECUTE IMMEDIATE 'SELECT MAX(AnnealingID) FROM ANNEALINGPOS WHERE ME_ID = :ME_ID'
+      INTO vAnnID USING pi_MATID;
+    END IF;
+  END IF;
+  RETURN vAnnID;
+END;
+
+-- ===========================================================================
+--
+-- FUNCTION:  getGrade
+--
+-- DESCRIPTION: get Grade for material
+--
+-- HISTORY:      lnevrela  23.08.08 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE getGrade(
+  pi_MATREFTYPE        IN       VARCHAR2,
+  pi_MATID             IN       VARCHAR2,
+  po_GRADE             OUT      VARCHAR2
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME || 'getGrade';
+BEGIN
+  IF pi_MATREFTYPE = 'MAT' THEN
+    SELECT GRADE INTO po_GRADE FROM MAT WHERE ME_ID = pi_MATID;
+  END IF;
+END;
+
+-- ===========================================================================
+--
+-- FUNCTION:  getFreqObject
+--
+-- DESCRIPTION: Generates the FREQOBJECT-name depending on TReqScope and
+--              TReqMatSelKEy defined in TESTREQUIREMENT
+--              (project specific FREQTYPEs)
+--
+-- HISTORY:      spo  01.05.13 created
+--               spo  04.09.13 for scopes spanning across POs the object name
+--                             should not contain the test requirement id,
+--                             because this is limited to one PO
+--               spo  26.08.15 support of test requirement scope LINE
+--               spo  10.09.15 for scopes spanning across POs the test name
+--                             should be part of the object name
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+FUNCTION getFreqObject  (
+  pi_TReqRec         IN     TESTREQUIREMENT%ROWTYPE,
+  pi_MATREFTYPE      IN     VARCHAR2,
+  pi_MATID           IN     VARCHAR2,
+  pi_FA_NR           IN     MAT.FA_NR%TYPE,
+  pi_AG_ID           IN     FAG.AG_ID%TYPE,
+  pi_Anlage          IN     FAGVP.Anlage%TYPE,
+  pi_PG_ID           IN     PG.PG_ID%TYPE,
+  pi_PlanScope       IN     SAMP_MAT.PlanScope%TYPE,
+  pi_PrStepRel       IN     SAMP_MAT.PrStepRel%TYPE,
+  pi_ProcessContext  IN     VARCHAR2
+)
+RETURN VARCHAR2
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME || 'getFreqObject';
+  vTReqScope        TESTREQUIREMENT.TReqScope%TYPE;
+  vTReqMatSelKey    TESTREQUIREMENT.TReqMatSelKey%TYPE;
+  vFREQOBJECTName   VARCHAR2(1000);
+  vHeatID           MAT.HEATNO%TYPE;
+  vLotID            LOTITEM.LOTID%TYPE;
+  vAnnID            VARCHAR2(20);
+  vYear             NUMBER;
+  vMonth            NUMBER;
+  vGrade            MAT.GRADE%TYPE;
+BEGIN
+  vTReqScope     := pi_TReqRec.TReqScope;
+  vTReqMatSelKey := pi_TReqRec.TReqMatSelKey;
+  vFREQOBJECTName := NULL;
+
+  -- get data from MAT/LOT
+  vHeatID := entQMIFrequencyPESPrj.getHeatID(pi_MATREFTYPE, pi_MATID);
+  vLotID  := entQMIFrequencyPESPrj.getLotID(pi_MATREFTYPE, pi_MATID);
+  vAnnID  := entQMIFrequencyPESPrj.getAnnealingID(pi_MATREFTYPE, pi_MATID);
+  --
+  -- build FREQOBJECT
+  --
+  IF vTReqScope = 'PO' THEN
+  -- TestRequirementID*PO*PoID*MatSelKey
+  -- e.g. 63638*PO*PO004711*EACH
+  --
+    IF pi_FA_NR IS NOT NULL THEN
+      vFREQOBJECTName := pi_TReqRec.TestRequirementID|| SEPARATOR ||vTReqScope ||
+                                                        SEPARATOR ||pi_FA_NR||
+                                                        SEPARATOR ||vTReqMatSelKey;
+    END IF;
+  END IF;
+
+  IF vTReqScope = 'HEAT' THEN
+  -- HEAT*Heatno*TestName*MatSelKey
+  -- e.g. HEAT*Heat047-2013*TENSILE*EACH
+  --
+    IF vHeatID IS NOT NULL THEN
+      vFREQOBJECTName := vTReqScope ||  SEPARATOR ||vHeatID||
+                                        SEPARATOR ||pi_TReqRec.QMOperation||
+                                        SEPARATOR ||vTReqMatSelKey;
+    END IF;
+  END IF;
+
+  IF vTReqScope = 'HEAT+PO' THEN
+  -- TestRequirementID*HEAT+PO*HeatNo*PoID*MatSelKey
+  -- e.g. 63638*HEAT+PO*Heat047-2013*PO004711*EACH
+  --
+    IF vHeatID IS NOT NULL AND pi_FA_NR IS NOT NULL THEN
+      vFREQOBJECTName := pi_TReqRec.TestRequirementID|| SEPARATOR ||vTReqScope ||
+                                                        SEPARATOR ||vHeatID||
+                                                        SEPARATOR ||pi_FA_NR||
+                                                        SEPARATOR ||vTReqMatSelKey;
+    END IF;
+  END IF;
+
+  IF vTReqScope = 'MAT' THEN
+  -- TestRequirementID*MAT*MatID*MatSelKey
+  -- e.g. 63638*MAT*MAT004711*EACH
+  --
+    IF pi_MATREFTYPE = 'MAT' AND pi_MATID IS NOT NULL THEN
+      vFREQOBJECTName := pi_TReqRec.TestRequirementID|| SEPARATOR ||vTReqScope ||
+                                                        SEPARATOR ||pi_MATID||
+                                                        SEPARATOR ||vTReqMatSelKey;
+    END IF;
+  END IF;
+
+  IF vTReqScope = 'LOT' THEN
+  -- TestRequirementID*LOT*LotID*MatSelKey
+  -- e.g. 63638*LOT*LOT004711*EACH
+  --
+    vFREQOBJECTName := pi_TReqRec.TestRequirementID|| SEPARATOR ||vTReqScope ||
+                                                      SEPARATOR ||vLotID||
+                                                      SEPARATOR ||vTReqMatSelKey;
+  END IF;
+
+  IF vTReqScope = 'PG' THEN
+  -- PG*lineprogramid*TestName*MatSelKey
+  -- e.g. PG*004711*TENSILE*THINNEST
+  --
+    IF pi_PG_ID IS NOT NULL THEN
+      vFREQOBJECTName := vTReqScope || SEPARATOR ||pi_PG_ID||
+                                       SEPARATOR ||pi_TReqRec.QMOperation||
+                                       SEPARATOR ||vTReqMatSelKey;
+    END IF;
+  END IF;
+
+  IF vTReqScope = 'PG+HEAT' THEN
+  -- PG+HEAT*lineprogramid*heatno*TestName*MatSelKey
+  -- e.g. PG+HEAT*004711*Heat047-2013*TENSILE*THINNEST
+  --
+    IF pi_PG_ID IS NOT NULL AND vHeatID IS NOT NULL THEN
+      vFREQOBJECTName := vTReqScope || SEPARATOR ||pi_PG_ID||
+                                       SEPARATOR ||vHeatID||
+                                       SEPARATOR ||pi_TReqRec.QMOperation||
+                                       SEPARATOR ||vTReqMatSelKey;
+    END IF;
+  END IF;
+
+  IF vTReqScope = 'PG+PO' THEN
+  -- TestRequirementID*PG+PO*lineprogramid*PoID*MatSelKey
+  -- e.g. 63638*PG+HEAT*004711*PO004711*THINNEST
+  --
+    IF pi_PG_ID IS NOT NULL AND pi_FA_NR IS NOT NULL THEN
+      vFREQOBJECTName := pi_TReqRec.TestRequirementID|| SEPARATOR ||vTReqScope ||
+                                                        SEPARATOR ||pi_PG_ID||
+                                                        SEPARATOR ||pi_FA_NR||
+                                                        SEPARATOR ||vTReqMatSelKey;
+    END IF;
+  END IF;
+
+  IF vTReqScope = 'PG+HEAT+PO' THEN
+  -- TestRequirementID*PG+HEAT+PO*lineprogramid*heatno*PoID*MatSelKey
+  -- e.g. 63638*PG+HEAT+PO*004711*Heat047-2013*PO004711*THINNEST
+  --
+    IF pi_PG_ID IS NOT NULL AND vHeatID IS NOT NULL AND pi_FA_NR IS NOT NULL THEN
+      vFREQOBJECTName := pi_TReqRec.TestRequirementID|| SEPARATOR ||vTReqScope ||
+                                                        SEPARATOR ||pi_PG_ID||
+                                                        SEPARATOR ||vHeatID||
+                                                        SEPARATOR ||pi_FA_NR||
+                                                        SEPARATOR ||vTReqMatSelKey;
+    END IF;
+  END IF;
+
+  IF vTReqScope = 'ANNEALING+PO' THEN
+  -- TestRequirementID*ANNEALING+PO*AnnealingID*PoID*MatSelKey
+  -- e.g. 63638*ANNEALING+PO*4711*PO004711*ANY
+  --
+    IF vAnnID IS NOT NULL AND pi_FA_NR IS NOT NULL THEN
+      vFREQOBJECTName := pi_TReqRec.TestRequirementID|| SEPARATOR ||vTReqScope ||
+                                                        SEPARATOR ||vAnnID||
+                                                        SEPARATOR ||pi_FA_NR||
+                                                        SEPARATOR ||vTReqMatSelKey;
+    END IF;
+  END IF;
+
+  IF vTReqScope = 'ANNEALING' THEN
+  -- ANNEALING*AnnealingID*TestName*MatSelKey
+  -- e.g. ANNEALING*4711*TENSILE*ANY
+  --
+    IF vAnnID IS NOT NULL THEN
+      vFREQOBJECTName := vTReqScope || SEPARATOR ||vAnnID||
+                                       SEPARATOR ||pi_TReqRec.QMOperation||
+                                       SEPARATOR ||vTReqMatSelKey;
+    END IF;
+  END IF;
+
+  IF vTReqScope = 'LINE' OR vTReqScope = 'LINE_REVERSE' THEN
+  -- LINE*Anlage*TestName*MatSelKey
+  -- e.g. LINE*4711*TENSILE*BYHOURS
+  --
+    IF pi_Anlage IS NOT NULL THEN
+      vFREQOBJECTName := vTReqScope || SEPARATOR ||pi_Anlage||
+                                       SEPARATOR ||pi_TReqRec.QMOperation||
+                                       SEPARATOR ||vTReqMatSelKey;
+    END IF;
+  END IF;
+  
+  -- PRJ_AMSESTPUB-403
+  IF vTReqScope = 'YEAR-MONTH-GRADE' THEN
+  -- TReqScope*Year*Grade*QMOperation*vTReqMatSelKey;
+  --
+    SELECT TO_CHAR(SYSDATE, 'YYYY') INTO vYear FROM Dual;
+    SELECT TO_CHAR(SYSDATE, 'MM') INTO vMonth FROM Dual;
+    entQMIFrequencyPESPrj.getGrade(pi_MATREFTYPE, pi_MATID, vGrade);
+    vFREQOBJECTName := vTReqScope || SEPARATOR || vYear || 
+                                     SEPARATOR || vMonth || 
+                                     SEPARATOR || vGrade || 
+                                     SEPARATOR || pi_TReqRec.QMOperation || 
+                                     SEPARATOR || vTReqMatSelKey;
+  END IF;
+  -- PRJ_AMSESTPUB-403
+
+  -- TODO for projects: for further TReqScopes return unique FREQOBJECT string
+  -- following the examples above
+  -- --------------------------------------------------------------------------
+
+  RETURN vFREQOBJECTName;
+END getFreqObject;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:  getTestLotBuildDirection
+--
+-- DESCRIPTION: determine how the test lot should be built
+--
+--              Possible returns:
+--              F = forward: test lot includes tested material and follow-up
+--                  material (but before next test)
+--              B = backward: test lot includes tested material and material
+--                  processed before it (but after previous test)
+--              see also: entQMIFrequencyPes.getTestLotBuildDirection
+--
+-- HISTORY:      spo  12.10.15 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+FUNCTION getTestLotBuildDirection  (
+  pi_FreqObject      IN     QMIFREQUENCY.FREQOBJECT%TYPE
+)
+RETURN VARCHAR2
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME || 'getTestLotBuildDirection';
+  vRet     VARCHAR2(1);
+BEGIN
+  -- Call the standard implementation
+  --
+  vRet := entQMIFrequencyPes.getTestLotBuildDirection(pi_FreqObject);
+
+  -- <<<PRJ-CUSTOMIZE>>>: implement other logic if required
+  RETURN vRet;
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   SampleRemoved
+--
+-- DESCRIPTION: Corrects QMIFREQUENCY and TESTPLANNINGDECISION
+--              when a sample is removed (deleted, rejected, not taken)
+--
+-- HISTORY:      spo  06.05.13 created
+--               spo  05.11.13 reduce counter by what was really added (FREQADDED)
+--               spo  05.09.16 consider only ETYPE=CNT
+--               spo  09.05.18 standard logic is now in
+--                             kmpSampTESTREQBasedPES.cleanupTestPlanning
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE SampleRemoved  (
+  pi_SampMatID         IN      SAMP_MAT.SAMPMATID%TYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME || 'SampleRemoved';
+BEGIN
+  kmpSampTESTREQBasedPES.cleanupTestPlanning(
+    pi_SampMatID      => pi_SampMatID,
+    pi_ReplSampMatID  => NULL);
+
+  -- <<<PRJ-CUSTOMIZE>>>: implement other logic if required
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   PlanscopeRemoved
+--
+-- DESCRIPTION: Corrects QMIFREQUENCY and TESTPLANNINGDECISION
+--              when a plan scope is removed
+--              Only entries with Decision=N are considered, the others
+--              are corrected by SampleRemoved.
+--
+-- HISTORY:      spo  21.10.13 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE PlanscopeRemoved  (
+  pi_Planscope         IN      SAMP_MAT.PLANSCOPE%TYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME || 'PlanscopeRemoved';
+  vQMIFREQUENCY     QMIFREQUENCY%ROWTYPE;
+  vAdded            INTEGER;
+BEGIN
+  FOR viFreqObj IN (SELECT DISTINCT FreqObject FROM TESTPLANNINGDECISION
+                    WHERE Planscope = pi_Planscope
+                    AND   TPDType   = gloDefQM.TPDTYPE_TEST) LOOP
+    tabQMIFREQUENCY.sel (viFreqObj.FreqObject, vQMIFREQUENCY, TRUE, TRUE);
+    -- Only correct for material that was NOT sampled.
+    -- The positive sample decisions will be corrected by noSample.
+    FOR viTDec IN (SELECT * FROM TESTPLANNINGDECISION
+                   WHERE Planscope   = pi_Planscope
+                   AND   FreqObject  = viFreqObj.FreqObject
+                   AND   TPDType     = gloDefQM.TPDTYPE_TEST
+                   AND   Decision    = glo.FLAG_NO) LOOP
+      vAdded := NVL(viTDec.FreqAdded, 1);    -- if unknown: reduce by 1
+      vQMIFREQUENCY.FreqCount  := GREATEST(vQMIFREQUENCY.FreqCount - vAdded, 0);
+    END LOOP;
+    tabQMIFREQUENCY.upd (vQMIFREQUENCY);
+  END LOOP;
+END;
+
+
+-- <<<DEPRECATED>>> ----------------------------------------------------------
+-- from here: DEPRECATED versions using QMINSTR
+-- <<<DEPRECATED>>> ----------------------------------------------------------
+
+-- ===========================================================================
+--
+-- FUNCTION:  getFreqObject
+--
+-- DESCRIPTION: Generates the FREQOBJECT-name depending on FreqType
+--              (project specific FREQTYPEs)
+--
+-- HISTORY:      spo  16.11.11 created
+--               spo  26.02.13 new parameter pi_LotID
+--               spo  01.05.13 This routine is now OBSOLETE!
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+FUNCTION getFreqObject  (
+  pi_QMInstrRec    IN QMInstr%ROWTYPE,
+  pi_HeatID        IN VARCHAR2,
+  pi_LotID         IN VARCHAR2
+)
+RETURN VARCHAR2
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME || 'getFreqObject';
+  vFREQTYPE       QMInstr.FREQTYPE%TYPE;
+  vFREQOBJECTName VARCHAR2(1000);
+BEGIN
+
+    gloLogPrj.Warn ('Needs project specific implementation!', LOCATION);  -- prj: remove this warning
+
+    vFREQTYPE := pi_QMInstrRec.FREQTYPE;
+    vFREQOBJECTName := NULL;
+
+    -- TODO for projects: return unique FREQOBJECT string
+    -- --------------------------------------------------
+    -- IF vFREQTYPE = 'MYFREQTYPE' THEN
+    --    -- Anlage*PrSteprel*InstrType*SampKind*SampPlace
+    --    vFREQOBJECTName := pi_QMInstrRec.Anlage || SEPARATOR ||
+    --                       pi_QMInstrRec.PRSTEPREL || SEPARATOR || pi_QMInstrRec.INSTRTYPE || SEPARATOR ||
+    --                       pi_QMInstrRec.SAMPKIND || SEPARATOR || pi_QMInstrRec.SAMPPLACE;
+    -- END IF;
+
+
+    RETURN vFREQOBJECTName;
+
+END getFreqObject;
+
+-- ===========================================================================
+END entQMIFrequencyPESPrj;
+
+
+

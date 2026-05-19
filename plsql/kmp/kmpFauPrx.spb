@@ -1,0 +1,1340 @@
+CREATE OR REPLACE PACKAGE BODY
+-- (PRJ) last update $Author: vishal.panwar $ $Date: 2025-10-17 13:46:36 +0530 (Fri, 17 Oct 2025) $ $Revision: 29236 $
+kmpFauPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     kmpFauPrx
+--
+-- DESCRIPTION: Project specific function for PO handling.
+--
+-- last update $Author: vishal.panwar $ $Date:: 2025-10-17 13:46:36 +0530 #$ $Revision: 29236 $
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+PACKNAME CONSTANT gloLog.typLocation := 'kmpFauPrx.';
+
+PGID_CHAR        CONSTANT DEMANDITEMCHAR.CHARNAME%TYPE := 'PG_ID';
+GRADE_CHAR       CONSTANT DEMANDITEMCHAR.CHARNAME%TYPE := 'WERKSGUETE';
+THICKNESS_CHAR   CONSTANT DEMANDITEMCHAR.CHARNAME%TYPE := 'TP_THKVAL';
+WIDTH_CHAR       CONSTANT DEMANDITEMCHAR.CHARNAME%TYPE := 'TP_WIDVAL';
+STG_CHAR         CONSTANT DEMANDITEMCHAR.CHARNAME%TYPE := 'TP_TECHSTGRID';
+
+DUMMY_PO_PREFIX  CONSTANT VARCHAR2(2) := 'CA';
+
+-- local types
+-- ---------------
+
+-- local variables
+-- ---------------
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getNextDummyOrderAndItemId
+--
+-- DESCRIPTION: Generate the next unused dummy order and  item id.
+--
+-- ===========================================================================
+FUNCTION L_getNextDummyOrderAndItemId RETURN VARCHAR2 
+IS
+  vCurrOrderId VARCHAR2(10);
+  vNextNum      NUMBER;
+  vNextOrderId VARCHAR2(10);
+  VNextItemNumber NUMBER;
+  vNextOrderAndItemId VARCHAR(20);
+BEGIN
+  -- Fetch the current maximum orderid with matching format
+  SELECT MAX(orderid) INTO vCurrOrderId 
+  FROM DEMAND 
+  WHERE REGEXP_LIKE(orderid, '^' || DUMMY_PO_PREFIX || '\d{5}$'); -- This regex matches 'CA' followed by exactly five digits
+  
+  -- If there's no current orderid with the desired format, start from CA00001
+  IF vCurrOrderId IS NULL THEN
+      RETURN DUMMY_PO_PREFIX || '00001-1';
+  END IF;
+  
+  -- Check if the order item number reach 99;
+  SELECT MAX(TO_NUMBER(ORDERITEMID)) INTO vNextItemNumber FROM TAP WHERE ORDERID = vCurrOrderId;
+  If vNextItemNumber <> 99 THEN    
+    vNextItemNumber := vNextItemNumber + 1;
+    vNextOrderAndItemId := vCurrOrderId||'-'||vNextItemNumber;
+  ELSE 
+      -- Extract the numeric portion and increment
+    vNextNum := TO_NUMBER(SUBSTR(vCurrOrderId, LENGTH(DUMMY_PO_PREFIX)+1)) + 1;
+
+    -- Format to desired format
+    vNextOrderAndItemId := DUMMY_PO_PREFIX || LPAD(TO_CHAR(vNextNum), 5, '0')||'-1';
+  END IF;
+
+  RETURN vNextOrderAndItemId;
+
+END L_getNextDummyOrderAndItemId;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getDemandItemChar
+--
+-- DESCRIPTION: Returns DEMANDITEMCHAR for AU_NR / CHARNAME
+--
+-- ===========================================================================
+FUNCTION L_getDemandItemChar(
+  pi_OrderIdInt IN DEMANDITEMCHAR.ORDERIDINT%TYPE,
+  pi_Charname   IN DEMANDITEMCHAR.CHARNAME%TYPE
+) RETURN DEMANDITEMCHAR%ROWTYPE 
+IS
+  LOCATION CONSTANT gloLog.typLOCATION := PACKNAME||'L_getDemandItemChar';
+BEGIN
+  
+  FOR vChar IN (SELECT * 
+                  FROM DEMANDITEMCHAR 
+                 WHERE ORDERIDINT = pi_OrderIdInt
+                   AND CHARNAME = pi_CharName
+                 ORDER BY TAPVERSION DESC)
+  LOOP
+    RETURN vChar;
+  END LOOP;
+
+  RETURN NULL;
+
+END L_getDemandItemChar;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_setDemandItemCharValue
+--
+-- DESCRIPTION: Creates DEMANDITEMCHAR 
+--
+-- ===========================================================================
+PROCEDURE L_setDemandItemCharValue(
+  pi_OrderIdInt IN DEMANDITEMCHAR.ORDERIDINT%TYPE,
+  pi_TapVersion IN DEMANDITEMCHAR.TAPVERSION%TYPE,
+  pi_Charname   IN DEMANDITEMCHAR.CHARNAME%TYPE,
+  pi_CValue     IN DEMANDITEMCHAR.CVALUE%TYPE := NULL,
+  pi_NValue     IN DEMANDITEMCHAR.NVALUE%TYPE := NULL
+)
+IS
+  LOCATION        CONSTANT gloLog.typLOCATION := PACKNAME||'L_setDemandItemCharValue';
+  vChar           DEMANDITEMCHAR%ROWTYPE;
+BEGIN
+  vChar.CHARID      := DEMANDITEMCHARID_SQ.NextVal;
+  vChar.ORDERIDINT  := pi_OrderIdInt; 
+  vChar.TAPVERSION  := pi_TapVersion; 
+  vChar.CHARNAME    := pi_Charname;
+  
+  IF pi_CValue IS NOT NULL THEN
+    vChar.VALUETYPE   := ENTDDGENERICCHAR.VALUETYPE_STRING;
+    vChar.CVALUE      := pi_CValue;
+  ELSIF pi_NValue IS NOT NULL THEN
+    vChar.VALUETYPE   := ENTDDGENERICCHAR.VALUETYPE_NUMBER;
+    vChar.NVALUE      := pi_NValue;
+  ELSE
+    RETURN;
+  END IF;
+  
+  tabDemandItemChar.ins(vChar);
+  
+END L_setDemandItemCharValue;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   getMasterPO
+--
+-- DESCRIPTION: Gets the Master PO of another PO:
+--   * If pi_FA_NR is NULL, it returns NULL.
+--   * If pi_FA_NR is a rework PO and reworkPO.FA_NR = reworkPO.MasterPOID, it
+--     returns NULL.
+--   * If pi_FA_NR is a rework PO and reworkPO.FA_NR <> reworkPO.MasterPOID,
+--     it loads MasterPOID.
+--   * If pi_FA_NR is not a rework PO, it will load and return the PO with pi_FA_NR.
+--
+-- HISTORY:     aperez 2025-07-10 created
+--
+-- @param pi_FA_NR FA_NR to check
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getMasterPO (
+  pi_FA_NR  IN    FAU.FA_NR%TYPE)
+RETURN FAU%ROWTYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getMasterPO';
+  vFau      FAU%ROWTYPE;
+BEGIN
+  gloLogPrj.traceIn('<' || pi_FA_NR || '>', LOCATION);
+
+  IF pi_FA_NR IS NULL THEN
+    -- Mat directly unallocated
+    vFau := NULL;
+  
+  ELSE
+    -- Try to load the FAU
+    tabFAU.sel(pi_FA_NR, vFau);
+    IF entFAUPES.isReworkOrder(vFau.FA_NR) THEN
+      IF vFau.FA_NR = vFau.MASTERPOID THEN
+        -- Rework order having FA_NR = MASTERPOID ==> coil actually deallocated
+        vFau := NULL;
+      ELSE 
+        -- Rework order having FA_NR <> MASTERPOID ==> load FAU.MasterPOID
+        tabFAU.sel(vFau.MasterPOID, vFau);
+      END IF;
+    END IF;
+  END IF;
+
+  gloLogPrj.traceOut('<' || vFau.FA_NR || '>', LOCATION);
+  RETURN vFau;
+END getMasterPO;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   getPOStep
+--
+-- DESCRIPTION: Returns the FAG for the given FA_NR and AGTYP
+--
+-- ===========================================================================
+FUNCTION getPOStep(
+  pi_FA_NR   IN    FAG.FA_NR%TYPE,
+  pi_AGTYP   IN    FAG.AGTYP%TYPE
+) RETURN FAG%ROWTYPE
+IS
+BEGIN
+
+  IF pi_FA_NR IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  FOR vFAG IN (SELECT * 
+                 FROM FAG 
+                WHERE FA_NR = pi_FA_NR
+                  AND AGTYP = pi_AGTYP)
+  LOOP
+    RETURN vFAG;
+  END LOOP;
+
+  -- If we reached this point, FAG doesn't exist => throw
+  gloErr4PES.raiseFAG2AGTypNotExist(pi_FA_NR, pi_AGTYP);
+
+END getPOStep;
+-- ===========================================================================
+--
+-- PROCEDURE:   createDummyOrder
+--
+-- DESCRIPTION: Creates dummy order (DEMAND/TAP/TAUP) for schedule
+--
+-- ===========================================================================
+PROCEDURE createDummyOrder(pi_PG_ID IN PG.PG_ID%TYPE)
+IS
+  LOCATION        CONSTANT gloLog.typLOCATION := PACKNAME||'createDummyOrder';
+  vDEMAND            DEMAND%ROWTYPE;
+  vDEMANDCHAR        DEMANDCHAR%ROWTYPE;
+  vTAP               TAP%ROWTYPE;
+  vDEMANDITEMCHAR    DEMANDITEMCHAR%ROWTYPE;
+  vTAUP              TAUP%ROWTYPE;  
+
+  vOrderID           DEMAND.ORDERID%TYPE;
+  vOrderItemID       TAP.ORDERITEMID%TYPE;  
+  vAuNr              TAP.AU_NR%TYPE;
+  vTapVersion        TAP.TAPVERSION%TYPE;
+  vIndexItemId       NUMBER;
+  vOrderAndItemId    VARCHAR2(20);
+BEGIN
+
+  gloLogPrj.TraceIn('PG_ID <'||pi_PG_ID||'>', LOCATION);
+
+  --Create Sales Order for each combination of grade/weight/thickness/width
+  FOR vGroup IN (SELECT WERKSGUETE, GEWICHT, DICKE, BREITE, COUNT(*) NumCoils, SUM(GEWICHT) TotalWeight
+                   FROM PGZA
+                  WHERE PG_ID = pi_PG_ID AND KZ_OK = GLO.FLAG_YES
+               GROUP BY WERKSGUETE, GEWICHT, DICKE, BREITE)
+  LOOP 
+    
+    vOrderAndItemId               := L_getNextDummyOrderAndItemId;      
+    vIndexItemId                  := INSTR(vOrderAndItemId,'-');
+    vOrderID                      := SUBSTR(vOrderAndItemId, 0, vIndexItemId-1);
+    vOrderItemID                  := SUBSTR(vOrderAndItemId, vIndexItemId+1);
+    vAuNr                         := vOrderID || '/' || vOrderItemID;
+    vTapVersion                   := gloDefPESPrj.DefTaupVersion;
+    IF vOrderItemID = '1' THEN 
+      vDEMAND.ORDERID               := vOrderID;
+      vDEMAND.ORDERKIND             := gloDefPrx.ORDERKIND_CA;
+      vDEMAND.SYS_KZ                := GLODEF.SYS_KZ_AKTIV;
+      tabDemand.ins(vDEMAND);
+
+    END IF;
+
+    vTAP.AU_NR                    := vAuNr;
+    vTAP.TAPVERSION               := vTapVersion;
+    vTAP.SYS_KZ                   := GLODEF.SYS_KZ_AKTIV;
+    vTAP.ORDERID                  := vOrderId;
+    vTAP.ORDERITEMID              := vOrderItemID;
+    vTAP.ORDERTYPE                := gloDefPrx.ORDERTYPE_CA;
+    vTAP.FLAGISBLOCKED            := GLO.FLAG_NO;
+    vTAP.FLAGCREATEPOFROMTEMPLATE := GLO.FLAG_NO;
+    vTAP.FLAGCREATEMPOONALLOC     := GLO.FLAG_NO;
+    vTAP.OUTWEIGHTTGT             := vGroup.TotalWeight;
+    vTAP.OUTNOPCSTGT              := vGroup.NumCoils;
+    vTAP.ORDERINGUNIT             := GLOUNITCONVERSION.UNITNAME_KG;
+    vTAP.MAT_ST_ID                := gloDefPrx.HR_MATERIAL;
+    vTAP.MAT_ST_VERSION           := GLODEF.DEFAULT_VERSION;
+    vTAP.SUB_NR                   := GLODEFPESPRJ.DefProductSubNr;
+    vTAP.ERPMATERIALNR            := gloDefPrx.HR_MATERIAL;
+    tabTap.ins(vTAP);
+    L_setDemandItemCharValue(vAuNr, vTapVersion, GRADE_CHAR,     pi_CValue => vGroup.WERKSGUETE);
+    L_setDemandItemCharValue(vAuNr, vTapVersion, THICKNESS_CHAR, pi_NValue => vGroup.DICKE);
+    L_setDemandItemCharValue(vAuNr, vTapVersion, WIDTH_CHAR,     pi_NValue => vGroup.BREITE);
+    L_setDemandItemCharValue(vAuNr, vTapVersion, STG_CHAR,       pi_CValue => 'DUMMY');
+    L_setDemandItemCharValue(vAuNr, vTapVersion, PGID_CHAR,      pi_CValue => pi_PG_ID);
+
+    vTAUP.AU_NR                   := vAuNr;
+    vTAUP.TAPVERSION              := vTapVersion;
+    vTAUP.UPOS_NR                 := gloDefPESPrj.DefProductSubNr;
+    vTAUP.GEWICHT_SOLL            := vGroup.TotalWeight;
+    vTAUP.ENFORCEDDQ              := GLO.FLAG_NO;
+    vTAUP.SCOPE                   := GLODEF.DEFAULT_SCOPE;
+    vTAUP.SYS_KZ                  := GLODEF.SYS_KZ_AKTIV;
+    vTAUP.FLAGISBLOCKED           := GLO.FLAG_NO;
+    vTAUP.DEMANDTYPE              := gloDefPrx.DEMANDTYPE_CA;
+    vTAUP.ORDERINGUNIT            := GLOUNITCONVERSION.UNITNAME_KG;
+    vTAUP.STATUSODTASK            := GLOERPDEF.ERP_STATUSODTASK_NEW;
+
+    tabTaup.ins(vTAUP);    
+
+    kmpERPInterfaceODPrj.handlePOElaborationRequest(pi_orderId  => vOrderID, pi_elaborationHint => NULL);
+
+    gloLogPrj.Trace('Create Order<'||vOrderID||'>', LOCATION);
+
+  END LOOP;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+  
+END createDummyOrder;
+
+-- =========================================================================
+--
+-- PROCEDURE:    updateScheduleWithDummyOrders
+--
+-- DESCRIPTION:  post handling for telegram ProdOrderOD2POL.
+--               Link Dummy Orders to Schedule
+--
+-- =========================================================================
+PROCEDURE updateScheduleWithDummyOrders(
+  pio_EC          IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION        CONSTANT gloLog.typLOCATION := PACKNAME||'updateScheduleWithDummyOrders';
+  vPG_ID          PG.PG_ID%TYPE;
+  vPG             PG%ROWTYPE;
+  vGrade          DEMANDITEMCHAR.CVALUE%TYPE;
+  vThickness      DEMANDITEMCHAR.NVALUE%TYPE;
+  vWidth          DEMANDITEMCHAR.NVALUE%TYPE;  
+  vWeight         DEMANDITEMCHAR.NVALUE%TYPE;
+  vEK             GLODEFPRJ.TYPEREIGNISKONTEXTPRJ;   
+  VEATTR_L        GLODEF.TYPEREIGNISATTR_L;
+  vMatPrjRec      gloDefPrj.typMatPrjRec;
+BEGIN
+
+  gloLogPrj.TraceIn('ERP_CONTROL  ControlId<'||pio_EC.CONTROLID||
+                   '>  MsgId<'||pio_EC.MSGID||
+                   '>  OrderIdInt<'||pio_EC.ORDERIDINT||'>', LOCATION);
+
+  -- Lookup PG_ID 
+  FOR vDemandItemChar IN (SELECT * FROM DEMANDITEMCHAR WHERE ORDERIDINT = pio_EC.OrderIdInt AND CHARNAME = PGID_CHAR)
+  LOOP
+    vPG_ID := vDemandItemChar.CVALUE;
+  END LOOP;
+
+  IF vPG_ID IS NOT NULL THEN
+
+    gloLogPrj.Trace('Linked to PG_ID<'||vPG_ID||'>', LOCATION);
+
+    tabPG.sel(vPG_ID, vPG);
+    
+    vGrade        := L_getDemandItemChar(pio_EC.OrderIdInt, GRADE_CHAR).CValue; 
+    vThickness    := L_getDemandItemChar(pio_EC.OrderIdInt, THICKNESS_CHAR).NValue; 
+    vWidth        := L_getDemandItemChar(pio_EC.OrderIdInt, WIDTH_CHAR).NValue;   
+
+    UPDATE PGZA 
+      SET FA_NR_TGT  = pio_EC.FA_NR,
+          AG_ID_TGT  = entFagPES.getAg_Id2Agtyp(pio_EC.FA_NR, ENTAGSTAMMDATENPRX.POSTEPTYPE_HR)
+    WHERE PG_ID      = vPG_ID 
+      AND DICKE      = vThickness
+      AND BREITE     = vWidth
+      AND WERKSGUETE = vGrade
+      AND FA_NR_TGT IS NULL;
+
+    gloLogPrj.Trace(SQL%ROWCOUNT || ' PGZA Rows updated', LOCATION);
+
+    UPDATE PGZ
+       SET FA_NR = pio_EC.FA_NR,
+           AG_ID = entFagPES.getAg_Id2Agtyp(pio_EC.FA_NR, ENTAGSTAMMDATENPRX.POSTEPTYPE_CC)
+     WHERE (PG_ID,LFD_ZEILE,LFD_ZEILE_SUB) IN
+              (SELECT PG_ID,LFD_ZEILE,LFD_ZEILE_SUB FROM PGZA 
+                WHERE PG_ID      = vPG_ID 
+                  AND FA_NR_TGT  = pio_EC.FA_NR);    
+    
+    IF vPG.P_STATUS IN (ENTPG.P_STATUS_RELEASED, ENTPG.P_STATUS_INTERRUPTED) THEN
+      
+      vEK.PG_ID     := vPG_ID;
+      vEK.SUBSYSTEM := gloDefPrj.SUBSYSTEM_OFFICE;
+      vEK.ANLAGE    := vPG.ANLAGE;
+
+      FOR vPGZ IN (SELECT * FROM PGZ WHERE PG_ID = vPG_ID AND FA_NR = pio_EC.FA_NR)
+      LOOP
+
+        /* Create dummy slab */
+        vMatPrjRec.vMat.ME_ID            := vPGZ.ME_ID;
+        vMatPrjRec.vMat.BEZEICHNUNG      := vPGZ.ME_ID;
+        vMatPrjRec.vMat.ERPCHARGENR      := vPGZ.ME_ID;
+        vMatPrjRec.vMat.FA_NR            := vPGZ.FA_NR;
+        vMatPrjRec.vMat.AG_ID            := vPGZ.AG_ID;
+        vMatPrjRec.vMat.TYP              := ENTMAT.TYPE_SLAB;
+        vMatPrjRec.vMat.P_Status         := entMat.P_STATUS_PLANNEDOUTPUT;
+        vMatPrjRec.vMat.PGBEZEICHNUNGIST := vPG.PGBEZEICHNUNG; 
+        kmpPlanMat.handleCreateOrUpdatePlanMat(vMatPrjRec, vEK);
+
+        kmpSEMPgPrx.addChars4ProcessData(vPG, vPGZ);      
+
+      END LOOP;
+
+      kmpQMSemInterfacePrx.TriggerPGRChar4QM
+      (
+        pi_Anlage       =>  vPG.ANLAGE,
+        pi_P_StatusOld  =>  vPG.P_STATUS,
+        pi_P_StatusNew  =>  vPG.P_STATUS,
+        pio_EK          =>  vEK,
+        pio_EAttr_L     =>  VEATTR_L
+      );
+      
+      kmpQMSemInterfacePrx.TriggerSamplePlanning
+      (
+        pi_Anlage       =>  vPG.ANLAGE,
+        pi_P_StatusOld  =>  vPG.P_STATUS,
+        pi_P_StatusNew  =>  vPG.P_STATUS,
+        pio_EK          =>  vEK,
+        pio_EAttr_L     =>  VEATTR_L
+      );
+      
+    END IF;
+
+  END IF;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END updateScheduleWithDummyOrders;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    getCustomerOrderNumber
+--
+-- DESCRIPTION: Gets the Customer order number from a Production
+-- Order.
+--
+-- HISTORY:     mzietara 2024-11-14 created
+-- ===========================================================================
+FUNCTION getCustomerOrderNumber(
+  pi_po     IN FAU.FA_NR%TYPE
+) RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getCustomerOrderNumber';
+BEGIN
+  RETURN kmpCharAuxPrx.getPoCharCValue(pi_po, 'POREF');
+END getCustomerOrderNumber;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    getLeverageOrderNumberAndItem
+--
+-- DESCRIPTION: Gets the Leverage order number and Item from a Production
+-- Order.
+--
+-- HISTORY:     aperez 2024-07-31 created
+-- ===========================================================================
+PROCEDURE getLeverageOrderNumberAndItem(
+  pi_po     IN FAU.FA_NR%TYPE,
+  po_number OUT VARCHAR2,
+  po_item   OUT VARCHAR2)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getLeverageOrderNumberAndItem';
+BEGIN
+  gloLogPrj.TraceIn('FA_NR = ' || pi_po, LOCATION);
+
+  -- Init parameters to null in case any exception or error arises
+  po_number := null;
+  po_item   := null;
+
+  IF pi_po IS NOT NULL THEN
+    po_number := kmpCharAuxPrx.getPoCharCValue(pi_po, 'CODPDSAP');
+    po_item   := kmpCharAuxPrx.getPoCharCValue(pi_po, 'NUMLISAP');
+  ELSE
+    gloLogPrj.Err('FA_NR is empty', LOCATION);
+  END IF;
+
+  gloLogPrj.TraceOut('Leverage order number = ' || po_number || '; item = ' || po_item, LOCATION);
+EXCEPTION 
+  WHEN OTHERS THEN
+    gloLogPrj.Err('Error on getLeverageOrderNumberAndItem: ' || SQLCODE || '; ' || SQLERRM);
+
+END getLeverageOrderNumberAndItem;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    getSalesOrderNumber
+--
+-- DESCRIPTION: Gets the Sales order number 
+--
+-- HISTORY:     aperez 2024-07-31 created
+-- ===========================================================================
+FUNCTION getSalesOrderNumber(
+  pi_po     IN FAU.FA_NR%TYPE)
+  RETURN TAP.ORDERID%TYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getSalesOrderNumber';
+  vNumber   TAP.ORDERID%TYPE;
+BEGIN
+  gloLogPrj.TraceIn('FA_NR = ' || pi_po, LOCATION);
+
+  IF pi_po IS NOT NULL THEN
+    SELECT TAP.ORDERID
+    INTO vNumber
+    FROM 
+      FAU
+      INNER JOIN TAP ON FAU.AU_NR = TAP.AU_NR AND FAU.TAPVERSION = TAP.TAPVERSION
+    WHERE
+      FAU.FA_NR = pi_po;
+    
+  ELSE
+    gloLogPrj.Err('FA_NR is empty', LOCATION);
+  END IF;
+
+  RETURN  vNumber;
+EXCEPTION 
+  WHEN NO_DATA_FOUND THEN
+    gloLogPrj.Err('Sales order for FA_NR ' || pi_po || ' not found in TAP table.', LOCATION);
+    RETURN NULL;
+
+  WHEN TOO_MANY_ROWS THEN
+    gloLogPrj.Err('Too many Sales order for FA_NR ' || pi_po || ' found in TAP table.', LOCATION);
+    RETURN NULL;
+
+  gloLogPrj.TraceOut('', LOCATION);
+END getSalesOrderNumber;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getSalesOrderItemNumber
+--
+-- DESCRIPTION: Gets the Sales order item number 
+--
+-- HISTORY:     aperez 2024-07-31 created
+-- ===========================================================================
+FUNCTION getSalesOrderItemNumber(
+  pi_po     IN FAU.FA_NR%TYPE)
+  RETURN TAP.ORDERITEMID%TYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getSalesOrderItemNumber';
+  vItemNo   TAP.ORDERITEMID%TYPE;
+BEGIN
+  gloLogPrj.TraceIn('FA_NR = ' || pi_po, LOCATION);
+
+  IF pi_po IS NOT NULL THEN
+    SELECT TAP.ORDERITEMID
+    INTO vItemNo
+    FROM 
+      FAU
+      INNER JOIN TAP ON FAU.AU_NR = TAP.AU_NR AND FAU.TAPVERSION = TAP.TAPVERSION
+    WHERE
+      FAU.FA_NR = pi_po;
+    
+  ELSE
+    gloLogPrj.Err('FA_NR is empty', LOCATION);
+  END IF;
+
+  RETURN  vItemNo;
+EXCEPTION 
+  WHEN NO_DATA_FOUND THEN
+    gloLogPrj.Err('Sales order for FA_NR ' || pi_po || ' not found in TAP table.', LOCATION);
+    RETURN NULL;
+
+  WHEN TOO_MANY_ROWS THEN
+    gloLogPrj.Err('Too many Sales order for FA_NR ' || pi_po || ' found in TAP table.', LOCATION);
+    RETURN NULL;
+    
+  gloLogPrj.TraceOut('', LOCATION);
+END getSalesOrderItemNumber;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getSalesOrderNumberAndItem
+--
+-- DESCRIPTION: Gets the Sales order number and Item from a Production
+-- Order.
+--
+-- HISTORY:     aperez 2024-07-31 created
+-- ===========================================================================
+PROCEDURE getSalesOrderNumberAndItem(
+  pi_po     IN FAU.FA_NR%TYPE,
+  po_number OUT TAP.ORDERID%TYPE,
+  po_item   OUT TAP.ORDERITEMID%TYPE)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getSalesOrderNumberAndItem';
+BEGIN
+  gloLogPrj.TraceIn('FA_NR = ' || pi_po, LOCATION);
+
+  -- Init parameters to null in case any exception or error arises
+  po_number := null;
+  po_item   := null;
+
+  IF pi_po IS NOT NULL THEN
+    SELECT TAP.ORDERID, TAP.ORDERITEMID
+    INTO po_number, po_item
+    FROM 
+      FAU
+      INNER JOIN TAP ON FAU.AU_NR = TAP.AU_NR AND FAU.TAPVERSION = TAP.TAPVERSION
+    WHERE
+      FAU.FA_NR = pi_po;
+    
+  ELSE
+    gloLogPrj.Err('FA_NR is empty', LOCATION);
+  END IF;
+
+  gloLogPrj.TraceOut('Sales order number = ' || po_number || '; item = ' || po_item, LOCATION);
+EXCEPTION 
+  WHEN NO_DATA_FOUND THEN
+    gloLogPrj.Err('Sales order for FA_NR ' || pi_po || ' not found in TAP table.', LOCATION);
+
+  WHEN TOO_MANY_ROWS THEN
+    gloLogPrj.Err('Too many Sales order for FA_NR ' || pi_po || ' found in TAP table.', LOCATION);
+
+  WHEN OTHERS THEN
+    gloLogPrj.Err('Error on getSalesOrderNumberAndItem: ' || SQLCODE || '; ' || SQLERRM);
+
+END getSalesOrderNumberAndItem;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getFauFromSalesOrder
+--
+-- DESCRIPTION: Gets the FAU from the Sales order number and Item 
+--
+-- HISTORY:     aperez 2025-03-26 created
+-- ===========================================================================
+FUNCTION getFauFromSalesOrder(
+  pi_number IN VARCHAR2,
+  pi_item   IN VARCHAR2)
+RETURN FAU%ROWTYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getFauFromSalesOrder';
+  vFaNr     FAU.FA_NR%TYPE;
+  vFau      FAU%ROWTYPE;
+BEGIN
+  gloLogPrj.TraceIn('Order = ' || pi_number || '/' || pi_item, LOCATION);
+
+  SELECT FAU.FA_NR
+  INTO vFaNr
+  FROM
+    FAU
+    INNER JOIN TAP ON FAU.AU_NR = TAP.AU_NR AND FAU.TAPVERSION = TAP.TAPVERSION
+  WHERE 
+    TAP.ORDERID = pi_number
+    AND TAP.ORDERITEMID = pi_item
+    AND FAU.FA_NR = FAU.MASTERPOID;
+
+  tabFau.sel(vFaNr, vFau);
+  gloLogPrj.TraceOut('FA_NR = ' || vFaNr, LOCATION);
+  RETURN vFau;
+
+  EXCEPTION 
+  WHEN NO_DATA_FOUND THEN
+    gloLogPrj.Err('Production order for order = ' || pi_number || '/' || pi_item || ' not found in FAU table.', LOCATION);
+    RETURN NULL;
+
+  WHEN TOO_MANY_ROWS THEN
+    gloLogPrj.Err('Too many POs for order = ' || pi_number || '/' || pi_item || ' found in FAU table.', LOCATION);
+    RETURN NULL;
+
+  WHEN OTHERS THEN
+    gloLogPrj.Err('Error on getFauFromSalesOrder: ' || SQLCODE || '; ' || SQLERRM);
+    RETURN NULL;
+
+END getFauFromSalesOrder;
+
+-- ===========================================================================
+--
+-- FUNCTION:    isNonPrimeOrder
+--
+-- DESCRIPTION: Returns TRUE if SalesOrderItem is for non-prime order.
+--              DEMANDITEMCHAR TIPEDCLI = 'ZB', '24' or '25'
+--
+-- ===========================================================================
+FUNCTION isNonPrimeOrder
+(
+  pi_AU_NR           IN TAUP.AU_NR%TYPE,
+  pi_TAPVERSION      IN TAUP.TAPVERSION%TYPE
+) RETURN BOOLEAN
+IS
+  LOCATION        CONSTANT gloLog.typLocation := PACKNAME||'isNonPrimeOrder';
+BEGIN
+
+  FOR vChar IN (SELECT CVALUE FROM DEMANDITEMCHAR 
+                 WHERE ORDERIDINT = pi_AU_NR AND TAPVERSION = pi_TAPVERSION AND CHARNAME = 'TIPEDCLI')
+  LOOP
+    RETURN NVL(vChar.CVALUE,'-') IN ('ZB', '24', '25');
+  END LOOP;
+  
+  RETURN FALSE;
+
+END isNonPrimeOrder;
+
+-- ===========================================================================
+--
+-- FUNCTION:    isPrimeOrder
+--
+-- DESCRIPTION: Returns FALSE if Pochar.TIPEDCLI =  {'ZB' , '24' or '25'}
+--
+-- ===========================================================================
+FUNCTION isPrimeOrder (
+  pi_FA_NR           IN FAU.FA_NR%TYPE
+) RETURN BOOLEAN
+IS
+  LOCATION        CONSTANT gloLog.typLocation := PACKNAME||'is';
+  vCharValue      VARCHAR2(20);
+  vRet            BOOLEAN;
+BEGIN
+
+  vCharValue := kmpCharAuxPrx.getPoCharCValue(pi_FA_NR, 'TIPEDCLI');
+  IF vCharValue IS NULL OR vCharValue IN ('ZB', '24', '25') THEN
+    vRet := FALSE;
+  ELSE
+    vRet := TRUE;
+  END IF;
+  
+  RETURN vRet;
+
+END isPrimeOrder;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    isTransformationOrder
+--
+-- DESCRIPTION: Returns TRUE if SalesOrderItem is for transformation order.
+--              DEMANDITEMCHAR TIPEDCLI = '34'
+--
+-- ===========================================================================
+FUNCTION isTransformationOrder
+(
+  pi_AU_NR           IN TAUP.AU_NR%TYPE,
+  pi_TAPVERSION      IN TAUP.TAPVERSION%TYPE
+) RETURN BOOLEAN
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'isTransformationOrder';
+BEGIN
+
+  FOR vChar IN (SELECT CVALUE FROM DEMANDITEMCHAR 
+                 WHERE ORDERIDINT = pi_AU_NR AND TAPVERSION = pi_TAPVERSION AND CHARNAME = 'TIPEDCLI')
+  LOOP
+    RETURN NVL(vChar.CVALUE,'-') = '34';
+  END LOOP;
+  
+  RETURN FALSE;
+
+END isTransformationOrder;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getScheduledQuantity
+--
+-- DESCRIPTION: Returns the scheduled quantity in kg
+--     
+-- HISTORY:     sbarreras 2024-10-14 created        
+--
+-- ===========================================================================
+FUNCTION getScheduledQuantity
+(
+  pi_FA_NR           IN PGZA.FA_NR_TGT%TYPE
+) RETURN PGZA.GEWICHT%TYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getScheduledQuantity';
+  vWeight   PGZA.GEWICHT%TYPE := 0;
+
+BEGIN
+  gloLogPrj.TraceIn('FA_NR = ' || pi_FA_NR, LOCATION);
+
+  BEGIN
+    SELECT NVL(SUM(GEWICHT), 0)
+    INTO vWeight
+    FROM PGZA
+    WHERE FA_NR_TGT = pi_FA_NR
+      AND PG_ID IN (SELECT PG_ID FROM PG WHERE ANLAGE = entAnlagePrx.LINE_SE_HR_HRM1)
+      AND P_STATUS NOT IN ('E','X','A');
+  EXCEPTION 
+    WHEN NO_DATA_FOUND THEN vWeight := 0;
+  END;
+
+  RETURN vWeight;
+
+END getScheduledQuantity;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    getOpenDemandPO
+--
+-- DESCRIPTION: Returns the OpenDemand of the PO to use in PO_VD and POFULFILL_VD views.
+--   Calculation in PO_VD view:
+--     (EGEW_SOLL - (AGEW_IST / NVL(YIELDFACTOR,1)
+--     + NVL(WEIGHTALLOCFIRSTSTEPRELATED,0)
+--     + NVL(WEIGHTINTAKEFIRSTSTEPRELATED,0)
+--     + WEIGHTRESERVEDFIRSTSTEPRELATED))             OpenDemandInput,
+-- HISTORY:     sbarreras 2025-01-31 created        
+--
+-- ===========================================================================
+FUNCTION getOpenDemandPO
+(
+  pi_FA_NR       IN  FAU.FA_NR%TYPE
+) RETURN NUMBER
+IS
+  LOCATION     CONSTANT gloLog.typLocation := PACKNAME||'getOpenDemandPO';
+  vOpenDemand  NUMBER;
+  vFAU         FAU%ROWTYPE;
+  vMaxWeight   NUMBER;  
+BEGIN
+  gloLogPrj.TraceIn('FA_NR = ' || pi_FA_NR, LOCATION);
+  
+  tabFAU.sel(pi_FA_Nr, vFAU);
+
+  IF vFAU.OUTWEIGHTMAX IS NOT NULL    /* MESSE-505 */
+  AND (vFAU.OUTWEIGHTMAX < vFAU.AGEW_SOLL) THEN
+    vMaxWeight := vFAU.OUTWEIGHTMAX;  
+  ELSE
+    vMaxWeight := vFAU.EGEW_SOLL;  
+  END IF;
+
+  vOpenDemand := (vMaxWeight - (vFAU.AGEW_IST / NVL(vFAU.YIELDFACTOR,1)
+               + NVL(vFAU.WEIGHTALLOCFIRSTSTEPRELATED,0)
+               + NVL(vFAU.WEIGHTINTAKEFIRSTSTEPRELATED,0)
+               + vFAU.WEIGHTRESERVEDFIRSTSTEPRELATED) --);
+               - NVL(getScheduledQuantity(vFAU.FA_NR),0));  /* MESSE-699 */
+
+  return vOpenDemand;
+
+END getOpenDemandPO;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getCompletionStatusPO
+--
+-- DESCRIPTION: Returns the Completion Status of the PO
+--
+-- Possible return values:
+--     NC: Not fulfilled (No Cumplimentado), indicating that the production order still has open demand
+--         (The total allocated coil weight is less than the lower tolerance of the target weigth)
+--     CP: “Fulfilled” (Cumplimentado), indicating that the demanded weight (± tolerance) of this order was already fulfilled.
+--         (The total allocated coil weight is between the lower tolerance and the upper tolerance of the target weigth)
+--     EX: “Fulfilled in excess” (Exceso de cunplimentación), indicating that the production in this order already exceeds the demanded weight + tolerance.
+--         (The total allocated coil weight is greater than the upper tolerance of the target weigth)
+--     
+-- HISTORY:     sbarreras 2025-01-31 created        
+--
+-- ===========================================================================
+FUNCTION getCompletionStatusPO
+(
+  pi_FA_NR       IN  FAU.FA_NR%TYPE
+) RETURN VARCHAR2
+IS
+  LOCATION          CONSTANT gloLog.typLocation := PACKNAME||'getCompletionStatusPO';
+  vCompletStatus    VARCHAR2(2);
+  vFAU              FAU%ROWTYPE; 
+  --vCalcInputWeight NUMBER;
+  vProdWeight       MAT.GEW%TYPE;
+BEGIN
+  gloLogPrj.TraceIn('FA_NR = ' || pi_FA_NR, LOCATION);
+
+  tabFAU.sel(pi_FA_Nr, vFAU);
+
+  SELECT NVL(SUM(MAT.GEW),0) INTO vProdWeight
+  FROM MAT
+  WHERE (FA_NR = pi_FA_Nr OR FA_NR IN (select FA_NR FROM FAUZ WHERE FA_NR_REF = pi_FA_Nr))
+  AND MAT.ERPMATERIALNR = vFAU.ERPMATERIALNR
+  AND MAT.P_STATUS = 'PR';
+
+  CASE
+    WHEN vProdWeight + NVL(vFAU.AGEW_IST,0) < NVL(vFAU.OUTWEIGHTMIN, vFAU.AGEW_SOLL) THEN
+      vCompletStatus := 'NC'; --	The total produced final coils weight is less than the lower tolerance of the target weight.
+    WHEN vProdWeight + NVL(vFAU.AGEW_IST,0) > NVL(vFAU.OUTWEIGHTMAX, vFAU.AGEW_SOLL) THEN
+      vCompletStatus := 'EX'; --	The total produced final coils weight is greater than the upper tolerance of the target weight.
+    ELSE vCompletStatus := 'CP';
+  END CASE;
+
+  RETURN vCompletStatus;
+  
+EXCEPTION 
+  WHEN OTHERS THEN
+    gloLogPrj.Err('Error on getFauFromSalesOrder: ' || SQLCODE || '; ' || SQLERRM);
+    RETURN NULL;
+
+END getCompletionStatusPO;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   getPendingToInspect
+--
+-- DESCRIPTION: return the pending quantity to inspect in KG for the 
+--              specified FA_NR.
+--   That field contains coils that have already been laminated but are still 
+--        WIP as they have some outstanding quality defect ("wait4QD" defect)
+--
+-- @param pi_FA_NR     Production order
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getPendingToInspect (pi_FA_NR IN POCHAR.POID%TYPE) RETURN NUMBER
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getPendingToInspect';
+  vWeight   NUMBER;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  SELECT COALESCE(SUM(GEW), 0) INTO vWeight
+  FROM MAT
+  WHERE FA_NR = pi_FA_NR
+    AND TYP = entMat.TYPE_COIL
+    AND KZGESPERRT = glo.FLAG_YES
+    AND SPERRGRUND = kmpQMQDPrx.TYPE_WAIT4QD;
+
+  RETURN vWeight;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END getPendingToInspect;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   getPOIDForOrder
+--
+-- DESCRIPTION: Returns the FA_NR for the given AU_NR having the most recent
+-- TAPVERSION. Only PR POs are considered. Throws if no FAU found.
+-- We filter by FA_TYP = PR in order discard all rework POs that have the same
+-- AU_NR as reference.
+--
+-- ===========================================================================
+FUNCTION getPOIDForOrder(
+  pi_AU_NR   IN    FAU.AU_NR%TYPE
+) RETURN FAU.FA_NR%TYPE
+IS
+BEGIN
+
+  IF NVL(pi_AU_NR,'CAX') = 'CAX' THEN
+    RETURN NULL;
+  END IF;
+
+  FOR vFAU IN (SELECT * 
+                 FROM FAU 
+                WHERE AU_NR = pi_AU_NR
+                  AND FA_TYP = entPOLDefPrj.FA_TYP_PRODUKTIONSAUFTRAG
+                ORDER BY TAPVERSION DESC)
+  LOOP
+    RETURN vFAU.FA_NR;
+  END LOOP;
+
+  -- If we reached this point, FAU not found => throw
+  gloErr4PrjMD.raisePoNotFoundForAuNr(pi_AU_NR);
+
+END getPOIDForOrder;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    L_getPORemark_Order
+--
+-- DESCRIPTION: Calculates the PO remark POREMARKS_HRORDER or POREMARKS_PLORDER,
+-- as defined in Jira MESSE-53 plus XCARB part which was defind in MESSE-680.
+-- Then, as stated in MESSE-891, we use the Grade of the PO instead of the heat.
+--
+-- HISTORY:     aperez 2024-06-19 created
+--              aperez 2025-09-30 moved from kmpSemPgPrx to kmpFauPrx and adapted to MESSE-891
+--
+-- @param pi_FAU     Information of the concerned FAU.
+--
+-- @return           Remark text.
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION L_getPORemark_Order (
+  pi_FAU          IN  FAU%ROWTYPE)
+RETURN VARCHAR2
+IS
+  LOCATION          CONSTANT gloLog.typLocation := PACKNAME||'L_getPORemark_Order';
+  CHAR_XCARB_TYPE   CONSTANT VARCHAR2(50) := 'XCARB_TYPE';
+  XCARB_LABEL       CONSTANT VARCHAR2(50) := 'XCARB';
+  
+  vRemark           POCHAR.CVALUE%TYPE := '';
+  vXCarbNormal      VARCHAR2(50);
+  vXCarbPo          VARCHAR2(50);
+  vCodIndEsp        VARCHAR2(10);
+  vDesIndEsp        VARCHAR2(10);
+  vTargetThickness  NUMBER(24, 6);
+  vTechSheetOrderRemarks   XTECHSHEETMAINT.ORDERREMARK%TYPE;
+BEGIN
+  gloLogPrj.TraceIn('', LOCATION);
+
+  -- MESSE-680 - XCARB type: if it is not "normal", concat "XCARB" label at the 
+  -- the beginning of the Order Observation
+  SELECT XCARBTYP INTO vXCarbNormal
+  FROM XVLXCARB
+  WHERE PRIORITY = (SELECT MAX(PRIORITY) FROM XVLXCARB);
+
+  vXCarbPo := kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, CHAR_XCARB_TYPE);
+
+  IF vXCarbPo IS NOT NULL AND UPPER(vXCarbPo) <> UPPER(vXCarbNormal) THEN
+    vRemark := gloTxt.addText2CSV(XCARB_LABEL, vRemark, pi_Separator => '. ');
+  END IF;
+
+  -- 2. Thickness indicators
+  -- Get PO required data and chars
+  -- TODO pending to be modified by messe-1368
+  vCodIndEsp := kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'CODINDESP');
+  vDesIndEsp := kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'DESINDESP');
+  vTargetThickness := NVL(pi_FAU.OUTTHICKNESSTGTGEO, 0); -- in mm
+  gloLogPrj.Dbg('FAU [' || pi_FAU.FA_NR || '] ' 
+                || '; CodIndEsp = ' || vCodIndEsp 
+                || '; vDesIndEsp = ' || vDesIndEsp 
+                || '; vTargetThickness = ' || vTargetThickness 
+                );
+
+  IF vTargetThickness > 0 THEN
+    vRemark := gloTxt.addText2CSV('ESPESOR DESEADO EN PEDIDO', vRemark, pi_Separator => '. ');
+  END IF;
+
+  vRemark := gloTxt.addText2CSV(vDesIndEsp, vRemark, pi_Separator => '. ');
+  
+  IF vCodIndEsp IN ('E50', 'E33', 'E25') THEN
+    vRemark := gloTxt.addText2CSV('REVISAR PLAN DE CONTROL', vRemark, pi_Separator => '. ');
+  
+    IF vTargetThickness > 0 THEN
+      IF vCodIndEsp = 'E50' THEN
+        vRemark := gloTxt.addText2CSV('Tender a flecha obj(40)', vRemark, pi_Separator => '. ');
+      ELSE
+        vRemark := gloTxt.addText2CSV('Tender a flecha obj(30)', vRemark, pi_Separator => '. ');
+      END IF;
+    END IF;
+  END IF;  
+
+
+  -- 3. Get PO remarks from technical sheet
+  vTechSheetOrderRemarks := entXTechSheetPrx.getOrderRemarks(pi_FAU.FA_NR, pi_FAU.GRADECHEMISTRY);
+  vRemark := gloTxt.addText2CSV(vTechSheetOrderRemarks, vRemark, pi_Separator => '. ');
+  
+  gloLogPrj.TraceOut('POREMARKS_HRORDER / PLORDER calculated: ' || vRemark, LOCATION);
+  RETURN vRemark;
+END L_getPORemark_Order;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    L_getPORemark_Trial
+--
+-- DESCRIPTION: Calculates the PO remark POREMARKS_TRIAL as defined in MESSE-53.
+--
+-- HISTORY:     aperez 2024-06-19 created
+--              aperez 2025-09-30 moved from kmpSemPgPrx to kmpFauPrx and adapted to MESSE-891
+--              vp     2025-10-17, Need to change TP_XXX parameters for CP_XXX
+--
+-- @param pi_FAU     Information of the concerned FAU.
+--
+-- @return           Remark text.
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION L_getPORemark_Trial(
+  pi_FAU    IN FAU%ROWTYPE)
+RETURN VARCHAR2
+IS
+  LOCATION          CONSTANT gloLog.typLocation := PACKNAME||'L_getPORemark_Trial';
+  vRemark           POCHAR.CVALUE%TYPE := '';
+  vMtCertType      POCHAR.CVALUE%TYPE := '';
+
+BEGIN
+  gloLogPrj.TraceIn('', LOCATION);
+
+  vMtCertType := NVL(kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'CP_MTCERTTYPE_1'),     --MESSE-811
+                     kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'TP_MTCERTTYPE_1'));
+  gloLogPrj.Dbg('TP/CP_MTCERTTYPE_1 for POID ' || pi_Fau.FA_NR || ' = ' || vMtCertType);
+  IF vMtCertType = '17' THEN
+    vRemark := 'El pedido requiere ensayos';
+  END IF;
+
+  gloLogPrj.TraceOut('POREMARKS_TRIAL calculated: ' || vRemark, LOCATION);
+  RETURN vRemark;
+END L_getPORemark_Trial;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    L_getPORemark_EndUse
+--
+-- DESCRIPTION: Calculates the PO remark POREMARKS_ENDUSE as defined in MESSE-53.
+--
+-- HISTORY:     aperez 2024-06-19 created
+--              aperez 2025-09-30 moved from kmpSemPgPrx to kmpFauPrx and adapted to MESSE-891
+----            vp     2025-10-17, Need to change TP_XXX parameters for CP_XXX
+--
+-- @param pi_FAU     Information of the concerned FAU.
+--
+-- @return           Remark text.
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION L_getPORemark_EndUse(
+  pi_FAU    IN FAU%ROWTYPE)
+RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_getPORemark_EndUse';
+  vRemark   POCHAR.CVALUE%TYPE := '';
+  vAux      POCHAR.CVALUE%TYPE := '';
+
+BEGIN
+  gloLogPrj.TraceIn('', LOCATION);
+
+  vAux := kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'USO_FINAL_SESTAO');
+   -- MESSE-1236: USO_FINAL_SESTAO is added only when value is AUTORANGO 1 or AUTORANGO 2
+  IF UPPER(vAux) IN ('AUTORANGO 1', 'AUTORANGO 2') THEN
+    vRemark := gloTxt.addText2CSV(vAux, vRemark, pi_Separator => '. ');
+  END IF;
+
+  vAux := NVL(kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'CP_USE_DENOMINACION'),
+              kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'TP_USE_DENOMINACION'));   --MESSE-811
+  vRemark := gloTxt.addText2CSV(vAux, vRemark, pi_Separator => ' / ');
+  
+  vAux := kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'SAFETY_ELEMENT_DENOMINACION');
+  vRemark := gloTxt.addText2CSV(vAux, vRemark, pi_Separator => ' / ');
+
+  gloLogPrj.TraceOut('POREMARKS_ENDUSE calculated: ' || vRemark, LOCATION);
+  RETURN vRemark;
+END L_getPORemark_EndUse;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    L_getPORemark_Coil
+--
+-- DESCRIPTION: Calculates the PO remark POREMARKS_COIL as defined in MESSE-53.
+--
+-- HISTORY:     aperez 2024-06-19 created
+--              aperez 2025-09-30 moved from kmpSemPgPrx to kmpFauPrx and adapted to MESSE-891
+--              vp     2025-10-17, Need to change TP_XXX parameters for CP_XXX
+--
+-- @param pi_FAU     Information of the concerned FAU.
+--
+-- @return           Remark text.
+--
+-- @throws none
+--
+-- =====================================L======================================
+FUNCTION L_getPORemark_Coil(
+  pi_FAU    IN FAU%ROWTYPE)
+RETURN VARCHAR2
+IS
+  LOCATION          CONSTANT gloLog.typLocation := PACKNAME||'L_getPORemark_Coil';
+  vRemark           POCHAR.CVALUE%TYPE := '';
+  vEdgeTrimmed      POCHAR.CVALUE%TYPE := '';
+
+BEGIN
+  gloLogPrj.TraceIn('', LOCATION);
+  
+  vEdgeTrimmed := NVL(kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'CP_EDGETRIMMEDINLASTTOOLCD'),    --MESSE-811
+                      kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'TP_EDGETRIMMEDINLASTTOOLCD'));
+  gloLogPrj.Dbg('TP_EDGETRIMMEDINLASTTOOLCD for POID ' || pi_Fau.FA_NR || ' = ' || vEdgeTrimmed);
+  IF vEdgeTrimmed = 'IMP' THEN
+    vRemark := gloTxt.addText2CSV('Se va a recortar bordes. Sobreancho mínimo de +12mm', vRemark, pi_Separator => '. ');
+  END IF;
+
+  -- Check if Coil has Pickled or Skinpass steps
+  IF entFagPrx.hasPOStepType(pi_FAU.FA_NR, entAgStammdatenPrx.POSTEPTYPE_PL) THEN
+    vRemark := gloTxt.addText2CSV('Bobina a decapar', vRemark, pi_Separator => '. ');
+  END IF;
+  IF entFagPrx.hasPOStepType(pi_FAU.FA_NR, entAgStammdatenPrx.POSTEPTYPE_TL) THEN
+    vRemark := gloTxt.addText2CSV('Bobina a aplanar', vRemark, pi_Separator => '. ');
+  END IF;
+
+  gloLogPrj.TraceOut('POREMARKS_COIL calculated: ' || vRemark, LOCATION);
+  RETURN vRemark;
+END L_getPORemark_Coil;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   initializePORemarks
+--
+-- DESCRIPTION: initializes PO Remarks (Orders observations) as defined in MESSE-891.
+-- This includes up to six remarks:
+--     - POREMARKS_HRORDER
+--     - POREMARKS_PLORDER
+--     - POREMARKS_MIXGRADES
+--     - POREMARKS_TRIES
+--     - POREMARKS_ENDUSE
+--     - POREMARKS_COIL
+--
+-- HISTORY:     aperez 2025-09-30 First creation
+--
+-- ===========================================================================
+PROCEDURE initializePORemarks(
+  pi_fa_nr      IN  FAU.FA_NR%TYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'initializePORemarks';
+  vFau      FAU%ROWTYPE;
+  vRemark   GLO_ATTACHMENT.ATTTEXT%TYPE;
+
+BEGIN
+  gloLogPrj.TraceIn ('FA_NR = [' || pi_fa_nr || ']',LOCATION);
+
+  IF pi_fa_nr IS NOT NULL THEN
+    -- Load FAU 
+    tabFAU.sel(pi_fa_nr, vFau);
+
+    -- PO remarks are not calculated for Rework orders that don't have
+    -- a reference client PO.
+    IF NOT (vFau.FA_TYP = entPolDefPrj.POTYPE_REWORK_TO_ORDER AND vFau.FA_NR = vFau.MasterPOID) THEN
+      -- Load Master POID (reference PO) if required
+      IF vFau.FA_NR <> vFau.MasterPOID THEN
+        vFau := kmpFauPrx.getMasterPO(vFau.MasterPOID);
+      END IF;
+
+      -- 1. HR and PL order remarks, both AUTO (calculated) and USER (empty)
+      vRemark := L_getPORemark_Order(vFau);
+      IF entFagPrx.hasPOStepType(vFau.MasterPOID, entAgStammdatenPrx.POSTEPTYPE_HR) THEN
+        gloAttachmentPrx.insertPoRemark(pi_fa_nr, POREMARKS_HRORDER_AUTO, vRemark);
+        gloAttachmentPrx.insertPoRemark(pi_fa_nr, POREMARKS_HRORDER_USER, '');
+      END IF;
+      IF entFagPrx.hasPOStepType(vFau.MasterPOID, entAgStammdatenPrx.POSTEPTYPE_PL) THEN
+        gloAttachmentPrx.insertPoRemark(pi_fa_nr, POREMARKS_PLORDER_AUTO, vRemark);
+        gloAttachmentPrx.insertPoRemark(pi_fa_nr, POREMARKS_PLORDER_USER, '');
+      END IF;
+
+      -- 2. Mix Grades: initialize to empty
+      vRemark := '';
+      gloAttachmentPrx.insertPoRemark(pi_fa_nr, POREMARKS_MIXGRADES, vRemark);
+      
+      -- 3. Trial
+      vRemark := L_getPORemark_Trial(vFau);
+      gloAttachmentPrx.insertPoRemark(pi_fa_nr, POREMARKS_TRIAL, vRemark);
+
+      -- 4. End Use
+      vRemark := L_getPORemark_EndUse(vFau);
+      gloAttachmentPrx.insertPoRemark(pi_fa_nr, POREMARKS_ENDUSE, vRemark);
+
+      -- 5. Coil
+      vRemark := L_getPORemark_Coil(vFau);
+      gloAttachmentPrx.insertPoRemark(pi_fa_nr, POREMARKS_COIL, vRemark);
+
+    ELSE
+      gloLogPrj.Dbg('Order Observations will not be initialized because FA_NR is a rework order without Master PO', LOCATION);
+    END IF;
+  ELSE
+    gloErr4Glo.raiseNotNullColumn('FA_NR');
+  END IF;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END initializePORemarks;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   getPORemark
+--
+-- DESCRIPTION: Retrieves a PO Remark from POREMARK_VD for the given FA_NR.
+--
+-- RETURN : the value assigned to that PO Remark and the given FA_NR.
+--
+-- HISTORY:     aperez 2025-10-07 First creation
+--
+-- ===========================================================================
+FUNCTION getPORemark(
+  pi_fa_nr          IN FAU.FA_NR%TYPE,
+  pi_remark_type    IN GLO_ATTACHMENT.ATTR1%TYPE
+)
+RETURN GLO_ATTACHMENT.ATTTEXT%TYPE
+IS
+  LOCATION    CONSTANT gloLog.typLocation := PACKNAME||'initializePORemarks';
+  vRemark     GLO_ATTACHMENT.ATTTEXT%TYPE;
+
+BEGIN
+  gloLogPrj.TraceIn ('FA_NR = [' || pi_fa_nr || ']; Remark type = [' || pi_remark_type || ']',LOCATION);
+
+  SELECT MAX(ATTTEXT) 
+  INTO vRemark
+  FROM POREMARK_VD
+  WHERE
+    FA_NR = pi_fa_nr
+    AND ATTR1 = pi_remark_type;
+
+  gloLogPrj.TraceOut ('Remark text = [' || vRemark || ']',LOCATION);
+
+  RETURN vRemark;
+END;
+
+-- ===========================================================================
+--
+-- FUNCTION:    isDummyOrder
+--
+-- DESCRIPTION: Returns TRUE if FAU.AUFTRAGSART = CA
+--
+-- ===========================================================================
+FUNCTION isDummyOrder (
+  pi_FA_NR           IN FAU.FA_NR%TYPE
+) RETURN BOOLEAN
+IS
+  vFAU              FAU%ROWTYPE;
+BEGIN
+
+  tabFAU.sel(pi_FA_NR, vFAU);
+
+  RETURN vFAU.AUFTRAGSART = gloDefPrx.DUMMY_ORDER;
+
+END isDummyOrder;
+
+-- ===========================================================================
+-- PROCEDURE:   closeUnusedDummyOrder
+--
+-- DESCRIPTION: If no coils/slabs are allocated to the dummy order then close it
+--
+-- USAGE:       Glo_HandlerList entry for
+--              ContextName = 'MatActionPES'
+--              HandlerType = 'postMatAction'
+--              Condition   = '{pio_MatActionCtx.Action} = gloDefPES.MATACTION_DEALLOCATE'
+--
+-- ===========================================================================
+PROCEDURE closeUnusedDummyOrder(
+  pio_MatActionCtx    IN OUT  kmpPES.typMatActionPESCtx
+)
+IS
+ LOCATION  CONSTANT gloLog.typLocation := PACKNAME ||'closeUnusedDummyOrder';
+ vHasAllocations   NUMBER;
+BEGIN
+  NULL;  
+
+  -- IF pio_MatActionCtx.EK.FA_NR IS NOT NULL AND isDummyOrder(pio_MatActionCtx.EK.FA_NR) THEN
+  --   --Check if there are any MATs still allocated to the order
+  --   SELECT CASE WHEN EXISTS (SELECT 1 FROM MAT WHERE FA_NR = pio_MatActionCtx.EK.FA_NR) THEN 1 ELSE 0 END
+  --   INTO vHasAllocations
+  --   FROM DUAL;
+
+  --   IF vHasAllocations = 1 THEN
+  --     gloLogPrj.trace(pio_MatActionCtx.EK.FA_NR || ' has allocated coils.', LOCATION);
+  --   ELSE
+  --     gloLogPrj.trace(pio_MatActionCtx.EK.FA_NR || ' has no allocated coils. Close', LOCATION);
+  --     kmpPOL.closePO (pio_MatActionCtx.EK.FA_NR, pio_MatActionCtx.EK);
+  --   END IF;
+  -- END IF;
+
+END closeUnusedDummyOrder;
+
+END kmpFauPrx;

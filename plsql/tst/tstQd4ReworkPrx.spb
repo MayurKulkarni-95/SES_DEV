@@ -1,0 +1,317 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: zhili $ $Date:: 2024-03-01 15:51:24 +0530 #$ $Revision: 3240 $
+tstQD4ReworkPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     tstQD4ReworkPrx
+--
+-- DESCRIPTION: quality decision for semi-finish
+--
+-- HISTORY:     zliu 2023-08-14 created
+--
+-- last update $Author: zhili $ $Date:: 2024-03-01 15:51:24 +0530 #$ $Revision: 3240 $
+--
+-- ===========================================================================
+-- local constants
+-- ---------------
+PACKNAME  CONSTANT gloLog.typLocation := 'tstQD4ReworkPrx.';
+-- local types
+-- -----------
+-- local variables
+-- ---------------
+
+-- ============================================================================
+--
+--  NAME:        beforeEach
+--
+--  DESCRIPTION: setup the environment before each tests
+--
+---- ============================================================================
+-- %beforeEach
+PROCEDURE beforeEach
+IS
+BEGIN
+  DBMS_OUTPUT.ENABLE(buffer_size => null);
+END;
+
+-- ============================================================================
+--
+-- PROCEDURE:   L_tstQualified
+--
+-- DESCRIPTION: Test finished quality decision
+--
+-- ============================================================================ 
+ PROCEDURE L_tstQualified (
+   pi_Mat        IN      MAT%ROWTYPE
+ )
+ IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_tstQualified';
+  vOld               XQD_RESULT_VD%ROWTYPE;
+  vNew               XQD_RESULT_VD%ROWTYPE;
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+  vFag               FAG%ROWTYPE;
+BEGIN
+  SELECT * INTO vOld
+    FROM XQD_RESULT_VD
+   WHERE ME_ID = pi_Mat.ME_ID;
+  vNew := vOld;
+  vNew.FLAG_QUALIFIED := 'Y';
+  vNew.REMARK := 'Qualified remark';
+  -- qualified the material
+  dlgQDViewPrx.updXQD_RESULT_VD(
+    pi_Old                 => vOld,
+    pi_New                 => vNew
+  );
+
+  -- check the AGTYP of material is pack
+  entMAT.sel(
+    pi_ME_Id           => pi_Mat.ME_ID,
+    pio_MatPrjRec      => vMatPrjRec
+  );
+
+  tabFAG.sel(vMatPrjRec.vMat.FA_NR, vMatPrjRec.vMat.AG_ID, vFag);
+  
+  ut.expect(vFag.AGTYP).to_equal('PL');
+  ut.expect(vMatPrjRec.vMat.KZGESPERRT).to_equal('N'); 
+  ut.expect(vMatPrjRec.vMat.DEFECTINFO).not_to_be_like('%'||kmpQMQDPrx.TYPE_WAIT4QD||'%'); 
+
+
+END L_tstQualified;
+
+-- ============================================================================
+--
+-- PROCEDURE:   L_reworkProduction
+--
+-- DESCRIPTION: Test rework production
+--
+-- ============================================================================ 
+ PROCEDURE L_reworkProduction (
+   pi_Mat        IN      MAT%ROWTYPE
+ )
+ IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_reworkProduction';
+  vProdReport        tlgPESxL2.TProdReportL22PES;
+  vOutputMatLocalId  MAT.BEZEICHNUNG%TYPE;
+  vProdOrder         TLGODXPOLPRJ.TProdOrderOD2POL;
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+BEGIN
+  vOutputMatLocalId := pi_Mat.BEZEICHNUNG;
+
+  vProdReport := tstDataGenPrx.getDefaultProdReport1to1(pi_Mat,'AS-CR-PCL1', vOutputMatLocalId);
+  vProdReport.OutputMat(1).ParameterList(vProdReport.OutputMat(1).ParameterList.COUNT + 1).ParameterName := 'WINDINGSENSEENTRY';
+  vProdReport.OutputMat(1).ParameterList(vProdReport.OutputMat(1).ParameterList.COUNT).ParameterValueString := 'T';
+  vProdReport.OutputMat(1).ParameterList(vProdReport.OutputMat(1).ParameterList.COUNT + 1).ParameterName := 'WINDINGSENSEEXIT';
+  vProdReport.OutputMat(1).ParameterList(vProdReport.OutputMat(1).ParameterList.COUNT).ParameterValueString := 'B';
+  vProdReport.OutputMat(1).CountOutputParameter := vProdReport.OutputMat(1).ParameterList.COUNT;
+  tstHlpL2PES.doProdReportL22PES(vProdReport);
+
+  entMat.selByName(vOutputMatLocalId, vMatPrjRec);
+
+  ut.expect(vMatPrjRec.vMat.P_STATUS).to_equal('PR');
+  ut.expect(vMatPrjRec.vMat.AG_ID).to_equal(2);
+
+  vProdReport := tstDataGenPrx.getDefaultProdReport1to1(pi_Mat,'SC-RP-INL1', vOutputMatLocalId);
+  vProdReport.OutputMat(1).ParameterList(vProdReport.OutputMat(1).ParameterList.COUNT + 1).ParameterName := 'WINDINGSENSEENTRY';
+  vProdReport.OutputMat(1).ParameterList(vProdReport.OutputMat(1).ParameterList.COUNT).ParameterValueString := 'T';
+  vProdReport.OutputMat(1).ParameterList(vProdReport.OutputMat(1).ParameterList.COUNT + 1).ParameterName := 'WINDINGSENSEEXIT';
+  vProdReport.OutputMat(1).ParameterList(vProdReport.OutputMat(1).ParameterList.COUNT).ParameterValueString := 'B';
+  vProdReport.OutputMat(1).CountOutputParameter := vProdReport.OutputMat(1).ParameterList.COUNT;
+  tstHlpL2PES.doProdReportL22PES(vProdReport);
+
+  entMat.selByName(vOutputMatLocalId, vMatPrjRec);
+
+  ut.expect(vMatPrjRec.vMat.P_STATUS).to_equal('PR');
+  ut.expect(vMatPrjRec.vMat.FA_NR).to_equal('KCA34201/001/010');
+
+END L_reworkProduction;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstFQD
+--
+-- DESCRIPTION: Test finished quality decision
+--
+-- ============================================================================
+PROCEDURE tstFQD
+IS
+  LOCATION CONSTANT     gloLog.typLocation := PACKNAME||'tstFQD';
+  
+  vPgId         PG.PG_ID%TYPE;
+
+  vFA_NR        FAU.FA_NR%TYPE := 'T_SO_600/10';
+  vWidth        NUMBER := 1400;
+  vThickness    NUMBER := 3;
+  vWeight       NUMBER := 14000;
+
+  vNumCoils     NUMBER := 2;
+
+  vHeatID       VARCHAR2(24);
+  vSlabID       VARCHAR2(24);
+  vCoilID       VARCHAR2(24);
+
+  vHeat         MAT%ROWTYPE;
+  vSlab         MAT%ROWTYPE;
+  vCoil         MAT%ROWTYPE;
+
+  vFA_NR_TGT    FAU.FA_NR%TYPE := 'T_SO_600/010/010';
+  vXHeat_L      tabXHEAT.typTabRow;
+BEGIN
+
+  --Load simple Schedule
+  vPgId := tstLineSeqDataToMesPrx.sndLineSeqDataToMES
+  (
+      pi_LineId => entAnlagePrx.LINE_SE_HR_HRM1,
+      pi_LineSequenceId => 'TST' || LPAD(PG_ID_SQ.NextVal, 6, '0'),
+      pi_NumTundishes => 1,
+      pi_HeatsPerTundish => 1,
+      pi_SlabsPerHeat => 3,
+      pi_Grades => '9051',
+      pi_widths => vWidth,
+      pi_Thicknesses => vThickness, 
+      pi_Weights => vWeight, 
+      pi_POIDs => vFA_NR
+  );
+
+  --Release Schedule
+  dlgSEMPrj.changeStatus4PGs(
+        pi_PgL         => TYPTOPLPGKEY(TYPROPLPGKEY(vPgId, 1)),
+        pi_PStatusNew  => entPG.P_STATUS_RELEASED,
+        pi_Remark      => 'TEST');            
+
+  -- Create Heat, Slab and Coil
+  SELECT * BULK COLLECT INTO vXHeat_L FROM XHEAT WHERE PG_ID = vPgId;
+  ut.expect(vXHeat_L.COUNT).to_equal(1);
+
+  vHeatID  := tstProductionPrx.getNextHeatId;
+
+  -- first coil
+  vSlabID  := tstProductionPrx.getNextSlabId;
+  vCoilID  := tstProductionPrx.getNextHRCoilId;
+  tstProductionPrx.manualHRCoilProduction
+  (
+    pi_HEAT_ID         => vHeatId
+   ,pi_SLAB_ID         => vSlabId
+   ,pi_COIL_ID         => vCoilId
+   ,pi_PLAN_SEQU_ID    => vXHeat_L(1).TUNDISHSEQID
+   ,pi_PLAN_HEAT_POS   => vXHeat_L(1).HEATPOSITION
+   ,pi_POIDTGT         => vFA_NR_TGT
+   ,pi_WIDTH           => vWidth
+   ,pi_THICKNESS       => vThickness
+   ,pi_WEIGHT          => vWeight
+   ,pi_LENGTH          => 28900
+  );
+
+  entMat.selByName(vSlabId, vSlab);
+  entMat.selByName(vCoilId, vCoil);
+
+  ut.expect(vSlab.typ).to_equal('BR'); 
+  ut.expect(vCoil.typ).to_equal('RG'); 
+  ut.expect(vCoil.KZGESPERRT).to_equal('Y'); 
+  ut.expect(vCoil.DEFECTINFO).to_be_like('%'||kmpQMQDPrx.TYPE_WAIT4QD||'%'); 
+
+  -- define rework
+
+  -- rework production
+
+  -- ROLLBACK;
+END tstFQD;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   tstPQD
+--
+-- DESCRIPTION: Description.
+--
+-- HISTORY:     zliu 2024-02-27 created
+--
+-- ===========================================================================
+PROCEDURE tstPQD 
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'tstPQD';
+  
+  vPgId         PG.PG_ID%TYPE;
+
+  vFA_NR        FAU.FA_NR%TYPE := 'KCA34201/1';
+  vWidth        NUMBER := 1400;
+  vThickness    NUMBER := 3;
+  vWeight       NUMBER := 14000;
+
+  vNumCoils     NUMBER := 2;
+
+  vHeatID       VARCHAR2(24);
+  vSlabID       VARCHAR2(24);
+  vCoilID       VARCHAR2(24);
+
+  vHeat         MAT%ROWTYPE;
+  vSlab         MAT%ROWTYPE;
+  vCoil         MAT%ROWTYPE;
+
+  vFA_NR_TGT    FAU.FA_NR%TYPE := 'KCA34201/001/010';
+  vXHeat_L      tabXHEAT.typTabRow;
+BEGIN
+  --Load simple Schedule
+  vPgId := tstLineSeqDataToMesPrx.sndLineSeqDataToMES
+  (
+      pi_LineId => entAnlagePrx.LINE_SE_HR_HRM1,
+      pi_LineSequenceId => 'TST' || LPAD(PG_ID_SQ.NextVal, 6, '0'),
+      pi_NumTundishes => 1,
+      pi_HeatsPerTundish => 1,
+      pi_SlabsPerHeat => 3,
+      pi_Grades => '9051',
+      pi_widths => vWidth,
+      pi_Thicknesses => vThickness, 
+      pi_Weights => vWeight, 
+      pi_POIDs => vFA_NR
+  );
+
+  --Release Schedule
+  dlgSEMPrj.changeStatus4PGs(
+        pi_PgL         => TYPTOPLPGKEY(TYPROPLPGKEY(vPgId, 1)),
+        pi_PStatusNew  => entPG.P_STATUS_RELEASED,
+        pi_Remark      => 'TEST');            
+
+  -- Create Heat, Slab and Coil
+  SELECT * BULK COLLECT INTO vXHeat_L FROM XHEAT WHERE PG_ID = vPgId;
+  ut.expect(vXHeat_L.COUNT).to_equal(1);
+
+  vHeatID  := tstProductionPrx.getNextHeatId;
+
+  -- first coil
+  vSlabID  := tstProductionPrx.getNextSlabId;
+  vCoilID  := tstProductionPrx.getNextHRCoilId;
+  tstProductionPrx.manualHRCoilProduction
+  (
+    pi_HEAT_ID         => vHeatId
+   ,pi_SLAB_ID         => vSlabId
+   ,pi_COIL_ID         => vCoilId
+   ,pi_PLAN_SEQU_ID    => vXHeat_L(1).TUNDISHSEQID
+   ,pi_PLAN_HEAT_POS   => vXHeat_L(1).HEATPOSITION
+   ,pi_POIDTGT         => vFA_NR_TGT
+   ,pi_WIDTH           => vWidth
+   ,pi_THICKNESS       => vThickness
+   ,pi_WEIGHT          => vWeight
+   ,pi_LENGTH          => 28900
+  );  
+ 
+  entMat.selByName(vHeatId, vHeat);
+  entMat.selByName(vSlabId, vSlab);
+  entMat.selByName(vCoilId, vCoil);
+
+  -- check the produced material is blocked by wait4QD
+  ut.expect(vHeat.typ).to_equal('S'); 
+  ut.expect(vSlab.typ).to_equal('BR'); 
+  ut.expect(vCoil.typ).to_equal('RG'); 
+  ut.expect(vCoil.KZGESPERRT).to_equal('Y'); 
+  ut.expect(vCoil.DEFECTINFO).to_be_like('%'||kmpQMQDPrx.TYPE_WAIT4QD||'%'); 
+
+  -- define rework
+
+  -- rework production
+
+  -- ROLLBACK;
+END tstPQD;
+
+-- =============================================================================
+END tstQD4ReworkPrx;

@@ -1,0 +1,746 @@
+create or replace PACKAGE BODY
+-- last update $Author: carlos $ $Date:: 2024-03-01 13:26:09 +0530 #$ $Revision: 3239 $
+tstQualityDecisionPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     tstQualityDecisionPrx
+--
+-- DESCRIPTION: quality decision for semi-finish
+--
+-- HISTORY:     zliu 2023-08-14 created
+--
+-- last update $Author: carlos $ $Date:: 2024-03-01 13:26:09 +0530 #$ $Revision: 3239 $
+--
+-- ===========================================================================
+-- local constants
+-- ---------------
+PACKNAME  CONSTANT gloLog.typLocation := 'tstQualityDecisionPrx.';
+-- local types
+-- -----------
+-- local variables
+-- ---------------
+
+-- ============================================================================
+--
+--  NAME:        beforeEach
+--
+--  DESCRIPTION: setup the environment before each tests
+--
+---- ============================================================================
+-- %beforeEach
+PROCEDURE beforeEach
+IS
+BEGIN
+  DBMS_OUTPUT.ENABLE(buffer_size => null);
+END;
+
+  -- qualified the material
+  -- dlgQDViewPrx.updXQD_RESULT_VD(
+  --   pi_Old                 IN  XQD_RESULT_VD%ROWTYPE,
+  --  ,pi_New                 IN  XQD_RESULT_VD%ROWTYPE
+  -- )
+-- ============================================================================
+--
+-- PROCEDURE:   L_tstQualified
+--
+-- DESCRIPTION: Test finished quality decision
+--
+-- ============================================================================ 
+ PROCEDURE L_tstQualified (
+   pi_Mat        IN      MAT%ROWTYPE
+ )
+ IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_tstQualified';
+  vOld               XQD_RESULT_VD%ROWTYPE;
+  vNew               XQD_RESULT_VD%ROWTYPE;
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+  vFag               FAG%ROWTYPE;
+BEGIN
+  SELECT * INTO vOld
+    FROM XQD_RESULT_VD
+   WHERE ME_ID = pi_Mat.ME_ID;
+  vNew := vOld;
+  vNew.FLAG_QUALIFIED := 'Y';
+  vNew.REMARK := 'Qualified remark';
+  -- qualified the material
+  dlgQDViewPrx.updXQD_RESULT_VD(
+    pi_Old                 => vOld,
+    pi_New                 => vNew
+  );
+
+  -- check the AGTYP of material is pack
+  entMAT.sel(
+    pi_ME_Id           => pi_Mat.ME_ID,
+    pio_MatPrjRec      => vMatPrjRec
+  );
+
+  tabFAG.sel(vMatPrjRec.vMat.FA_NR, vMatPrjRec.vMat.AG_ID, vFag);
+  
+  ut.expect(vFag.AGTYP).to_equal('PAC');
+  ut.expect(vMatPrjRec.vMat.KZGESPERRT).to_equal('N'); 
+  ut.expect(vMatPrjRec.vMat.DEFECTINFO).not_to_be_like('%'||kmpQMQDPrx.TYPE_WAIT4QD||'%'); 
+  
+  -- do qualified again, exception expected
+  SELECT * INTO vOld
+    FROM XQD_RESULT_VD
+   WHERE ME_ID = pi_Mat.ME_ID;
+  vNew := vOld;
+  vNew.FLAG_QUALIFIED := 'Y';
+  vNew.REMARK := 'Qualified remark';
+  -- qualified the material
+--  BEGIN
+--    dlgQDViewPrx.updXQD_RESULT_VD(
+--      pi_Old                 => vOld,
+--      pi_New                 => vNew
+--    );
+--  EXCEPTION
+--    WHEN gloErr4PRJMD.QualifiedInvalid THEN
+--      ut.expect(SQLCODE).to_equal(-20309);
+--  END;
+
+END L_tstQualified;
+
+-- ============================================================================
+--
+-- PROCEDURE:   L_tstDowngrade
+--
+-- DESCRIPTION: Test material downgrade
+--
+-- ============================================================================ 
+ PROCEDURE L_tstDowngrade (
+   pi_Mat        IN      MAT%ROWTYPE
+ )
+ IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_tstDowngrade';
+  vOld               XQD_RESULT_VD%ROWTYPE;
+  vNew               XQD_RESULT_VD%ROWTYPE;
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+  vMatFehler         MatFehler%ROWTYPE;
+  vDefectType        VLFehlerTyp.FehlerTyp%TYPE := 'SE_4DM2';
+  vEK                gloDefPrj.typEreigniskontextPrj;
+BEGIN
+
+  vEK.subsystem := 'TEST';
+
+  SELECT * INTO vOld
+    FROM XQD_RESULT_VD
+    WHERE ME_ID = pi_Mat.ME_ID;
+  vNew := vOld;
+
+    -- assign defect to the material
+  entMAT.sel(
+    pi_ME_Id           => pi_Mat.ME_ID,
+    pio_MatPrjRec      => vMatPrjRec
+  );
+  
+  tstHlpMatFehlerPES.createDefect(
+   pio_MatPrjRec => vMatPrjRec
+  ,pio_ECtx      => vEK
+  ,pi_DefectType => vDefectType
+  );
+
+  -- update defect to be suitable to downgrade
+  vMatFehler.ME_ID := vMatPrjRec.vMat.ME_ID;
+  vMatFehler.LFD_NR := entMatFehlerPES.getMaxLfd_Nr (vMatPrjRec.vMat.ME_ID);
+  entMatFehlerPES.sel (vMatFehler, TRUE);
+  vMatFehler.XFLAG_2ACHOICE := 'Y';
+  entMatFehlerPES.upd(vMatFehler);
+
+  -- check material allocated in PO
+  ut.expect(vMatPrjRec.vMat.AG_ID).to_be_not_null; 
+  ut.expect(vMatPrjRec.vMat.FA_NR).to_be_not_null;
+
+
+  vNew.REASON4NA_MAIN_NEW := vDefectType;
+  vNew.REMARK := 'Downgrade test remark';
+
+  -- downgrade the material
+  dlgQDViewPrx.updXQD_RESULT_VD(
+    pi_Old                 => vOld,
+    pi_New                 => vNew
+  );
+
+  entMAT.sel(
+    pi_ME_Id           => pi_Mat.ME_ID,
+    pio_MatPrjRec      => vMatPrjRec
+  );
+
+  -- check defect settled
+  ut.expect(vMatPrjRec.vMat.DEFECTINFO).not_to_be_like('%'||vDefectType||'%'); 
+
+  -- check material deallocated from PO
+  ut.expect(vMatPrjRec.vMat.AG_ID).to_be_null; 
+  ut.expect(vMatPrjRec.vMat.FA_NR).to_be_null;
+
+END L_tstDowngrade;
+
+-- ============================================================================
+--
+-- PROCEDURE:   L_tstDeallocate
+--
+-- DESCRIPTION: Test deallocation of material
+--
+-- ============================================================================ 
+ PROCEDURE L_tstDeallocate (
+   pi_Mat        IN      MAT%ROWTYPE
+ )
+ IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_tstQualified';
+  vOld               XQD_RESULT_VD%ROWTYPE;
+  vNew               XQD_RESULT_VD%ROWTYPE;
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+BEGIN
+  SELECT * INTO vOld
+    FROM XQD_RESULT_VD
+   WHERE ME_ID = pi_Mat.ME_ID;
+  vNew := vOld;
+  vNew.FLAG_DEALLOCATE := 'Y';
+  vNew.REMARK := 'Deallocate test remark';
+
+  entMAT.sel(
+    pi_ME_Id           => pi_Mat.ME_ID,
+    pio_MatPrjRec      => vMatPrjRec
+  );
+
+  -- check material allocated in PO
+  ut.expect(vMatPrjRec.vMat.AG_ID).to_be_not_null; 
+  ut.expect(vMatPrjRec.vMat.FA_NR).to_be_not_null;
+
+  -- deallocate the material
+  dlgQDViewPrx.updXQD_RESULT_VD(
+    pi_Old                 => vOld,
+    pi_New                 => vNew
+  );
+
+  entMAT.sel(
+    pi_ME_Id           => pi_Mat.ME_ID,
+    pio_MatPrjRec      => vMatPrjRec
+  );
+
+  -- check material deallocated from PO
+  ut.expect(vMatPrjRec.vMat.AG_ID).to_be_null; 
+  ut.expect(vMatPrjRec.vMat.FA_NR).to_be_null;
+
+  -- deallocate again, exception expected (mat not assigned to any PO)
+  SELECT * INTO vOld
+    FROM XQD_RESULT_VD
+   WHERE ME_ID = pi_Mat.ME_ID;
+  vNew := vOld;
+  vNew.FLAG_DEALLOCATE := 'Y';
+  vNew.REMARK := 'Deallocate test remark';
+
+  -- deallocate the material
+  BEGIN
+    dlgQDViewPrx.updXQD_RESULT_VD(
+      pi_Old                 => vOld,
+      pi_New                 => vNew
+    );
+
+  EXCEPTION
+    WHEN gloErr4PES.MatNichtAngebunden THEN
+      ut.expect(SQLCODE).to_equal(-20959);
+  END;
+
+END L_tstDeallocate;
+
+-- ============================================================================
+--
+-- PROCEDURE:   L_tstSurfaceInsp
+--
+-- DESCRIPTION: Test Surface Inspection of material
+--
+-- ============================================================================ 
+ PROCEDURE L_tstSurfaceInsp (
+   pi_Mat        IN      MAT%ROWTYPE
+ )
+ IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_tstSurfaceInsp';
+  vDimOld               XQD_DIMENSION_VD%ROWTYPE;
+  vDimNew               XQD_DIMENSION_VD%ROWTYPE;
+  vOtherOld             XQD_OTHERDATA_VD%ROWTYPE;
+  vOtherNew             XQD_OTHERDATA_VD%ROWTYPE;
+BEGIN
+
+  --surface aspect
+  -- check surface aspect inspection does not exist
+  ut.expect(kmpQMInspectionPesPrx.getILotValueChar(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'SURFACE_ASPECT')).to_be_null; 
+
+  SELECT * INTO vOtherOld
+    FROM XQD_OTHERDATA_VD
+   WHERE ME_ID = pi_Mat.ME_ID;
+  vOtherNew := vOtherOld;
+  vOtherNew.SURFACE_ASPECT := '3';
+
+  -- create surface aspect inspection
+  dlgQDViewPrx.updXQD_OTHERDATA_VD(
+    pi_Old                 => vOtherOld,
+    pi_New                 => vOtherNew
+  );
+
+  -- check surface aspect inspection result created
+  ut.expect(kmpQMInspectionPesPrx.getILotValueChar(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'SURFACE_ASPECT')).to_equal('3'); 
+
+  -- update surface aspect inspection
+  vOtherOld := vOtherNew;
+  vOtherNew.SURFACE_ASPECT := '2';
+
+  dlgQDViewPrx.updXQD_OTHERDATA_VD(
+    pi_Old                 => vOtherOld,
+    pi_New                 => vOtherNew
+  );
+
+  -- check surface aspect updated
+  ut.expect(kmpQMInspectionPesPrx.getILotValueChar(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'SURFACE_ASPECT')).to_equal('2'); 
+
+
+  --dimension 
+  -- check dimension inspection does not exist
+  ut.expect(kmpQMInspectionPesPrx.getILotValueNum(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'DISTANCE_INSP')).to_be_null; 
+  ut.expect(kmpQMInspectionPesPrx.getILotValueNum(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'THICKNESS_INSP')).to_be_null; 
+  ut.expect(kmpQMInspectionPesPrx.getILotValueNum(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'WIDTH_INSP')).to_be_null; 
+  ut.expect(kmpQMInspectionPesPrx.getILotValueNum(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'CROWN_LO')).to_be_null; 
+  ut.expect(kmpQMInspectionPesPrx.getILotValueNum(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'CROWN_LM')).to_be_null; 
+  ut.expect(kmpQMInspectionPesPrx.getILotValueChar(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'REMARK_INSP')).to_be_null; 
+
+  SELECT * INTO vDimOld
+    FROM XQD_DIMENSION_VD
+   WHERE ME_ID = pi_Mat.ME_ID;
+  vDimNew := vDimOld;
+  vDimNew.DISTANCE_INSP := 30;
+  vDimNew.THICKNESS_INSP := 10;
+  vDimNew.WIDTH_INSP := 1000;
+  vDimNew.CROWN_LO := 90;
+  vDimNew.CROWN_LM := 110;
+  vDimNew.REMARK_INSP := 'Test remark';          
+
+  -- create dimension inspection
+  dlgQDViewPrx.updXQD_DIMENSION_VD(
+    pi_Old                 => vDimOld,
+    pi_New                 => vDimNew
+  );
+
+  -- check dimension inspection results created
+  ut.expect(kmpQMInspectionPesPrx.getILotValueNum(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'DISTANCE_INSP')).to_equal(30); 
+  ut.expect(kmpQMInspectionPesPrx.getILotValueNum(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'THICKNESS_INSP')).to_equal(10); 
+  ut.expect(kmpQMInspectionPesPrx.getILotValueNum(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'WIDTH_INSP')).to_equal(1000); 
+  ut.expect(kmpQMInspectionPesPrx.getILotValueNum(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'CROWN_LO')).to_equal(90); 
+  ut.expect(kmpQMInspectionPesPrx.getILotValueNum(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'CROWN_LM')).to_equal(110);
+  ut.expect(kmpQMInspectionPesPrx.getILotValueChar(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'REMARK_INSP')).to_equal('Test remark'); 
+
+  -- update dimension inspection 
+  vDimOld := vDimNew;
+  vDimNew.DISTANCE_INSP := 40;
+  vDimNew.THICKNESS_INSP := 12;
+  vDimNew.WIDTH_INSP := 1200;
+  vDimNew.CROWN_LO := 100;
+  vDimNew.CROWN_LM := 120;
+  vDimNew.REMARK_INSP := 'New test remark';  
+
+  dlgQDViewPrx.updXQD_DIMENSION_VD(
+    pi_Old                 => vDimOld,
+    pi_New                 => vDimNew
+  );
+
+  -- check dimension inspection  updated
+  ut.expect(kmpQMInspectionPesPrx.getILotValueNum(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'DISTANCE_INSP')).to_equal(40); 
+  ut.expect(kmpQMInspectionPesPrx.getILotValueNum(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'THICKNESS_INSP')).to_equal(12); 
+  ut.expect(kmpQMInspectionPesPrx.getILotValueNum(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'WIDTH_INSP')).to_equal(1200); 
+  ut.expect(kmpQMInspectionPesPrx.getILotValueNum(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'CROWN_LO')).to_equal(100); 
+  ut.expect(kmpQMInspectionPesPrx.getILotValueNum(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'CROWN_LM')).to_equal(120); 
+  ut.expect(kmpQMInspectionPesPrx.getILotValueChar(kmpQMDefectTestModPrx.getIlotIdFromMat(pi_Mat.ME_ID), 'REMARK_INSP')).to_equal('New test remark');  
+
+
+END L_tstSurfaceInsp;
+-- ============================================================================
+--
+-- PROCEDURE:   tstFQD
+--
+-- DESCRIPTION: Test finished quality decision
+--
+-- ============================================================================
+PROCEDURE tstFQD
+IS
+  LOCATION CONSTANT     gloLog.typLocation := PACKNAME||'tstFQD';
+  
+  vPgId         PG.PG_ID%TYPE;
+
+  vFA_NR        FAU.FA_NR%TYPE := 'T_SO_600/10';
+  vWidth        NUMBER := 1400;
+  vThickness    NUMBER := 3;
+  vWeight       NUMBER := 14000;
+
+  vNumCoils     NUMBER := 2;
+
+  vHeatID       VARCHAR2(24);
+  vSlabID       VARCHAR2(24);
+  vCoilID       VARCHAR2(24);
+
+  vHeat         MAT%ROWTYPE;
+  vSlab         MAT%ROWTYPE;
+  vCoil         MAT%ROWTYPE;
+
+  vFA_NR_TGT    FAU.FA_NR%TYPE := 'T_SO_600/010/010';
+  vXHeat_L      tabXHEAT.typTabRow;
+BEGIN
+  --Load simple Schedule
+  vPgId := tstLineSeqDataToMesPrx.sndLineSeqDataToMES
+  (
+      pi_LineId => entAnlagePrx.LINE_SE_HR_HRM1,
+      pi_LineSequenceId => 'TST' || LPAD(PG_ID_SQ.NextVal, 6, '0'),
+      pi_NumTundishes => 1,
+      pi_HeatsPerTundish => 1,
+      pi_SlabsPerHeat => 3,
+      pi_Grades => '9051',
+      pi_widths => vWidth,
+      pi_Thicknesses => vThickness, 
+      pi_Weights => vWeight, 
+      pi_POIDs => vFA_NR
+  );
+
+  --Release Schedule
+  dlgSEMPrj.changeStatus4PGs(
+        pi_PgL         => TYPTOPLPGKEY(TYPROPLPGKEY(vPgId, 1)),
+        pi_PStatusNew  => entPG.P_STATUS_RELEASED,
+        pi_Remark      => 'TEST');            
+
+  -- Create Heat, Slab and Coil
+  SELECT * BULK COLLECT INTO vXHeat_L FROM XHEAT WHERE PG_ID = vPgId;
+  ut.expect(vXHeat_L.COUNT).to_equal(1);
+
+  vHeatID  := tstProductionPrx.getNextHeatId;
+
+  -- first coil
+  vSlabID  := tstProductionPrx.getNextSlabId;
+  vCoilID  := tstProductionPrx.getNextHRCoilId;
+  tstProductionPrx.manualHRCoilProduction
+  (
+    pi_HEAT_ID         => vHeatId
+   ,pi_SLAB_ID         => vSlabId
+   ,pi_COIL_ID         => vCoilId
+   ,pi_PLAN_SEQU_ID    => vXHeat_L(1).TUNDISHSEQID
+   ,pi_PLAN_HEAT_POS   => vXHeat_L(1).HEATPOSITION
+   ,pi_POIDTGT         => vFA_NR_TGT
+   ,pi_WIDTH           => vWidth
+   ,pi_THICKNESS       => vThickness
+   ,pi_WEIGHT          => vWeight
+   ,pi_LENGTH          => 28900
+  );
+
+  entMat.selByName(vSlabId, vSlab);
+  entMat.selByName(vCoilId, vCoil);
+
+  ut.expect(vSlab.typ).to_equal('BR'); 
+  ut.expect(vCoil.typ).to_equal('RG'); 
+  ut.expect(vCoil.KZGESPERRT).to_equal('Y'); 
+  ut.expect(vCoil.DEFECTINFO).to_be_like('%'||kmpQMQDPrx.TYPE_WAIT4QD||'%'); 
+
+  L_tstQualified(vCoil);
+
+ -- RETURN;
+ -- -- second coil
+ -- vSlabID  := tstProductionPrx.getNextSlabId;
+ -- vCoilID  := tstProductionPrx.getNextHRCoilId;
+ -- tstProductionPrx.manualHRCoilProduction
+ -- (
+ --   pi_HEAT_ID         => vHeatId
+ --  ,pi_SLAB_ID         => vSlabId
+ --  ,pi_COIL_ID         => vCoilId
+ --  ,pi_PLAN_SEQU_ID    => vXHeat_L(1).TUNDISHSEQID
+ --  ,pi_PLAN_HEAT_POS   => vXHeat_L(1).HEATPOSITION
+ --  ,pi_POIDTGT         => vFA_NR_TGT
+ --  ,pi_WIDTH           => vWidth
+ --  ,pi_THICKNESS       => vThickness
+ --  ,pi_WEIGHT          => vWeight
+ --  ,pi_LENGTH          => 28900
+ -- );
+
+  -- TODO check concession
+
+  -- third coil
+  vSlabID  := tstProductionPrx.getNextSlabId;
+  vCoilID  := tstProductionPrx.getNextHRCoilId;
+  tstProductionPrx.manualHRCoilProduction
+  (
+    pi_HEAT_ID         => vHeatId
+   ,pi_SLAB_ID         => vSlabId
+   ,pi_COIL_ID         => vCoilId
+   ,pi_PLAN_SEQU_ID    => vXHeat_L(1).TUNDISHSEQID
+   ,pi_PLAN_HEAT_POS   => vXHeat_L(1).HEATPOSITION
+   ,pi_POIDTGT         => vFA_NR_TGT
+   ,pi_WIDTH           => vWidth
+   ,pi_THICKNESS       => vThickness
+   ,pi_WEIGHT          => vWeight
+   ,pi_LENGTH          => 28900
+  );
+  
+  entMat.selByName(vSlabId, vSlab);
+  entMat.selByName(vCoilId, vCoil);
+
+  L_tstDowngrade(vCoil);
+
+  -- fourth coil
+  vSlabID  := tstProductionPrx.getNextSlabId;
+  vCoilID  := tstProductionPrx.getNextHRCoilId;
+  tstProductionPrx.manualHRCoilProduction
+  (
+    pi_HEAT_ID         => vHeatId
+   ,pi_SLAB_ID         => vSlabId
+   ,pi_COIL_ID         => vCoilId
+   ,pi_PLAN_SEQU_ID    => vXHeat_L(1).TUNDISHSEQID
+   ,pi_PLAN_HEAT_POS   => vXHeat_L(1).HEATPOSITION
+   ,pi_POIDTGT         => vFA_NR_TGT
+   ,pi_WIDTH           => vWidth
+   ,pi_THICKNESS       => vThickness
+   ,pi_WEIGHT          => vWeight
+   ,pi_LENGTH          => 28900
+  );
+
+  entMat.selByName(vSlabId, vSlab);
+  entMat.selByName(vCoilId, vCoil);
+  
+  L_tstDeallocate(vCoil);
+
+  -- fifth coil
+  vSlabID  := tstProductionPrx.getNextSlabId;
+  vCoilID  := tstProductionPrx.getNextHRCoilId;
+  tstProductionPrx.manualHRCoilProduction
+  (
+    pi_HEAT_ID         => vHeatId
+   ,pi_SLAB_ID         => vSlabId
+   ,pi_COIL_ID         => vCoilId
+   ,pi_PLAN_SEQU_ID    => vXHeat_L(1).TUNDISHSEQID
+   ,pi_PLAN_HEAT_POS   => vXHeat_L(1).HEATPOSITION
+   ,pi_POIDTGT         => vFA_NR_TGT
+   ,pi_WIDTH           => vWidth
+   ,pi_THICKNESS       => vThickness
+   ,pi_WEIGHT          => vWeight
+   ,pi_LENGTH          => 28900
+  );
+
+  entMat.selByName(vSlabId, vSlab);
+  entMat.selByName(vCoilId, vCoil);
+
+  L_tstSurfaceInsp(vCoil);
+
+  ROLLBACK;
+  RETURN;
+
+  FOR vHeat IN (SELECT * FROM XHEAT WHERE PG_ID = vPgId)  
+  LOOP
+
+    
+    tstProductionPrx.manualHRCoilProduction
+    (
+      pi_HEAT_ID          => vHeatId
+      ,pi_SLAB_ID         => vSlabId
+      ,pi_COIL_ID         => vCoilId
+      ,pi_PLAN_SEQU_ID    => vHeat.TUNDISHSEQID
+      ,pi_PLAN_HEAT_POS   => vHeat.HEATPOSITION
+      ,pi_POIDTGT         => vFA_NR
+      ,pi_WIDTH           => vWidth
+      ,pi_THICKNESS       => vThickness
+      ,pi_WEIGHT          => vWeight
+      ,pi_LENGTH          => 28900
+    );
+    
+    EXIT;
+  END LOOP;
+
+  entMat.selByName(vHeatId, vHeat);
+  entMat.selByName(vSlabId, vSlab);
+  entMat.selByName(vCoilId, vCoil);
+
+  -- check the produced material is blocked by wait4QD
+  ut.expect(vHeat.typ).to_equal('S'); 
+  ut.expect(vSlab.typ).to_equal('BR'); 
+  ut.expect(vCoil.typ).to_equal('RG'); 
+  ut.expect(vCoil.KZGESPERRT).to_equal('Y'); 
+  ut.expect(vCoil.DEFECTINFO).to_be_like('%'||kmpQMQDPrx.TYPE_WAIT4QD||'%'); 
+  
+
+  ROLLBACK;
+END tstFQD;
+-- ============================================================================
+--
+-- PROCEDURE:   tstReworkDefinition
+--
+-- DESCRIPTION: Test rework definition
+--
+-- ============================================================================
+PROCEDURE tstReworkDefinition
+IS
+  LOCATION CONSTANT     gloLog.typLocation := PACKNAME||'tstReworkDefinition';
+  
+  vPgId               PG.PG_ID%TYPE;
+    
+  vFA_NR              FAU.FA_NR%TYPE := 'T_SO_600/10';
+  vWidth              NUMBER := 1400;
+  vThickness          NUMBER := 3;
+  vWeight             NUMBER := 14000;
+    
+  vNumCoils           NUMBER := 2;
+    
+  vHeatID             VARCHAR2(24);
+  vSlabID             VARCHAR2(24);
+  vCoilID             VARCHAR2(24);
+    
+  vHeat               MAT%ROWTYPE;
+  vSlab               MAT%ROWTYPE;
+  vFAU                FAU%ROWTYPE;
+  vMatPrjRec          gloDefPrj.typMatPrjRec;
+    
+  vFA_NR_TGT          FAU.FA_NR%TYPE := 'T_SO_600/010/010';
+  vXHeat_L            tabXHEAT.typTabRow;
+
+  vReworkSetpOld      XQD_REWORK_VD%ROWTYPE := null;
+  vReworkSetpNew      XQD_REWORK_VD%ROWTYPE;
+
+  vNValue             POSTEPCHAR.NVALUE%TYPE;
+  vCValue             POSTEPCHAR.CVALUE%TYPE;
+  vEK                 gloDefPrj.typEreigniskontextPrj;
+BEGIN
+
+  vEK.subsystem := 'TEST';
+  --Load simple Schedule
+  vPgId := tstLineSeqDataToMesPrx.sndLineSeqDataToMES
+  (
+      pi_LineId => entAnlagePrx.LINE_SE_HR_HRM1,
+      pi_LineSequenceId => 'TST' || LPAD(PG_ID_SQ.NextVal, 6, '0'),
+      pi_NumTundishes => 1,
+      pi_HeatsPerTundish => 1,
+      pi_SlabsPerHeat => 3,
+      pi_Grades => '9051',
+      pi_widths => vWidth,
+      pi_Thicknesses => vThickness, 
+      pi_Weights => vWeight, 
+      pi_POIDs => vFA_NR
+  );
+
+  --Release Schedule
+  dlgSEMPrj.changeStatus4PGs(
+        pi_PgL         => TYPTOPLPGKEY(TYPROPLPGKEY(vPgId, 1)),
+        pi_PStatusNew  => entPG.P_STATUS_RELEASED,
+        pi_Remark      => 'TEST');            
+
+  -- Create Heat, Slab and Coil
+  SELECT * BULK COLLECT INTO vXHeat_L FROM XHEAT WHERE PG_ID = vPgId;
+  ut.expect(vXHeat_L.COUNT).to_equal(1);
+
+  vHeatID  := tstProductionPrx.getNextHeatId;
+
+  vSlabID  := tstProductionPrx.getNextSlabId;
+  vCoilID  := tstProductionPrx.getNextHRCoilId;
+--  vCoilID := SUBSTR(vCoilID, 1, LENGTH(vCoilID) -1 ) || '2';
+  tstProductionPrx.manualHRCoilProduction
+  (
+    pi_HEAT_ID         => vHeatId
+   ,pi_SLAB_ID         => vSlabId
+   ,pi_COIL_ID         => vCoilId
+   ,pi_PLAN_SEQU_ID    => vXHeat_L(1).TUNDISHSEQID
+   ,pi_PLAN_HEAT_POS   => vXHeat_L(1).HEATPOSITION
+   ,pi_POIDTGT         => vFA_NR_TGT
+   ,pi_WIDTH           => vWidth
+   ,pi_THICKNESS       => vThickness
+   ,pi_WEIGHT          => vWeight
+   ,pi_LENGTH          => 28900
+  );
+
+  -- assign defects to the material to be reworked 
+  entMAT.selByName( vCoilId, vMatPrjRec);
+  
+  tstHlpMatFehlerPES.createDefect(
+   pio_MatPrjRec => vMatPrjRec
+  ,pio_ECtx      => vEK
+  ,pi_DefectType => 'SE_4008'
+  );
+
+  tstHlpMatFehlerPES.createDefect(
+   pio_MatPrjRec => vMatPrjRec
+  ,pio_ECtx      => vEK
+  ,pi_DefectType => 'SE_4009'
+  );
+
+
+  -- check coil is not assigned to rework order
+  tabFAU.sel(vMatPrjRec.vMat.FA_NR, vFAU);
+  ut.expect(vFAU.FA_TYP).not_to_equal('NP'); 
+  
+  vReworkSetpNew.ME_ID := vMatPrjRec.vMAT.ME_ID;
+  vReworkSetpNew.ANLAGE := 'AS-CR-PCL1';
+  vReworkSetpNew.REWORK_CUT_HEAD := 20;
+  vReworkSetpNew.REWORK_CUT_CENTER := 10;
+  vReworkSetpNew.REWORK_REASON := 'Unblock';
+  vReworkSetpNew.REWORK_DEFECT := 'SE_4008';
+  vReworkSetpNew.REWORK_REMARK := 'Test remark';
+  vReworkSetpNew.ACTIONCODESET_REWORK := 'REWORK_REASONS';
+
+  --define rework first step
+  dlgQDViewPrx.updXQD_REWORK_VD(
+    pi_Old       =>  vReworkSetpOld,
+    pi_New       =>  vReworkSetpNew
+  );
+  
+  vReworkSetpNew := NULL;
+  vReworkSetpNew.ME_ID := vMatPrjRec.vMAT.ME_ID;
+  vReworkSetpNew.ANLAGE := 'SC-RP-INL1';
+  vReworkSetpNew.REWORK_CUT_HEAD := 15;
+  vReworkSetpNew.REWORK_CUT_TAIL := 30;
+  vReworkSetpNew.REWORK_REASON := 'Unblock';
+  vReworkSetpNew.REWORK_DEFECT := 'SE_4009';
+  vReworkSetpNew.REWORK_REMARK := 'Test remark 2';
+  vReworkSetpNew.ACTIONCODESET_REWORK := 'REWORK_REASONS';
+
+  --define rework second step
+  dlgQDViewPrx.updXQD_REWORK_VD(
+    pi_Old       =>  vReworkSetpOld,
+    pi_New       =>  vReworkSetpNew,
+    pi_isLast    =>  TRUE
+  );
+
+  entMAT.sel( vMatPrjRec.vMat.ME_ID, vMatPrjRec);
+
+  tabFAU.sel(vMatPrjRec.vMat.FA_NR, vFAU);
+
+  -- check coil is assigned to rework order
+  ut.expect(vFAU.FA_TYP).to_equal('NP'); 
+
+  SELECT * INTO vReworkSetpNew
+    FROM XQD_REWORK_VD
+   WHERE ME_ID = vMatPrjRec.vMAT.ME_ID
+   AND FA_NR = vMatPrjRec.vMAT.FA_NR
+   AND AG_ID = 1;
+
+  -- check poStepChars for first step
+  ut.expect(vReworkSetpNew.ME_ID).to_equal(vMatPrjRec.vMAT.ME_ID);
+  ut.expect(vReworkSetpNew.ANLAGE).to_equal('AS-CR-PCL1');
+  ut.expect(vReworkSetpNew.REWORK_CUT_HEAD).to_equal(20);
+  ut.expect(vReworkSetpNew.REWORK_CUT_CENTER).to_equal(10);
+  ut.expect(vReworkSetpNew.REWORK_CUT_TAIL).to_be_null;
+  ut.expect(vReworkSetpNew.REWORK_REASON).to_equal('Unblock');
+  ut.expect(vReworkSetpNew.REWORK_DEFECT).to_equal('SE_4008');
+  ut.expect(vReworkSetpNew.REWORK_REMARK).to_equal('Test remark');
+  ut.expect(vReworkSetpNew.ACTIONCODESET_REWORK).to_equal('REWORK_REASONS');
+
+  SELECT * INTO vReworkSetpNew
+    FROM XQD_REWORK_VD
+   WHERE ME_ID = vMatPrjRec.vMAT.ME_ID
+   AND FA_NR = vMatPrjRec.vMAT.FA_NR
+   AND AG_ID = 2;
+
+  -- check poStepChars for second step
+  ut.expect(vReworkSetpNew.ME_ID).to_equal(vMatPrjRec.vMAT.ME_ID);
+  ut.expect(vReworkSetpNew.ANLAGE).to_equal('SC-RP-INL1');
+  ut.expect(vReworkSetpNew.REWORK_CUT_HEAD).to_equal(15);
+  ut.expect(vReworkSetpNew.REWORK_CUT_CENTER).to_be_null;
+  ut.expect(vReworkSetpNew.REWORK_CUT_TAIL).to_equal(30);
+  ut.expect(vReworkSetpNew.REWORK_REASON).to_equal('Unblock');
+  ut.expect(vReworkSetpNew.REWORK_DEFECT).to_equal('SE_4009');
+  ut.expect(vReworkSetpNew.REWORK_REMARK).to_equal('Test remark 2');
+  ut.expect(vReworkSetpNew.ACTIONCODESET_REWORK).to_equal('REWORK_REASONS');  
+
+  ROLLBACK;
+END tstReworkDefinition;
+-- =============================================================================
+END tstQualityDecisionPrx;

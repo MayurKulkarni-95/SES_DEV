@@ -1,0 +1,519 @@
+create or replace PACKAGE BODY
+-- last update $Author: vishal.panwar $ $Date:: 2025-10-15 11:12:51 +0530 #$ $Revision: 29122 $
+kmpPRINTERGenPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2018 PSI Metals
+--
+-- PACKAGE:     kmpPRINTERGenPrx
+--
+-- DESCRIPTION: sending of telegramms for interface PRINTER.
+--
+-- HISTORY:     Generated with version 5.24.1-metals Sat Aug 24 10:13:17 BST 2024
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+PACKNAME     CONSTANT gloLog.typLocation := 'kmpPRINTERGenPrx.';
+
+-- local types
+-- ---------------
+--SUBTYPE typTlgData IS gloTlg.typTlgData;      -- force short payload (string)
+--SUBTYPE typTlgData IS tc_csvBuf2.TBuffer;     -- force large payload (CLOB)
+SUBTYPE typTlgData IS tlgPRINTERPrx.vgBuf_%TYPE; -- dynamic detection via tlg-Pkg
+
+-- local variables
+-- ---------------
+vgSender CONSTANT gloTlg.typSender := 'PSI_PRINTER_GEN';
+vgReceiver CONSTANT VARCHAR2(10) := SUBSTR('PRINTER', 1, 10);
+
+TYPE vcTable IS TABLE OF VARCHAR2(500);
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendMsg
+--
+-- DESCRIPTION: enqueue a message in the target queue (short payload version)
+--
+-- HISTORY:     Generated on Sat Aug 24 10:13:17 BST 2024
+--
+-- @param pi_tlgId   ID of the message
+-- @param pi_tlgdata content of the message
+-- @param pi_attr1   content for ATTR1 column in TCQ-table  (optional)
+-- @param pi_attr2   content for ATTR2 column in TCQ-table  (optional)
+-- @param pi_attr3   content for ATTR3 column in TCQ-table  (optional)
+--
+-- ===========================================================================
+PROCEDURE L_sendMsg(pi_tlgId    IN gloTlg.typTlgType,
+                    pi_tlgdata  IN gloTlg.typTlgData,
+                    pi_attr1    IN VARCHAR2 := NULL,
+                    pi_attr2    IN VARCHAR2 := NULL,
+                    pi_attr3    IN VARCHAR2 := NULL,
+                    pi_Receiver IN VARCHAR2 := NULL
+) IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_sendMsgShort';
+
+  vReceiver VARCHAR2(10) := NVL(pi_Receiver, vgReceiver);
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  gloTlgDispSend.dispatch(pi_TlgId
+                         ,pi_TlgData
+                         ,vgSender
+                         ,vReceiver
+                         ,pi_Attr1
+                         ,pi_Attr2
+                         ,pi_Attr3
+                         );
+  gloLogPrj.Detail ('Tlg ' || pi_TlgId || ' was sent', LOCATION);
+  gloLogPrj.TraceOut ('',LOCATION);
+END L_sendMsg;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendMsg
+--
+-- DESCRIPTION: enqueue a message in the target queue (large payload version)
+--
+-- HISTORY:     Generated on Sat Aug 24 10:13:17 BST 2024
+--
+-- @param pi_tlgId   ID of the message
+-- @param pi_tlgdata content of the message
+-- @param pi_attr1   content for ATTR1 column in TCQ-table  (optional)
+-- @param pi_attr2   content for ATTR2 column in TCQ-table  (optional)
+-- @param pi_attr3   content for ATTR3 column in TCQ-table  (optional)
+--
+-- ===========================================================================
+PROCEDURE L_sendMsg(pi_tlgId    IN gloTlg.typTlgType,
+                    pi_tlgdata  IN tc_csvBuf2.TBuffer,
+                    pi_attr1    IN VARCHAR2 := NULL,
+                    pi_attr2    IN VARCHAR2 := NULL,
+                    pi_attr3    IN VARCHAR2 := NULL,
+                    pi_Receiver IN VARCHAR2 := NULL
+) IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_sendMsgLarge';
+
+  vReceiver VARCHAR2(10) := NVL(pi_Receiver, vgReceiver);
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  gloTlgDispSend.dispatchClob(pi_TlgId
+                             ,pi_TlgData
+                             ,vgSender
+                             ,vReceiver
+                             ,SUBSTR(pi_Attr1
+                             ,pi_Attr2
+                             ,pi_Attr3)
+                             );
+  gloLogPrj.Detail ('Tlg ' || pi_TlgId || ' was sent', LOCATION);
+  gloLogPrj.TraceOut ('',LOCATION);
+END L_sendMsg;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getCommaSeparatedValue
+--
+-- DESCRIPTION: Return value as comma separated
+--
+-- ===========================================================================
+FUNCTION L_getCommaSeparatedValue(
+  pi_value IN        VARCHAR2
+) RETURN VARCHAR2 IS
+BEGIN
+  RETURN REPLACE(pi_value,'.',',');
+END L_getCommaSeparatedValue;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getHRCoilData
+--
+-- DESCRIPTION: Return table of label data for Hot Roll Coil
+--
+-- HISTORY:     vp  15-09-2025, Need to chage TP_XXX parameters for CP_XXX
+--
+-- ===========================================================================
+PROCEDURE L_getCommonLines(
+  pi_MAT IN        MAT%ROWTYPE,
+  pi_FAU IN        FAU%ROWTYPE,
+  pio_Lines IN OUT vcTable
+)
+IS
+  PRODUCER                CONSTANT VARCHAR2(50 CHAR)  := 'ArcelorMittal Sestao';
+  COUNTRY_SUPPLIER_SUFFIX CONSTANT VARCHAR2(20 CHAR)  := '       Made in Spain';
+  COUNTRY_CODE_SPAIN      CONSTANT VARCHAR2(2 CHAR)   := 'ES';
+  vSalesOrder             TAP.ORDERID%TYPE;
+  vSalesOrderItem         TAP.ORDERITEMID%TYPE;
+  vCustomerOrder          POCHAR.CVALUE%TYPE;
+  vProducer               VARCHAR2(50 CHAR);
+  vCountrySuffix          VARCHAR2(20 CHAR);
+  vSpringEffect           VARCHAR2(1 CHAR);
+  vFAG                    FAG%ROWTYPE;
+  vERP_CUSTOMERForSoldTo  ERP_CUSTOMER%ROWTYPE;
+  vERP_CUSTOMERForShipTo  ERP_CUSTOMER%ROWTYPE;
+  vCustNoForSoldTo        ERP_CUSTOMER.CUSTNO%TYPE;
+  vCustNoForShipTo        ERP_CUSTOMER.CUSTNO%TYPE;
+BEGIN
+  kmpFauPrx.getLeverageOrderNumberAndItem(pi_po => pi_FAU.FA_NR,
+                                       po_number => vCustomerOrder,
+                                       po_item => vSalesOrderItem);
+
+  kmpFauPrx.getSalesOrderNumberAndItem(pi_po => pi_FAU.FA_NR,
+                                       po_number => vSalesOrder,
+                                       po_item => vSalesOrderItem);
+  vSalesOrderItem := TRIM(TO_CHAR(LTRIM(vSalesOrderItem,0),'000'));
+
+  vCustNoForSoldTo  :=  pi_FAU.KUNDENNR;  --kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'CP_SOLDTOPARTYCDD');
+  tabERP_CUSTOMER.sel(vCustNoForSoldTo, vERP_CUSTOMERForSoldTo,FALSE,FALSE);
+
+  vCustNoForShipTo  :=  NVL(kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'CP_SHIPTOPARTYCDD'), 
+                            kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'TP_SHIPTOPARTYCDD'));   --MESSE-811
+  tabERP_CUSTOMER.sel(vCustNoForShipTo, vERP_CUSTOMERForShipTo,FALSE,FALSE);  
+  
+  IF NVL(vERP_CUSTOMERForShipTo.COUNTRYCODE,COUNTRY_CODE_SPAIN) != COUNTRY_CODE_SPAIN THEN
+    vCountrySuffix := COUNTRY_SUPPLIER_SUFFIX;
+  END IF;
+  vProducer := PRODUCER||vCountrySuffix;
+
+  -- Get the FAG record
+  FOR vAG IN (SELECT * 
+                FROM FAG
+               WHERE FAG.FA_NR =  pi_FAU.FA_NR
+                    AND FAG.AG_ID = pi_MAT.AG_ID)
+  LOOP
+    vFAG := vAG;
+  END LOOP;
+
+  vSpringEffect := kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'NIVEL_EFECTO_MUELLE');
+  IF vFAG.AGTYP IN (ENTAGSTAMMDATENPRX.POSTEPTYPE_PL, ENTAGSTAMMDATENPRX.POSTEPTYPE_REP) THEN
+    CASE vSpringEffect
+      WHEN 'B' THEN vSpringEffect := 'A';
+      WHEN 'C' THEN vSpringEffect := 'B';
+      WHEN NULL THEN vSpringEffect := 'C';
+      ELSE NULL;
+    END CASE;
+  END IF;
+
+  pio_Lines(1)  := SUBSTR(kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'SOLDTO'), 1,20);
+  pio_Lines(2)  := SUBSTR(vERP_CUSTOMERForSoldTo.ADDRSTREET, 1,20);
+  pio_Lines(3)  := vERP_CUSTOMERForSoldTo.ZIPCODE||'-'||vERP_CUSTOMERForSoldTo.CITY;
+  pio_Lines(4)  := kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'DENDOMFS');
+  pio_Lines(5)  := vCustomerOrder;
+  pio_Lines(6)  := 'K'||vCustomerOrder;
+  pio_Lines(7)  := vSalesOrder||'-'||vSalesOrderItem;
+  pio_Lines(8)  := 'P'||vSalesOrder||vSalesOrderItem;
+  pio_Lines(9)  := pi_MAT.XCOMMERCIALWEIGHT;
+  pio_Lines(10) := 'Q'||  pi_MAT.XCOMMERCIALWEIGHT;
+  pio_Lines(11) := entMatPrx.getQuality(pi_MAT.ME_ID);
+  pio_Lines(12) := L_getCommaSeparatedValue(pi_MAT.DICKE);
+  pio_Lines(13) := pi_MAT.BREITE;
+  
+  pio_Lines(14) := TO_CHAR(entMatPrx.getLabelDate(pi_MAT),'DD/MM/YY');
+  pio_Lines(15) := vSalesOrder||vSalesOrderItem;
+  pio_Lines(16) := pi_MAT.BEZEICHNUNG;
+  pio_Lines(17) := 'S'||pi_MAT.BEZEICHNUNG;
+  pio_Lines(18) := pi_MAT.HEATNO;
+  pio_Lines(19) := 'H'||pi_MAT.HEATNO;
+
+  pio_Lines(27) := NVL(kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'CP_PACKCD'),
+                       kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'TP_PACKCD'));    --MESSE-811
+
+  IF pi_MAT.ERPMATERIALNR = gloDefPrx.HR_MATERIAL THEN
+    pio_Lines(26) := vProducer;
+    pio_Lines(28) := vSpringEffect;
+  ELSIF pi_MAT.ERPMATERIALNR = gloDefPrx.PICKLED_MATERIAL THEN
+    pio_Lines(30) := vProducer;
+    pio_Lines(31) := vSpringEffect;
+  END IF;
+
+END L_getCommonLines;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getHRCoilData
+--
+-- DESCRIPTION: Return table of label data for Hot Roll Coil
+--
+--HISTORY:    vp   15-09-2025, Need to chage TP_XXX parameters for CP_XXX
+--
+-- ===========================================================================
+FUNCTION L_getHRCoilData(
+  pi_MAT IN        MAT%ROWTYPE,
+  pi_FAU IN        FAU%ROWTYPE
+) RETURN vcTable
+IS
+  vLines                  vcTable := vcTable();
+  vCustNoForShipTo        ERP_CUSTOMER.CUSTNO%TYPE;
+  vERP_CUSTOMERForShipTo  ERP_CUSTOMER%ROWTYPE;
+BEGIN
+  vCustNoForShipTo  :=  NVL(kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'CP_SHIPTOPARTYCDD'), 
+                            kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'TP_SHIPTOPARTYCDD'));   --MESSE-811
+  tabERP_CUSTOMER.sel(vCustNoForShipTo, vERP_CUSTOMERForShipTo,FALSE,FALSE);
+  
+  vLines.EXTEND(28);
+  L_getCommonLines(pi_MAT,pi_FAU,vLines);  
+   
+  vLines(20) := NULL;
+  vLines(21) := NULL;
+  vLines(22) := vERP_CUSTOMERForShipTo.ZIPCODE||'-'||vERP_CUSTOMERForShipTo.CITY;
+  vLines(23) := SUBSTR(kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'SHIPTO'),1,20);
+  vLines(24) := NULL;
+  vLines(25) := NULL;
+
+  RETURN vLines;
+
+END L_getHRCoilData;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getPKLCoilData
+--
+-- DESCRIPTION: Return table of label data for Pickled Coil
+--HISTORY:      vp   15-09-2025, Need to chage TP_XXX parameters for CP_XXX
+--
+-- ===========================================================================
+FUNCTION L_getPKLCoilData(
+  pi_MAT IN        MAT%ROWTYPE,
+  pi_FAU IN        FAU%ROWTYPE
+) RETURN vcTable
+IS
+  vLines                  vcTable := vcTable();
+  vCustNoForShipTo        ERP_CUSTOMER.CUSTNO%TYPE;
+  vERP_CUSTOMERForShipTo  ERP_CUSTOMER%ROWTYPE; 
+BEGIN
+  vCustNoForShipTo  :=  NVL(kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'CP_SHIPTOPARTYCDD'), 
+                            kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'TP_SHIPTOPARTYCDD'));    --MESSE-811
+  tabERP_CUSTOMER.sel(vCustNoForShipTo, vERP_CUSTOMERForShipTo,FALSE,FALSE);  
+
+  vLines.EXTEND(31);
+  L_getCommonLines(pi_MAT,pi_FAU,vLines);
+
+  vLines(20) := pi_MAT.XCOMMERCIALWEIGHT;
+  vLines(21) := pi_MAT.GEWBRUTTO;
+  vLines(22) := pi_MAT.LAENGE/1000;
+  vLines(23) := pi_MAT.INNENDM;
+  vLines(24) := pi_MAT.DIAGONALE;
+  vLines(25) := SUBSTR(kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'SHIPTO'),1,20);
+  vLines(26) := vERP_CUSTOMERForShipTo.ZIPCODE||'-'||vERP_CUSTOMERForShipTo.CITY;
+
+  vLines(28) := NULL;
+  vLines(29) := NULL;
+
+  RETURN vLines;
+
+END L_getPKLCoilData;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_reduceDataForPKLInternal
+--
+-- DESCRIPTION: Prepare limited data for internal usage
+--
+-- ===========================================================================
+PROCEDURE L_reduceDataForPKLInternal(
+  pio_Lines IN OUT vcTable
+)
+IS
+BEGIN
+  pio_Lines(1)  := NULL;
+  pio_Lines(2)  := NULL;
+  pio_Lines(3)  := NULL;
+  pio_Lines(4)  := NULL;
+  pio_Lines(5)  := NULL;
+  pio_Lines(6)  := 'K';
+  pio_Lines(7)  := NULL;
+  pio_Lines(8)  := 'P';
+  pio_Lines(9)  := NULL;
+  pio_Lines(10) := 'Q';
+  pio_Lines(11) := NULL;
+
+  pio_Lines(15) := NULL;
+
+  pio_Lines(21) := NULL;
+
+  pio_Lines(25) := NULL;
+  pio_Lines(26) := NULL;
+
+  pio_Lines(28) := NULL;
+  pio_Lines(29) := NULL;  
+  
+END L_reduceDataForPKLInternal;
+-- ===========================================================================
+--
+-- PROCEDURE:   L_addLine
+--
+-- DESCRIPTION: Add line to message
+--
+-- ===========================================================================
+PROCEDURE L_addLine(
+  pio_Tlg   IN OUT   TlgPRINTERPrx.TLabelSnd,
+  pi_Line   IN     VARCHAR2
+)
+IS
+BEGIN
+
+  pio_Tlg.CountData := pio_Tlg.CountData + 1;
+  pio_Tlg.Data(pio_Tlg.CountData)  := pi_Line;
+
+END L_addLine;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendLabelSnd
+--
+-- DESCRIPTION: .
+--
+--
+--
+-- HISTORY:     Generated on Sat Aug 24 10:13:17 BST 2024
+--
+-- ===========================================================================
+PROCEDURE L_sendLabelSnd(
+  pi_msgbuf IN OUT gloIpcPRINTERPrx.typMesgBuf_GENTLG_PRINTER
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_sendLabelSnd';
+  vTlg      TlgPRINTERPrx.TLabelSnd;
+  vTlgData  typTlgData;
+  vTlgId    gloTlg.typTlgType;
+
+  vLines vcTable := vcTable();
+  vLabelFormat       VARCHAR2(20);
+  vMAT MAT%ROWTYPE;
+  vFAU FAU%ROWTYPE;
+BEGIN
+
+  gloLogPrj.TraceIn ('',LOCATION);
+  vTlgId := TlgPRINTERPrx.TLG_LabelSnd;
+
+  tabMAT.sel(pi_msgbuf.ME_ID, vMAT);
+
+  IF entMatPrx.isDeallocated(vMAT) = glo.FLAG_YES THEN
+    -- This shouldn't happen because it is already checked in dlgLabelPrintPrx
+    gloLogPrj.Dbg(COIL_DEALLOCATED_ERR);
+    RETURN;
+  END IF;
+  
+  -- Load FAU: if allocated to rework PO, load original PO (FAU.MASTERPOID)
+  vFAU := kmpFauPrx.getMasterPO(vMAT.FA_NR);
+  
+  vTlg.CountData  := 0;
+
+  IF vMAT.ERPMATERIALNR = gloDefPrx.HR_MATERIAL THEN
+  
+    vLines := L_getHRCoilData(vMAT,vFAU);
+    vTlg.FileName  := vMat.BEZEICHNUNG || '.txt';
+  
+  ELSIF vMAT.ERPMATERIALNR = gloDefPrx.PICKLED_MATERIAL THEN
+  
+    vLines := L_getPKLCoilData(vMAT,vFAU);
+
+    IF pi_msgbuf.EXTERNAL THEN
+      vTlg.FileName  := vMat.BEZEICHNUNG || '_Externa.txt';
+    ELSE
+      vTlg.FileName  := vMat.BEZEICHNUNG || '_Interna.txt';
+      L_reduceDataForPKLInternal(vLines);
+    END IF;
+
+  END IF;
+
+  vTlg.Queue := pi_msgbuf.QUEUE;
+
+  vLabelFormat := kmpLabelPrintPrx.getLabelFormat(vMat);
+
+  L_addLine(vTlg, 'FORMAT INPUT "{","}",CHR$(13)');
+  L_addLine(vTlg, 'LAYOUT RUN "c:' || vLabelFormat ||'.LAY"');
+  L_addLine(vTlg, 'INPUT ON');
+  FOR vI IN 1..vLines.COUNT LOOP
+    IF vI = 1 THEN
+      L_addLine(vTlg, '{' || vLines(vI));
+    ELSE
+      L_addLine(vTlg, vLines(vI));
+    END IF;
+  END LOOP;
+  L_addLine(vTlg, '}');
+  L_addLine(vTlg, 'PF ' || pi_msgbuf.NumberOfLabels);
+  L_addLine(vTlg, 'PRINT KEY ON');
+
+  vTlgData := TlgPRINTERPrx.serialize(vTlg);
+  L_sendMsg(vTlgId, vTlgData
+            -- ATTR1 - ATTR3 fill values like defined in project
+           );
+  gloLogPrj.TraceOut ('',LOCATION);
+END;
+
+-- ===========================================================================
+-- PROCEDURE:   dispatch
+--
+-- DESCRIPTION: handling of message dependig on pi_Code.
+--
+-- HISTORY:     Generated on Sat Aug 24 10:13:17 BST 2024
+--
+-- @param pi_Id         Unique number of this IPC
+-- @param pi_Code       IPC message code (name) of this IPC
+-- @param pi_Data       Data of this IPC
+-- @param pi_Sender     Name of the process which sent this IPC
+-- @param pi_Prio       Priority of the IPC
+-- @param pi_DtCreated  Date/time when the IPC was sent
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE dispatch(
+  pi_Ide IN INTEGER,
+  pi_Code IN gloIPC.typMesgCode,
+  pi_Data IN gloIPC.typMesgBuf,
+  pi_Sender IN gloIPC.typIPCName,
+  pi_Prio IN INTEGER,
+  pi_DTCreated IN DATE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'dispatch';
+  vMesgBuf  gloIpcPRINTERPrx.typMesgBuf_GENTLG_PRINTER;
+  vData     gloIPC.typMesgBuf := pi_Data;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  IF pi_Code = gloIpcPRINTERPrx.IPC_MESGCODE_GENTLG_PRINTER THEN
+    gloIpcPRINTERPrx.convMesgBuf_GENTLG_PRINTER(vData, vMesgBuf);
+    gloLogPrj.Detail ('called to generate Tlg  <' || vMesgBuf.TlgId || '>.');
+
+    IF vMesgBuf.TlgId = TlgPRINTERPrx.TLG_LabelSnd THEN
+      L_sendLabelSnd(vMesgBuf);
+    ELSE
+      gloErr4Glo.raiseTlgIdNotExist(vMesgBuf.TlgId);
+    END IF;
+  ELSE
+    gloErr4Glo.raiseUnknownMsgCode(pi_Code);
+  END IF;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   onError
+--
+-- DESCRIPTION: IPC-message error-handler for GENTLG_PRINTER.
+--
+--  %details%
+--
+-- @param pi_SQLCode    SQL-Error-Code wich occured in IPC-handling
+-- @param pi_ErrText    Error text derived from SQL-Error or exception
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE onError (
+  pi_SQLCode      IN      INTEGER,
+  pi_ErrText      IN      VARCHAR2)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'onError';
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END onError;
+
+END kmpPRINTERGenPrx;
+
+
+--

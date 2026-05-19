@@ -1,0 +1,783 @@
+CREATE OR REPLACE PACKAGE BODY kmpQMDefectTestModPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     kmpQMDefectTestModPrx
+--
+-- DESCRIPTION: Quality decision related Defect and Test modification
+--
+-- HISTORY:     zan 2024-01-23 created
+-- MESSE-1188   gs2025-09-10 updated add two new function getNValuePOStepLineCharFromMat 
+--                           and getCValuePOStepLineCharFromMat 
+-- MESSE-884    gs2025-10-07 updated add conditions function getPGNameFromMat for get
+--                           PGBEZEICHNUNG from PG table
+-- MESSE-884    gs2025-10-07 updated add new function getRPGNameFromMat for get
+--                           PGBEZEICHNUNG from PG table
+-- MESSE-884    gs2025-10-31 updated add new function getProgPickeldNOFromPgz and 
+--                           getProgRepaiedNOFromPgz for get POS from PGZ table
+--                           
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'kmpQMDefectTestModPrx.';
+
+
+-- ===========================================================================
+--
+--
+-- FUNCTION:    getDischargedShift
+--
+-- DESCRIPTION: get discharged shift from production journal
+--
+-- HISTORY:     zan 2024-01-23 created
+--
+-- @param pi_ME_ID  MAT.ME_ID
+
+-- @return   DATE
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getDischargedShift (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+RETURN OT_SHIFTTEXT.SHORTTEXT%TYPE
+IS
+  vShift OT_SHIFTTEXT.SHORTTEXT%TYPE;
+BEGIN
+  SELECT SHORTTEXT INTO vShift 
+  FROM OT_SHIFTTEXT SH, PRODUCTIONJOURNAL PJ
+  WHERE 1 = 1
+  AND PJ.SHIFTID = SH.SHID
+  AND PJ.ME_IDOUTPUT = pi_ME_ID 
+  AND PJ.PJTYPE = 'TREATMENT' 
+  AND SH.LNGCODE = NVL(gloenv.GETLNGCODE, 'en')
+  AND ROWNUM = 1 Order by PJ.PJID DESC;
+
+  return vShift;
+EXCEPTION 
+   WHEN no_data_found THEN 
+     RETURN NULL; 
+   WHEN others THEN 
+     RETURN NULL; 
+END getDischargedShift;
+
+-- ===========================================================================
+--
+--
+-- FUNCTION:    getDischargedTeam
+--
+-- DESCRIPTION: get discharged team from production journal
+--
+-- HISTORY:     zan 2024-01-23 created
+--
+-- @param pi_ME_ID  MAT.ME_ID
+
+-- @return   DATE
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getDischargedTeam (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+RETURN OT_Team.TeamName%TYPE
+IS
+  vMAT            MAT%ROWTYPE;
+  vProdDate       DATE;
+  vLine           OT_Team.LineId%TYPE;
+  vTeamId         OT_Team.TeamId%TYPE;
+  vTeamName       OT_Team.TeamName%TYPE;
+  vDtShiftStart   DATE;
+  vDtShiftEnd     DATE;
+  vShId          OT_LineShift.ShId%TYPE;
+BEGIN
+
+  tabMAT.sel(pi_ME_ID, vMAT);
+  vProdDate := entMatPrx.getProductionDate(pi_ME_ID);
+  vLine := CASE vMAT.ERPMATERIALNR 
+            WHEN 'HR-BL-6' THEN 'SE-HR-HRM1'
+            WHEN 'HR-PI-6' THEN 'SE-CR-PCL1'
+            END;
+
+  entShiftOT.getShift4LineTime(vLine, vProdDate, vTeamName, vTeamId, vDtShiftStart, vDtShiftEnd, vShId, FALSE);
+  
+  RETURN vTeamName; 
+END getDischargedTeam;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getShiftDuration
+--
+-- DESCRIPTION: get production related shift duration
+--
+-- HISTORY:     zan 2024-01-23 created
+--
+-- @param pi_ME_ID  MAT.ME_ID
+
+-- @return   During, e.g. 6:00-13:59
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getShiftDuration (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+RETURN VARCHAR2
+IS
+  vMAT            MAT%ROWTYPE;
+  vProdDate       DATE;
+  vLine           OT_Team.LineId%TYPE;
+  vTeamId         OT_Team.TeamId%TYPE;
+  vTeamName       OT_Team.TeamName%TYPE;
+  vDtShiftStart   DATE;
+  vDtShiftEnd     DATE;
+  vShId           OT_LineShift.ShId%TYPE;
+BEGIN
+
+  tabMAT.sel(pi_ME_ID, vMAT);
+  vProdDate := entMatPrx.getProductionDate(pi_ME_ID);
+  vLine := CASE vMAT.ERPMATERIALNR 
+            WHEN 'HR-BL-6' THEN 'SE-HR-HRM1'
+            WHEN 'HR-PI-6' THEN 'SE-CR-PCL1'
+            END;
+
+  entShiftOT.getShift4LineTime(vLine, vProdDate, vTeamName, vTeamId, vDtShiftStart, vDtShiftEnd, vShId, FALSE);
+
+  RETURN TO_CHAR(GLOTIMEPRJ.toLocalTimeZone(vDtShiftStart), 'HH24:MI:SS') || '-' || TO_CHAR(GLOTIMEPRJ.toLocalTimeZone(vDtShiftEnd), 'HH24:MI:SS');
+
+END getShiftDuration;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getInquiryNumber
+--
+-- DESCRIPTION: get related inquiry number
+--
+-- HISTORY:     zan 2024-01-23 created
+--
+-- @param pi_ME_ID  MAT.ME_ID
+
+-- @return   DDEMAND.ORDERIDATE
+--
+-- @throws none
+--
+-- ===========================================================================
+
+FUNCTION getInquiryNumber (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+RETURN VARCHAR2
+IS
+  vMat MAT%ROWTYPE;
+  vFau FAU%ROWTYPE;
+  vInqNo TAP.ORDERID%TYPE;
+  vProtocolA2C DEMANDITEMCHAR.CVALUE%TYPE;
+  vVersionA2C DEMANDITEMCHAR.CVALUE%TYPE;
+BEGIN
+  tabMat.sel( pi_ME_ID => pi_ME_ID,
+              po_Row   => vMat);
+  IF vMat.FA_NR IS NOT NULL 
+  THEN            
+    tabFau.sel(
+      pi_FA_NR   => vMat.FA_NR,
+      po_Row     => vFau);
+  ELSE
+    RETURN NULL;
+  END IF;
+  SElECT CVALUE INTO vProtocolA2C FROM DEMANDITEMCHAR WHERE CHARNAME = 'PROTOCOLOA2C' AND 
+  ORDERIDINT = vFau.AU_NR AND TAPVERSION = vFau.TAPVERSION;
+  SElECT CVALUE INTO vVersionA2C FROM DEMANDITEMCHAR WHERE CHARNAME = 'VERSIONA2C' AND 
+  ORDERIDINT = vFau.AU_NR AND TAPVERSION = vFau.TAPVERSION;
+  SELECT MAX(ORDERID) INTO vInqNo FROM TAP WHERE LINK4ARTICLE = vProtocolA2C||'-'||vVersionA2C;
+  RETURN vInqNo;
+
+END getInquiryNumber;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getIlotIdFromMat
+--
+-- DESCRIPTION: get related Inspection lot id
+-- HISTORY:     zan 2024-01-23 created
+--
+-- @param pi_ME_ID  MAT.ME_ID
+
+-- @return   INSPECTIONLOT.INSPECTIONLOTID
+--
+-- @throws none
+--
+-- ===========================================================================
+
+FUNCTION getIlotIdFromMat (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+RETURN INSPECTIONLOT.INSPECTIONLOTID%TYPE
+IS
+  vIlotID INSPECTIONLOT.INSPECTIONLOTID%TYPE;
+BEGIN
+  SELECT INSPECTIONLOTID INTO vILotID FROM MAT M, XMAT_QD QD,
+  SAMP_MAT,TESTINSTRUCTIONHEAD TIHEAD ,INSPECTIONLOT
+  WHERE 1=1
+  AND M.ME_ID = QD.ME_ID(+)
+  AND QD.INSP_SAMP_IDENT = SAMP_MAT.SAMP_IDENT(+)
+  AND SAMP_MAT.SAMPMATID = TIHEAD.SAMPMATID
+  AND INSPECTIONLOT.REFTYPE = 'TEST'
+  AND INSPECTIONLOT.REFKEY = TIHEAD.TESTINSTRUCTIONID
+  AND M.ME_ID = pi_ME_ID;
+  
+  RETURN vIlotID;
+EXCEPTION 
+   WHEN no_data_found THEN 
+     RETURN NULL; 
+   WHEN others THEN 
+     RETURN NULL; 
+END getIlotIdFromMat;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getIlotIdFromMatAndOperation
+--
+-- DESCRIPTION: get related Inspection lot id
+-- HISTORY:     calvarez 2024-05-08 created
+--
+-- @param pi_ME_ID    MAT.ME_ID
+-- @param pi_operNo   QMOPERATION.OPERATIONNUMBER
+
+-- @return   INSPECTIONLOT.INSPECTIONLOTID
+--
+-- @throws none
+--
+-- ===========================================================================
+
+FUNCTION getIlotIdFromMatAndOperation (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE,
+  pi_testClass    IN      QMOPERATION.TESTCLASS%TYPE
+)
+RETURN TYPTNUMBER
+IS
+  vtIlotID TYPTNUMBER;
+BEGIN
+
+  SELECT TL.INSPECTIONLOTID 
+  BULK COLLECT INTO vtIlotID 
+  FROM  QMTESTLOT TL, TESTINSTRUCTIONHEAD TH, QMOPERATION QMO
+  WHERE 1 = 1
+  AND TL.TESTINSTRUCTIONID = TH.TESTINSTRUCTIONID
+  AND TH.QMOPERATION = QMO.OPERATIONNUMBER
+  AND QMO.TESTCLASS = pi_testClass
+  AND TL.MATID = pi_ME_ID
+  AND TL.INSPECTIONLOTID = (SELECT MAX(TL2.INSPECTIONLOTID) 
+                              FROM QMTESTLOT TL2, TESTINSTRUCTIONHEAD TH2, SAMP_MAT SM
+                              WHERE TL2.TESTINSTRUCTIONID = TH2.TESTINSTRUCTIONID
+                              AND TH2.SAMPMATID = SM.SAMPMATID 
+                              AND TL2.MATID = pi_ME_ID 
+                              AND TH2.QMOPERATION = TH.QMOPERATION
+                              AND SM.SAMP_STATE <> 'INVALID')
+  AND TL.SYS_KZ = gloDef.SYS_KZ_AKTIV;
+
+  RETURN vtIlotID;
+
+END getIlotIdFromMatAndOperation;    
+
+-- ===========================================================================
+--
+-- FUNCTION:    getLastIlotIdFromMatAndOp
+--
+-- DESCRIPTION: get last Inspection lot id for a material and an operation
+-- HISTORY:     calvarez 2024-05-08 created
+--
+-- @param pi_ME_ID       MAT.ME_ID
+-- @param pi_testClass   QMOPERATION.TESTCLASS
+
+-- @return   INSPECTIONLOT.INSPECTIONLOTID
+--
+-- @throws none
+--
+-- ===========================================================================
+
+FUNCTION getLastIlotIdFromMatAndOp (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE,
+  pi_testClass    IN      QMOPERATION.TESTCLASS%TYPE
+)
+RETURN INSPECTIONLOT.INSPECTIONLOTID%TYPE
+IS
+  vIlotID INSPECTIONLOT.INSPECTIONLOTID%TYPE;
+BEGIN
+
+  SELECT MAX(TL.INSPECTIONLOTID) 
+   INTO vILotID 
+  FROM  QMTESTLOT TL, TESTINSTRUCTIONHEAD TH, QMOPERATION QMO
+  WHERE 1 = 1
+  AND TL.TESTINSTRUCTIONID = TH.TESTINSTRUCTIONID
+  AND TH.QMOPERATION = QMO.OPERATIONNUMBER
+  AND QMO.TESTCLASS = pi_testClass
+  AND TL.MATID = pi_ME_ID
+  AND TL.SYS_KZ = gloDef.SYS_KZ_AKTIV;
+
+  RETURN vIlotID;
+
+END getLastIlotIdFromMatAndOp;
+-- ===========================================================================
+--
+-- FUNCTION:    getPicklingLineFromMat
+--
+-- DESCRIPTION: get the pickling line name on which the coil will be 
+--              pickled/tension levelled or it has already been
+-- HISTORY:     zan 2024-01-23 created
+--
+-- @param pi_ME_ID  MAT.ME_ID
+
+-- @return   Anlage
+--
+-- @throws none
+--
+-- ===========================================================================
+
+FUNCTION getPicklingLineFromMat (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+RETURN VARCHAR2
+IS
+  vAnlage    VARCHAR2(15) := null;
+  vAnlageTxt VARCHAR2(30) := null;
+BEGIN
+
+  SELECT ANLAGE INTO vAnlage FROM PRODUCTIONJOURNAL WHERE ME_IDOUTPUT = pi_ME_ID AND AGTYP = 'PL'
+  AND PJTYPE = 'TREATMENT' AND ROWNUM = 1 
+  ORDER BY AENDDATUM DESC; 
+  vAnlageTxt := NVL(tabANLAGE.getDISPLAYTEXT (vAnlage, gloEnv.getLngCode), vAnlage);
+  RETURN vAnlageTxt;
+
+EXCEPTION
+   WHEN no_data_found 
+   THEN
+    SELECT FVP.ANLAGE INTO vAnlage
+      FROM FAG F, FAGVP FVP, 
+      (SELECT *
+        FROM TABLE(dlgMatPESprj.getAllPOStepsWithHistFromMg(pi_ME_ID, glo.FLAG_NO)) 
+      ) STEPS
+    WHERE STEPS.FA_NR = F.FA_NR
+      AND STEPS.AG_ID = F.AG_ID
+      AND FVP.FA_NR = F.FA_NR
+      AND FVP.AG_ID = F.AG_ID      
+      AND F.AGTYP IN ('PL', 'TL')
+      AND FVP.PRIO = NVL (F.PRIO, 0)
+      ORDER BY FVP.AG_ID
+      FETCH FIRST ROW ONLY;
+    
+    vAnlageTxt := NVL(tabANLAGE.getDISPLAYTEXT (vAnlage, gloEnv.getLngCode), vAnlage);
+    RETURN vAnlageTxt;
+
+END getPicklingLineFromMat;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    getPOCharFromMat
+--
+-- DESCRIPTION: get the PO char value from ME_ID
+-- HISTORY:     zan 2024-01-23 created
+--
+-- @param pi_ME_ID  MAT.ME_ID
+
+-- @return   Anlage
+--
+-- @throws none
+--
+-- ===========================================================================
+
+FUNCTION getPOCharFromMat (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE,
+  pi_Pochar_Name  IN      POCHAR.CHARNAME%TYPE
+)
+RETURN POCHAR.CVALUE%TYPE
+IS
+  vCvalue POCHAR.CVALUE%TYPE := null;
+BEGIN
+  
+  SELECT CVALUE INTO vCvalue FROM POCHAR WHERE CHARNAME = pi_Pochar_Name AND POCHAR.POID IN (
+    SELECT MASTERPOID FROM FAU WHERE FA_NR IN 
+    (SELECT FA_NR FROM MAT WHERE ME_ID = pi_ME_ID));
+  RETURN vCvalue;  
+EXCEPTION
+   WHEN no_data_found  
+   THEN 
+     RETURN NULL;
+
+END getPOCharFromMat;  
+-- ===========================================================================																			  
+--
+-- FUNCTION:    getPGNameFromMat
+--
+-- DESCRIPTION: get PG name  from ME_ID
+--
+-- HISTORY:     zan 2024-01-23 created
+--
+-- @param       pi_ME_ID  MAT.ME_ID,pi_Fa_type  FAU.FA_TYP
+--
+-- @return      PGBEZEICHNUNG%TYPE
+--
+-- @throws      none
+--
+-- ===========================================================================
+
+FUNCTION getPGNameFromMat (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+RETURN PG.PGBEZEICHNUNG%TYPE
+IS
+  vPgName PG.PGBEZEICHNUNG%TYPE := null;
+  vOrgMat MAT%ROWTYPE;
+BEGIN
+  tabMAT.sel(pi_ME_ID,vOrgMat);
+  SELECT PGBEZEICHNUNG INTO vPgName
+  FROM PG 
+  WHERE PG_ID IN (SELECT PG_ID 
+                  FROM PGZ  
+                  WHERE ME_ID in (SELECT ME_ID 
+                                  FROM MAT WHERE BEZEICHNUNG = vOrgMat.XHRCOILID) 
+				  AND P_STATUS IN ('A','E','F') AND PGZTYP ='M'   
+                  --AND FA_NR NOT LIKE '%TR%'
+				  )
+  AND ANLAGE IN (SELECT ANLAGE FROM AGTYP2ANLAGE WHERE AGTYP IN ('PL','TL','REP'))
+  AND ROWNUM = 1
+  ORDER BY AENDDATUM DESC;
+
+  RETURN vPgName;
+
+END getPGNameFromMat;
+
+-- ===========================================================================
+--
+-- FUNCTION:   getPlannedSOI
+--
+-- DESCRIPTION: get planned SOI.
+--
+-- HISTORY:     zliu 2024-04-17 created
+--
+-- @param pi_ME_ID   material internal ID
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getPlannedSOI (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+RETURN FAU.AU_NR%TYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getPlannedSOI';
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+  vMatPrjRecHr       gloDefPrj.typMatPrjRec;
+  vFau               FAU%ROWTYPE;
+BEGIN
+  entMat.sel(pi_ME_ID, vMatPrjRec);
+ 
+  -- get hot rolling coild ID from MG
+  FOR vi IN (SELECT ANC_ME_ID
+               FROM MATGEN_DB_ANCESTOR_VD
+              WHERE NODEIDChild = vMatPrjRec.vMat.MGNODEID
+                AND ANC_MESTAG = 'HR')
+  LOOP
+    vMatPrjRecHr.vMat.ME_ID := vi.ANC_ME_ID;
+    EXIT;
+  END LOOP;
+ 
+  IF vMatPrjRecHr.vMat.ME_ID IS NOT NULL THEN
+    FOR vj IN (SELECT PGZA.FA_NR_TGT FROM PG, PGZ, PGZA
+                WHERE PG.PG_ID = PGZ.PG_ID
+                  AND PGZ.PG_ID = PGZA.PG_ID
+                  AND PGZ.LFD_ZEILE = PGZA.LFD_ZEILE
+                  AND PGZ.LFD_ZEILE_SUB = PGZA.LFD_ZEILE_SUB
+                  AND PG.P_STATUS = entPG.P_STATUS_FINISHED
+                  AND PGZA.ME_ID  = vMatPrjRecHr.vMat.ME_ID)
+    LOOP
+      vFau.FA_NR := vj.FA_NR_TGT;
+      EXIT;
+    END LOOP;
+ 
+    IF vFau.FA_NR IS NOT NULL THEN
+      IF tabFau.exist(vFau.FA_NR) THEN
+        tabFau.sel(vFau.FA_NR, vFau);
+        RETURN vFau.AU_NR;
+      END IF;
+    END IF;
+  END IF;
+  RETURN NULL;
+END getPlannedSOI;
+
+-- ===========================================================================
+--
+-- FUNCTION:   getMatBemerkung
+--
+-- DESCRIPTION: get Mat Bemerkung for XQD_DIMENSION_VD.
+--
+-- HISTORY:     ds 2025-09-18 created JIRA MESSE-1412
+--
+-- @param pi_ME_ID   material internal ID
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getMatBemerkung (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+RETURN VARCHAR2
+IS
+  LOCATION         CONSTANT gloLog.typLocation := PACKNAME||'getMatBemerkung';
+  VERSCHROTTUNGMAT CONSTANT VARCHAR2(30)       := 'VerschrottungMat';
+  vMatPrjRec                                   MAT%ROWTYPE;
+  vMEBemerkung                                 MATEREIGNIS.BEMERKUNG%TYPE;
+  vNewBemerkung                                VARCHAR2(2000);
+BEGIN
+  tabMat.sel(pi_ME_ID, vMatPrjRec);
+  
+  vNewBemerkung := vMatPrjRec.BEMERKUNG;
+  
+  -- get Bemerkung from MATEREIGNIS
+  SELECT LISTAGG(ME.BEMERKUNG,'-') within Group(Order by ME.BEMERKUNG DESC) INTO vMEBemerkung
+  FROM MATEREIGNIS ME 
+  WHERE ME.ME_ID = pi_ME_ID 
+    AND ME.METYP = GLODEFPES.METYP_VERBRAUCH 
+    AND ME.SUBTYP = VERSCHROTTUNGMAT 
+    AND ME.KZVERBRAUCH = GLODEFPES.KZVERBRAUCH_VS;
+  IF vMEBemerkung IS NOT NULL AND vMatPrjRec.BEMERKUNG IS NOT NULL THEN
+    vNewBemerkung := vNewBemerkung||'-'||vMEBemerkung;
+  END IF;
+  
+  IF vMatPrjRec.BEMERKUNG IS NULL AND vMEBemerkung IS NOT NULL THEN
+    vNewBemerkung := vMEBemerkung;
+  END IF;  
+  
+  RETURN vNewBemerkung;
+	
+EXCEPTION
+   WHEN no_data_found
+   THEN
+     RETURN vNewBemerkung;  
+END getMatBemerkung;
+-- ===========================================================================
+--
+-- FUNCTION:    getCValuePOStepLineCharFromMat
+--
+-- DESCRIPTION: get the (cvalue) values from POSTEPLINECHAR using Mat reference
+--
+-- HISTORY:     Gokul 2025-09-11 MESSE-1188 created
+--
+-- @param       pi_ME_ID  MAT.ME_ID
+
+-- @return      posteplinechar.cvalue
+--
+-- @throws      none
+--
+-- ===========================================================================
+FUNCTION getcvalueposteplinecharfrommat (
+  pi_me_id               IN mat.me_id%TYPE,
+  pi_posteplinechar_name IN posteplinechar.charname%TYPE
+) 
+RETURN posteplinechar.cvalue%TYPE
+IS
+  vCvalue posteplinechar.cvalue%TYPE;
+  vMatPrjRec MAT%ROWTYPE;
+BEGIN
+  tabMat.sel(pi_ME_ID, vMatPrjRec);
+  SELECT cvalue
+  INTO vcvalue
+  FROM posteplinechar
+  WHERE charname = pi_posteplinechar_name
+    AND posteplinechar.poid IN (SELECT masterpoid FROM fau WHERE fa_nr = vMatPrjRec.fa_nr); 
+  
+  RETURN vCvalue;
+ 
+EXCEPTION
+  WHEN no_data_found  
+  THEN 
+    RETURN NULL;
+END getcvalueposteplinecharfrommat;
+-- ===========================================================================
+--
+-- FUNCTION:    getNValuePOStepLineCharFromMat
+--
+-- DESCRIPTION: get the (nvalue) values from POSTEPLINECHAR using Mat reference
+--
+-- HISTORY:     Gokul 2025-09-11 MESSE-1188 created
+--
+-- @param       pi_ME_ID  MAT.ME_ID
+
+-- @return      posteplinechar.nvalue
+--
+-- @throws      none
+--
+-- ===========================================================================
+FUNCTION getnvalueposteplinecharfrommat (
+  pi_me_id               IN mat.me_id%TYPE,
+  pi_posteplinechar_name IN posteplinechar.charname%TYPE
+) 
+RETURN posteplinechar.nvalue%TYPE 
+IS
+  vNvalue posteplinechar.nvalue%TYPE;
+  vMatPrjRec MAT%ROWTYPE;
+BEGIN
+  tabMat.sel(pi_ME_ID, vMatPrjRec);
+  SELECT nvalue
+  INTO vNvalue
+  FROM posteplinechar
+  WHERE charname = pi_posteplinechar_name
+    AND posteplinechar.poid IN (SELECT masterpoid FROM fau WHERE fa_nr = vMatPrjRec.fa_nr);
+
+  RETURN vNvalue;
+
+EXCEPTION
+  WHEN no_data_found  
+  THEN 
+    RETURN NULL;
+END getnvalueposteplinecharfrommat;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getNValuePOCharFromMat
+--
+-- DESCRIPTION: get the PO char Nvalue from ME_ID
+--
+-- HISTORY:     Gokul 2025-10-05 created
+--
+-- @param       pi_ME_ID  MAT.ME_ID , pi_Pochar_Name POCHAR.CHARNAME
+
+-- @return      POCHAR.NVALUE
+--
+-- @throws      none
+--
+-- ===========================================================================
+FUNCTION getNValuePOCharFromMat (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE,
+  pi_Pochar_Name  IN      POCHAR.CHARNAME%TYPE
+)
+RETURN POCHAR.NVALUE%TYPE
+IS
+  vNvalue POCHAR.NVALUE%TYPE;
+BEGIN
+  
+  SELECT NVALUE INTO vNvalue FROM POCHAR WHERE CHARNAME = pi_Pochar_Name AND POCHAR.POID IN (
+    SELECT MASTERPOID FROM FAU WHERE FA_NR IN 
+    (SELECT FA_NR FROM MAT WHERE ME_ID = pi_ME_ID));
+  RETURN vNvalue;  
+EXCEPTION
+   WHEN no_data_found  
+   THEN 
+     RETURN NULL;
+
+END getNValuePOCharFromMat;
+
+-- ===========================================================================																			  
+--
+-- FUNCTION:    getRPGNameFromMat
+--
+-- DESCRIPTION: get PG name  from ME_ID
+--
+-- HISTORY:     Gokul 2025-10-08 created MESSE-884
+--
+-- @param       pi_ME_ID  MAT.ME_ID,pi_FA_NR  FAU.FA_NR
+
+-- @return      PGBEZEICHNUNG%TYPE
+--
+-- @throws      none
+--
+-- ===========================================================================
+
+FUNCTION getRPGNameFromMat (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+RETURN PG.PGBEZEICHNUNG%TYPE
+IS
+  vPgName PG.PGBEZEICHNUNG%TYPE;
+BEGIN
+  SELECT PGBEZEICHNUNG INTO vPgName
+  FROM (SELECT PG.PGBEZEICHNUNG FROM PG
+  WHERE PG_ID IN (SELECT PGZ.PG_ID
+                  FROM PGZ
+				  JOIN FAU ON PGZ.FA_NR = FAU.FA_NR
+                  WHERE ME_ID = pi_ME_ID
+                  AND P_STATUS IN (ENTPGZ.P_STATUS_PROCESSING ,ENTPGZ.P_STATUS_FINISHED,ENTPGZ.P_STATUS_RELEASED)
+				  AND PGZTYP = ENTPGZ.PGZTYP_MATERIAL
+                  --AND FA_NR LIKE '%TR%'
+                  AND FAU.MASTERPOID LIKE '%H%'
+				  )
+  AND ANLAGE IN (SELECT ANLAGE FROM AGTYP2ANLAGE WHERE AGTYP IN (ENTANLAGEPRX.LINETYPE_PL,ENTANLAGEPRX.LINETYPE_TL,ENTANLAGEPRX.LINETYPE_REP))
+  ORDER BY AENDDATUM DESC)
+  WHERE ROWNUM = 1;
+
+  RETURN vPgName;
+EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+        RETURN NULL;  -- No matching PG found
+END getRPGNameFromMat;
+
+-- ===========================================================================																			  
+--
+-- FUNCTION:    getProgPickeldNOFromPgz
+--
+-- DESCRIPTION: get POS name  from PGZ
+--
+-- HISTORY:     Gokul 2025-10-31 created MESSE-884
+--
+-- @param       pi_ME_ID  MAT.ME_ID
+
+-- @return      PGZ.POS
+--
+-- @throws      none
+--
+-- ===========================================================================
+
+FUNCTION getProgPickeldNOFromPgz (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+RETURN NUMBER
+IS
+  vPgzPos NUMBER;
+BEGIN
+  SELECT max(POS) INTO vPgzPos 
+  FROM PGZ  
+  WHERE ME_ID in (pi_ME_ID);--(SELECT ME_ID FROM MAT WHERE BEZEICHNUNG =  vOrgMat.XHRCOILID);
+
+  RETURN vPgzPos;
+
+END getProgPickeldNOFromPgz;
+
+-- ===========================================================================																			  
+--
+-- FUNCTION:    getProgRepaiedNOFromPgz
+--
+-- DESCRIPTION: get POS name  from PGZ
+--
+-- HISTORY:     Gokul 2025-10-31 created MESSE-884
+--
+-- @param       pi_ME_ID  MAT.ME_ID
+
+-- @return      PGZ.POS
+--
+-- @throws      none
+--
+-- ===========================================================================
+
+FUNCTION getProgRepaiedNOFromPgz (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+RETURN NUMBER
+IS
+  vPgzPos NUMBER;
+BEGIN
+  select MAX(POS) INTO vPgzPos 
+  from PGZ JOIN FAU ON PGZ.FA_NR = FAU.FA_NR
+  where me_id in (pi_ME_ID) and PGZ.FA_NR LIKE '%TR%' and  FAU.MASTERPOID like 'H%';
+
+  RETURN vPgzPos;
+
+END getProgRepaiedNOFromPgz;
+
+-- ===========================================================================
+
+END kmpQMDefectTestModPrx;

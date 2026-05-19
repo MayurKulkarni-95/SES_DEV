@@ -1,0 +1,248 @@
+CREATE OR REPLACE PACKAGE BODY 
+-- last update $Author: zhanbo $ $Date:: 2024-05-10 19:27:48 +0530 #$ $Revision: 5477 $
+tlgSAPStoreForSndPrj AS 
+-- =========================================================================
+--
+-- Copyright (C) 2024 PSI Metals
+--
+-- PACKAGE:     tlgSAPStoreForSndPrj
+--
+-- DESCRIPTION: read data from SAPT_tables and 
+--              set to telegram structures sent to SAP.
+--
+-- GENERATING INFORMATION:
+--              workbook used: TlgSAPxPSI.xls
+--              workbook.module version: 1.1 2024-04-02
+--              Project: AMSESTP
+--              generating tools location:
+--              C:\Psi_prj\AMSETP\amlumbccode\branches\dev\projects\amfe-template\src\tlg\tdlSIBB.xla (V 10.9)
+--              C:\Psi_prj\AMSETP\amlumbccode\branches\dev\projects\amsestp\src\tlg\SIBB_tools\tamgenSIBB.properties
+--
+-- HISTORY:     zxu 2024-04-02 10:40:33 generated 
+--
+-- =========================================================================
+-- @NOWRAP
+-- local constants
+
+  PACKNAME  CONSTANT gloLog.typLocation := 'tlgSAPStoreForSndPrj.';
+
+-- =========================================================================
+-- 
+-- PROCEDURE:    storeCoilStatusSnd
+-- 
+-- DESCRIPTION:  store the data from SAPT_tables related to CoilStatusSnd
+--               to po_Tlg for CoilStatusSnd.
+-- 
+-- HISTORY:      generated
+-- 
+-- @param pi_ControlId  ERP_CONTROL ControlId of the message
+-- @param po_Tlg        message structure CoilStatusSnd
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE storeCoilStatusSnd( 
+  pi_ControlId IN  ERP_CONTROL.CONTROLID%TYPE 
+ ,po_Tlg       OUT NOCOPY tlgSAPxPSIPrj.TCoilStatusSnd
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'storeCoilStatusSnd';
+  vRowCoilStatusSnd SAPT_CoilStatusSnd%ROWTYPE;
+
+BEGIN
+  SELECT *  INTO vRowCoilStatusSnd
+    FROM SAPT_CoilStatusSnd
+   WHERE CONTROLID = pi_ControlId
+     AND ROWNUM   <= 1 ;
+
+  DECLARE -- load 
+  vRowHeader SAPT_Header%ROWTYPE;
+
+  BEGIN 
+    SELECT * INTO vRowHeader
+      FROM SAPT_Header
+     WHERE CONTROLID = pi_ControlId  ;
+
+        po_Tlg.Header.TLGNAME   :=         vRowHeader.TLGNAME;
+        po_Tlg.Header.TLGID   :=         vRowHeader.TLGID;
+        po_Tlg.Header.DATESEND   :=         vRowHeader.DATESEND;
+        po_Tlg.Header.TIMESEND   :=         vRowHeader.TIMESEND;
+        po_Tlg.Header.SENDER   :=         vRowHeader.SENDER;
+        po_Tlg.Header.RECEIVER   :=         vRowHeader.RECEIVER;
+        po_Tlg.Header.TLGNAMEREF   :=         vRowHeader.TLGNAMEREF;
+        po_Tlg.Header.TLGIDREF   :=         vRowHeader.TLGIDREF;
+        po_Tlg.Header.STATUS   :=         vRowHeader.STATUS;
+        po_Tlg.Header.ERRORID   :=         vRowHeader.ERRORID;
+        po_Tlg.Header.ERRINFO   :=         vRowHeader.ERRINFO;
+        po_Tlg.Header.FREEUSE1   :=         vRowHeader.FREEUSE1;
+        po_Tlg.Header.FREEUSE2   :=         vRowHeader.FREEUSE2;
+        po_Tlg.Header.FREEUSE3   :=         vRowHeader.FREEUSE3;
+        po_Tlg.Header.FREEUSE4   :=         vRowHeader.FREEUSE4;
+        po_Tlg.Header.FREEUSE5   :=         vRowHeader.FREEUSE5;
+        po_Tlg.Header.XCONTROLID   :=         vRowHeader.XCONTROLID;
+
+  EXCEPTION WHEN NO_DATA_FOUND THEN NULL; -- nothing to do 
+  END; 
+        po_Tlg.GM_CODE   :=         vRowCoilStatusSnd.GM_CODE;
+        po_Tlg.PSTNG_DATE   :=         vRowCoilStatusSnd.PSTNG_DATE;
+        po_Tlg.DOC_DATE   :=         vRowCoilStatusSnd.DOC_DATE;
+        po_Tlg.MATERIALDOCUMENT   :=         vRowCoilStatusSnd.MATERIALDOCUMENT;
+        po_Tlg.MATDOCUMENTYEAR   :=         vRowCoilStatusSnd.MATDOCUMENTYEAR;
+        po_Tlg.CountGMItems   :=         vRowCoilStatusSnd.CountGMItems;
+
+  DECLARE 
+  vtArrayZGMItem tabSAPT_ZGMItem.typTabRow;
+
+  BEGIN 
+    SELECT * BULK COLLECT INTO vtArrayZGMItem FROM SAPT_ZGMItem
+     WHERE CONTROLID = pi_ControlId ORDER BY SIBBID;
+
+      FOR i1 IN 1 .. vtArrayZGMItem.COUNT
+      LOOP
+        po_Tlg.GMItems(i1).MATERIAL   :=         vtArrayZGMItem(i1).MATERIAL;
+        po_Tlg.GMItems(i1).PLANT   :=         vtArrayZGMItem(i1).PLANT;
+        po_Tlg.GMItems(i1).STGE_LOC   :=         vtArrayZGMItem(i1).STGE_LOC;
+        po_Tlg.GMItems(i1).BATCH   :=         vtArrayZGMItem(i1).BATCH;
+        po_Tlg.GMItems(i1).MOVE_TYPE   :=         vtArrayZGMItem(i1).MOVE_TYPE;
+        po_Tlg.GMItems(i1).STCK_TYPE   :=         vtArrayZGMItem(i1).STCK_TYPE;
+        po_Tlg.GMItems(i1).SPEC_STOCK   :=         vtArrayZGMItem(i1).SPEC_STOCK;
+        po_Tlg.GMItems(i1).VENDOR   :=         vtArrayZGMItem(i1).VENDOR;
+        po_Tlg.GMItems(i1).CUSTOMER   :=         vtArrayZGMItem(i1).CUSTOMER;
+        po_Tlg.GMItems(i1).SALES_ORD   :=         vtArrayZGMItem(i1).SALES_ORD;
+        po_Tlg.GMItems(i1).S_ORD_ITEM   :=         vtArrayZGMItem(i1).S_ORD_ITEM;
+        po_Tlg.GMItems(i1).VAL_TYPE   :=         vtArrayZGMItem(i1).VAL_TYPE;
+        po_Tlg.GMItems(i1).PO_NUMBER   :=         vtArrayZGMItem(i1).PO_NUMBER;
+        po_Tlg.GMItems(i1).PO_ITEM   :=         vtArrayZGMItem(i1).PO_ITEM;
+        po_Tlg.GMItems(i1).NO_MORE_GR   :=         vtArrayZGMItem(i1).NO_MORE_GR;
+        po_Tlg.GMItems(i1).ITEM_TEXT   :=         vtArrayZGMItem(i1).ITEM_TEXT;
+        po_Tlg.GMItems(i1).COSTCENTER   :=         vtArrayZGMItem(i1).COSTCENTER;
+        po_Tlg.GMItems(i1).ORDERID   :=         vtArrayZGMItem(i1).ORDERID;
+        po_Tlg.GMItems(i1).RESERV_NO   :=         vtArrayZGMItem(i1).RESERV_NO;
+        po_Tlg.GMItems(i1).RES_ITEM   :=         vtArrayZGMItem(i1).RES_ITEM;
+        po_Tlg.GMItems(i1).MOVE_MAT   :=         vtArrayZGMItem(i1).MOVE_MAT;
+        po_Tlg.GMItems(i1).MOVE_PLANT   :=         vtArrayZGMItem(i1).MOVE_PLANT;
+        po_Tlg.GMItems(i1).MOVE_STLOC   :=         vtArrayZGMItem(i1).MOVE_STLOC;
+        po_Tlg.GMItems(i1).MOVE_BATCH   :=         vtArrayZGMItem(i1).MOVE_BATCH;
+        po_Tlg.GMItems(i1).MOVE_VAL_TYPE   :=         vtArrayZGMItem(i1).MOVE_VAL_TYPE;
+        po_Tlg.GMItems(i1).MVT_IND   :=         vtArrayZGMItem(i1).MVT_IND;
+        po_Tlg.GMItems(i1).MOVE_REAS   :=         vtArrayZGMItem(i1).MOVE_REAS;
+        po_Tlg.GMItems(i1).REF_DATE   :=         vtArrayZGMItem(i1).REF_DATE;
+        po_Tlg.GMItems(i1).ACTIVITY   :=         vtArrayZGMItem(i1).ACTIVITY;
+        po_Tlg.GMItems(i1).PROD_DATE   :=         vtArrayZGMItem(i1).PROD_DATE;
+        po_Tlg.GMItems(i1).DELIV_NUMB_TO_SEARCH   :=         vtArrayZGMItem(i1).DELIV_NUMB_TO_SEARCH;
+        po_Tlg.GMItems(i1).DELIV_ITEM_TO_SEARCH   :=         vtArrayZGMItem(i1).DELIV_ITEM_TO_SEARCH;
+        po_Tlg.GMItems(i1).VENDRBATCH   :=         vtArrayZGMItem(i1).VENDRBATCH;
+        po_Tlg.GMItems(i1).SU_PL_STCK_1   :=         vtArrayZGMItem(i1).SU_PL_STCK_1;
+        po_Tlg.GMItems(i1).ST_UN_QTYY_1_ISO   :=         vtArrayZGMItem(i1).ST_UN_QTYY_1_ISO;
+        po_Tlg.GMItems(i1).LINE_ID   :=         vtArrayZGMItem(i1).LINE_ID;
+        po_Tlg.GMItems(i1).QUANTITY   :=         vtArrayZGMItem(i1).QUANTITY;
+        po_Tlg.GMItems(i1).BASE_UOM   :=         vtArrayZGMItem(i1).BASE_UOM;
+        po_Tlg.GMItems(i1).BOLNR   :=         vtArrayZGMItem(i1).BOLNR;
+        po_Tlg.CountGMItems := i1;
+      END LOOP; 
+
+  EXCEPTION WHEN NO_DATA_FOUND THEN NULL; -- nothing to do 
+  END; 
+        po_Tlg.CountBatchChars   :=         vRowCoilStatusSnd.CountBatchChars;
+
+  DECLARE 
+  vtArrayZBatchChar tabSAPT_ZBatchChar.typTabRow;
+
+  BEGIN 
+    SELECT * BULK COLLECT INTO vtArrayZBatchChar FROM SAPT_ZBatchChar
+     WHERE CONTROLID = pi_ControlId ORDER BY SIBBID;
+
+      FOR i1 IN 1 .. vtArrayZBatchChar.COUNT
+      LOOP
+        po_Tlg.BatchChars(i1).MATERIAL   :=         vtArrayZBatchChar(i1).MATERIAL;
+        po_Tlg.BatchChars(i1).BATCH   :=         vtArrayZBatchChar(i1).BATCH;
+        po_Tlg.BatchChars(i1).PLANT   :=         vtArrayZBatchChar(i1).PLANT;
+        po_Tlg.BatchChars(i1).ATNAM   :=         vtArrayZBatchChar(i1).ATNAM;
+        po_Tlg.BatchChars(i1).ATWRT   :=         vtArrayZBatchChar(i1).ATWRT;
+        po_Tlg.BatchChars(i1).ATWTB   :=         vtArrayZBatchChar(i1).ATWTB;
+        po_Tlg.BatchChars(i1).ATNUM   :=         vtArrayZBatchChar(i1).ATNUM;
+        po_Tlg.BatchChars(i1).ATFLV   :=         vtArrayZBatchChar(i1).ATFLV;
+        po_Tlg.BatchChars(i1).ATFLB   :=         vtArrayZBatchChar(i1).ATFLB;
+        po_Tlg.BatchChars(i1).UNIT   :=         vtArrayZBatchChar(i1).UNIT;
+        po_Tlg.CountBatchChars := i1;
+      END LOOP; 
+
+  EXCEPTION WHEN NO_DATA_FOUND THEN NULL; -- nothing to do 
+  END; 
+        po_Tlg.CountDefects   :=         vRowCoilStatusSnd.CountDefects;
+
+  DECLARE 
+  vtArrayZDefect tabSAPT_ZDefect.typTabRow;
+
+  BEGIN 
+    SELECT * BULK COLLECT INTO vtArrayZDefect FROM SAPT_ZDefect
+     WHERE CONTROLID = pi_ControlId ORDER BY SIBBID;
+
+      FOR i1 IN 1 .. vtArrayZDefect.COUNT
+      LOOP
+        po_Tlg.Defects(i1).MATERIAL   :=         vtArrayZDefect(i1).MATERIAL;
+        po_Tlg.Defects(i1).BATCH   :=         vtArrayZDefect(i1).BATCH;
+        po_Tlg.Defects(i1).PLANT   :=         vtArrayZDefect(i1).PLANT;
+        po_Tlg.Defects(i1).COUNT_DEFECT   :=         vtArrayZDefect(i1).COUNT_DEFECT;
+        po_Tlg.Defects(i1).FEKAT   :=         vtArrayZDefect(i1).FEKAT;
+        po_Tlg.Defects(i1).FEGRP   :=         vtArrayZDefect(i1).FEGRP;
+        po_Tlg.Defects(i1).FECOD   :=         vtArrayZDefect(i1).FECOD;
+        po_Tlg.Defects(i1).DEFECTVAL   :=         vtArrayZDefect(i1).DEFECTVAL;
+        po_Tlg.Defects(i1).XPOS_START   :=         vtArrayZDefect(i1).XPOS_START;
+        po_Tlg.Defects(i1).XPOS_END   :=         vtArrayZDefect(i1).XPOS_END;
+        po_Tlg.Defects(i1).YPOS_START   :=         vtArrayZDefect(i1).YPOS_START;
+        po_Tlg.Defects(i1).YPOS_END   :=         vtArrayZDefect(i1).YPOS_END;
+        po_Tlg.Defects(i1).REMARK   :=         vtArrayZDefect(i1).REMARK;
+        po_Tlg.CountDefects := i1;
+      END LOOP; 
+
+  EXCEPTION WHEN NO_DATA_FOUND THEN NULL; -- nothing to do 
+  END; 
+
+
+END storeCoilStatusSnd; -- ==============================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   store
+-- 
+-- DESCRIPTION: calls the store<TlgName> function and prepare serialized tlg data.
+-- 
+--              All source items will be checked by a funktion <f(pi_value> 
+--              to trim a string value.
+-- 
+--
+--              Generated for PSIintegration Version 4.5.7 or greater
+--
+
+-- HISTORY:     zxu 2024-04-02 10:40:33 generated 
+--
+-- =========================================================================
+PROCEDURE store(
+  pi_ControlId IN  ERP_CONTROL.CONTROLID%TYPE
+ ,pi_MsgType   IN  VARCHAR2
+ ,po_TlgData   OUT NOCOPY tc_csvbuf2.TBuffer
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'store';
+BEGIN 
+
+  CASE UPPER(pi_MsgType)
+    WHEN UPPER('CoilStatusSnd') THEN 
+      DECLARE
+        vCoilStatusSnd  tlgSAPxPSIPrj.TCoilStatusSnd;
+      BEGIN
+        storeCoilStatusSnd(pi_ControlId => pi_ControlId, po_Tlg => vCoilStatusSnd);
+        tlgSAPxPSIPrj.serialize(vCoilStatusSnd, po_TlgData);
+      END;
+
+    ELSE
+      gloERR4ERP.raiseERPMsgError(pi_Text => gloMSG4ERP.packNoTlgNameInStorePkg(
+                                                 pi_TlgName  => pi_MsgType
+                                                ,pi_StorePkg => 'tlgSAPStoreForSndPrj'));
+  END CASE;
+
+END store; -- ==============================================================
+
+-- =========================================================================
+END tlgSAPStoreForSndPrj;

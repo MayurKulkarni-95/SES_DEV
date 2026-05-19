@@ -1,0 +1,382 @@
+create or replace PACKAGE BODY
+kmpProdFlowPESPrx AS
+-- =========================================================================
+--
+-- Copyright (C) 2020 PSI Metals
+--
+-- PACKAGE:     kmpProdFlowPESPrx
+--
+-- DESCRIPTION: Project specific production flow between Level 2 and Level 3
+--
+-- HISTORY:     Calvarez 11-20-2023 created
+--
+-- =========================================================================
+
+-- global constants
+-- ----------------
+PACKNAME              CONSTANT  gloLog.typLocation := 'kmpProdFlowPESPrx.';
+HR_MATERIAL           CONSTANT  FAU.ERPMATERIALNR%TYPE := 'HR-BL-6';
+PICKLED_MATERIAL      CONSTANT  FAU.ERPMATERIALNR%TYPE := 'HR-PI-6';
+DUMMY_ORDER           CONSTANT  FAU.AUFTRAGSART%TYPE := 'CA';
+
+-- temporary constants until functions to get this values are implemented
+CASCARILLA_SAMPLE_LOC CONSTANT 	  VARCHAR2(1 CHAR) := '-';
+
+-- global variables
+-- ----------------
+vgEventContext        gloDefPrj.typEreigniskontextPrj;
+
+-- =========================================================================
+--
+-- PROCEDURE:    addMatRemark
+--
+-- DESCRIPTION:  Adds a remark to a material.
+--
+-- EXCEPTIONS:   none
+--
+-- HISTORY:      calvarez   06.11.2023 created
+--
+--==========================================================================
+PROCEDURE addMatRemark(
+  pi_matId        IN        MAT.ME_ID%TYPE,
+  pi_remark       IN        GLO_Attachment.AttText%TYPE
+)
+IS
+  vGLO_ATT              GLO_Attachment%ROWTYPE;
+  vGLO_ATTREF           GLO_AttachmentRef%ROWTYPE;
+  vTabAttRef            tabGLO_AttachmentRef.typTabRow;
+  vCoilRemark           GLO_ATTACHMENT.ATTTEXT%TYPE; 
+  vExists               BOOLEAN := FALSE; 
+  LOCATION   CONSTANT   gloLog.typLocation := PACKNAME||'addMatRemark';
+BEGIN
+	gloLogPrj.traceIn('', LOCATION);
+
+  -- check if material already exists
+  gloAttachment.getTabAttRef2ObjByMeId(vTabAttRef, 'MATREMARK',  pi_matId);
+
+  FOR vi IN 1 .. vTabAttRef.COUNT LOOP
+      
+    SELECT MAX(ATTTEXT) INTO vCoilRemark FROM GLO_ATTACHMENT WHERE ATTID = vTabAttRef(vi).ATTID;
+
+    IF glo.equals(vCoilRemark, pi_remark) THEN
+      vExists := TRUE;
+    END IF;
+
+  END LOOP; 
+
+  IF NOT vExists THEN
+    vGLO_ATT.ATTTYPE := 'TEXT';
+    vGLO_ATT.ATTTEXT := pi_remark;
+    gloAttachment.insAtt (vGLO_ATT);
+
+    vGLO_ATTREF.REFCATEGORY := 'MATREMARK';
+    vGLO_ATTREF.ATTID := vGLO_ATT.ATTID;
+    vGLO_ATTREF.ME_ID := pi_matId;
+    gloAttachment.insAttref (vGLO_ATTREF);
+
+    gloLogPrj.trace('Remark "'||  pi_remark ||'" added to material ' || pi_matId, LOCATION);
+  ELSE
+    gloLogPrj.trace('Remark "'||  pi_remark ||'" already exists on material ' || pi_matId, LOCATION);
+  END IF;
+
+  gloLogPrj.traceOut('' , LOCATION);
+END addMatRemark;
+
+-- =========================================================================
+--
+-- FUNCTION:    L_checkHRMandatoryFields
+--
+-- DESCRIPTION:  checks mandatory fields before executing Alta Bobina logic
+--
+--
+-- HISTORY:     calvarez 2024-05-15 created
+--
+-- =========================================================================
+FUNCTION L_checkHRMandatoryFields (
+  pi_MatPrjRec    IN   gloDefPrj.typMatPrjRec
+) RETURN BOOLEAN
+IS
+  LOCATION  CONSTANT  gloLog.typLocation := PACKNAME||'L_checkHRMandatoryFields';
+  vMAT                MAT%ROWTYPE := pi_MatPrjRec.vMAT;
+BEGIN
+  gloLogPrj.traceIn('ME_ID: '|| pi_MatPrjRec.vMAT.ME_ID, LOCATION);
+
+  RETURN vMAT.BREITE IS NOT NULL
+      AND vMAT.DICKE IS NOT NULL
+      --AND vMAT.GEW IS NOT NULL
+      AND vMAT.FA_NR IS NOT NULL
+      AND vMAT.XCALIDAD IS NOT NULL;
+
+  gloLogPrj.traceOut('', LOCATION);
+
+END L_checkHRMandatoryFields;
+-- =========================================================================
+--
+-- PROCEDURE:    altaBobinaCreation
+--
+-- DESCRIPTION:  Handler called procedure for executing alta bobina logic
+--              on a new created coil
+--
+-- PRECONDITION: Glo_HandlerList entry for handlertype 'postBookProdFinal' 
+--
+-- HISTORY:     calvarez 2024-05-15 created
+--
+-- =========================================================================
+PROCEDURE altaBobinaCreation (
+  pi_Anlage                  IN            ANLAGE%ROWTYPE
+ ,pio_MatInputPrjRec_L       IN OUT NOCOPY gloDefPrj.typMatPrjRec_L
+ ,pio_EK                     IN OUT NOCOPY gloDefPrj.typEreigniskontextPrj
+ ,pio_TPPar                  IN OUT NOCOPY TypTPPar
+ ,pi_MatFehler_L             IN            gloDefPES.typMatFehler_L
+ ,pi_Scrap_L                 IN            gloDefPES.typGeom_L
+ ,pio_MatOutputPrjRec_L      IN OUT NOCOPY gloDefPrj.typMatPrjRec_L
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'altaBobinaCreation';
+  vMatList           gloDefPrj.typMatPrjRec_L := pio_MatOutputPrjRec_L;
+  vMatPrjRec         gloDefPrj.typMatPrjRec; 
+  vPOStepType        FAG.AGTYP%TYPE;
+BEGIN
+  gloLogPrj.traceIn(vMatList.COUNT || ' material entries', LOCATION);
+
+  vgEventContext := pio_EK;
+  vPOStepType := vgEventContext.AGTYP; 
+  --loop trough output material list
+  FOR vi in 1..vMatList.COUNT LOOP
+    -- Material is skipped if is not an active coil, is allocated to a rework order or non allocated 
+    IF vMatList(vi).vMAT.FA_NR IS NOT NULL 
+    AND glo.equals(vMatList(vi).vMAT.TYP,entMat.TYPE_COIL)
+    AND NOT entFauPES.isReworkOrder(vMatList(vi).vMAT.FA_NR) 
+    AND  glo.equals(vMatList(vi).vMAT.SYS_KZ , 'A') THEN
+
+      IF glo.equals (vPOStepType, 'HR') THEN 
+        vMatPrjRec.vMAT.ME_ID := vMatList(vi).vMAT.ME_ID;  
+        entMat.sel(vMatPrjRec);    
+    
+      -- if some mandatory data is missing we skip the material
+        IF L_checkHRMandatoryFields (vMatPrjRec) THEN
+
+          gloLogPrj.trace('Alta bobina creation for ME_ID: ' || vMatPrjRec.vMAT.ME_ID ||' and FA_NR ' || vMatPrjRec.vMAT.FA_NR ||' and AG_ID ' || vMatPrjRec.vMAT.AG_ID  , LOCATION);
+          kmpQMQDPrx.checkNull_CCMM(vMatPrjRec);
+
+          entMAT.sel (vMatPrjRec.vMAT.ME_ID, pio_MatOutputPrjRec_L(vi));
+        END IF;
+      
+      END IF;
+
+    END IF;
+
+  END LOOP;
+
+  gloLogPrj.traceOut('', LOCATION);
+
+END altaBobinaCreation; 
+
+-- =========================================================================
+--
+-- PROCEDURE:    calculateResidualLevel
+--
+-- DESCRIPTION:  calculates residual level related to the coil and stores it as a MATCHAR
+--
+--
+-- HISTORY:     calvarez 2024-05-15 created
+--              vp       2025-09-15, Need to chage TP_XXX parameters for CP_XXX
+--
+--==========================================================================
+PROCEDURE calculateResidualLevel(
+  pio_MatPrjRec    IN OUT   gloDefPrj.typMatPrjRec
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'calculateResidualLevel';
+  vMatPrjRec         gloDefPrj.typMatPrjRec := pio_MatPrjRec;
+  vResLevel          VARCHAR2 (1 CHAR);
+  vClaseCalidad      VARCHAR2 (20 CHAR) := pio_MatPrjRec.vMAT.XCALIDAD;
+  vSoldTo            POCHAR.CVALUE%TYPE := NVL(kmpQMDefectTestModPrx.getPOCharFromMat( pio_MatPrjRec.vMat.ME_ID, 'CP_SOLDTOPARTYCDD'),  --MESSE-811
+                                               kmpQMDefectTestModPrx.getPOCharFromMat( pio_MatPrjRec.vMat.ME_ID, 'TP_SOLDTOPARTYCDD'));
+  vUseCode           POCHAR.CVALUE%TYPE := NVL(kmpQMDefectTestModPrx.getPOCharFromMat( pio_MatPrjRec.vMat.ME_ID, 'CP_ENDUSERIDCDD'),    --MESSE-811
+                                               kmpQMDefectTestModPrx.getPOCharFromMat( pio_MatPrjRec.vMat.ME_ID, 'TP_ENDUSERIDCDD'));
+  vMatChar           MATCHAR%ROWTYPE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  SELECT DISTINCT(RESLEVEL)
+    INTO vResLevel
+  FROM XRESLEVELTHICKCALC
+  WHERE 1 = 1
+  AND (CLASECALIDAD IS NULL OR CLASECALIDAD = vClaseCalidad)
+  AND (GRADE IS NULL OR GRADE = vMatPrjRec.vMAT.GRADE)
+  AND (QUALITYNAME IS NULL OR QUALITYNAME = entMatPrx.getQualityName(vMatPrjRec.vMAT.ME_ID))  
+  AND (MINTHICKNESS IS NULL OR MINTHICKNESS < vMatPrjRec.vMAT.DICKE)
+  AND (MAXTHICKNESS IS NULL OR MAXTHICKNESS > vMatPrjRec.vMAT.DICKE)
+  ORDER BY SERNO ASC
+  FETCH FIRST ROW ONLY;
+
+  SELECT NVL(RESLEVEL, vResLevel) 
+   INTO vMatChar.CVALUE
+  FROM XRESLEVELENDCALC 
+  WHERE 1 = 1
+  AND (CONDITION LIKE '%'|| vResLevel || '%' OR CONDITION IS NULL)
+  AND (CLASECALIDAD = vClaseCalidad OR CLASECALIDAD IS NULL)
+  AND (SOLDTO = vSoldTo OR SOLDTO IS NULL)
+  AND (USECODE = vUseCode OR USECODE IS NULL)
+  ORDER BY SERNO ASC
+  FETCH FIRST ROW ONLY;
+
+  SELECT MAX(CHARID) INTO vMatChar.CHARID FROM MATCHAR 
+    WHERE ME_ID = pio_MatPrjRec.vMat.ME_ID AND CHARNAME = 'RESIDUALLEVEL';
+
+  vMatChar.ME_ID := pio_MatPrjRec.vMat.ME_ID;
+  vMatChar.CHARNAME := 'RESIDUALLEVEL';
+  vMatChar.VALUETYPE := 'C';
+
+  tabMatChar.ins (
+      pi_Row        =>   vMatChar,
+      pi_Update     =>   TRUE
+  );
+
+  gloLogPrj.traceOut('', LOCATION);
+
+END calculateResidualLevel;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    autoBookProgrammedRework
+--
+-- DESCRIPTION : Auto book programmed rework on the pickling line
+--
+-- =========================================================================
+PROCEDURE autoBookProgrammedRework
+(
+  pio_MatPrjRec        IN OUT gloDefPrj.typMatPrjRec
+ ,pi_EK                IN     gloDefPrj.typEreigniskontextPrj
+)
+IS  
+  LOCATION       CONSTANT   gloLog.typLocation := PACKNAME||'autoBookProgrammedRework';
+  vIsPlanRework             POSTEPCHAR.CVALUE%TYPE;  
+  vEK                       gloDefPrj.typEreigniskontextPrj;
+BEGIN
+
+  vIsPlanRework := kmpCharAuxPrx.getPoStepChar(pio_MatPrjRec.vMat.FA_NR, pio_MatPrjRec.vMat.AG_ID, 'REWORK_ISPROGRAM').CVALUE;
+ 
+  IF glo.equals(vIsPlanRework, glo.FLAG_YES) THEN
+
+    gloLogPrj.traceIn(pio_MatPrjRec.vMat.BEZEICHNUNG,LOCATION);    
+    
+    vEK            := pi_EK;
+    vEK.FREIEINFO1 := 'AUTOBOOK';
+    vEK.FA_NR      := pio_MatPrjRec.vMat.FA_NR;
+    vEK.AG_ID      := pio_MatPrjRec.vMat.AG_ID;
+
+    kmpProdPES.bookNoProcessing(
+      pio_MatPrjRec    => pio_MatPrjRec,
+      pio_ECtx         => vEK
+    );
+
+    entMat.sel(pio_MatPrjRec);
+
+  END IF;
+
+  gloLogPrj.traceOut('',LOCATION);
+
+END autoBookProgrammedRework;
+-- ===========================================================================
+--
+-- PROCEDURE:    autoBookProduction
+--
+-- DESCRIPTION : If repairing has just been completed at Basauri and the next operation
+--               is pickling at Basauri then automatically complete the pickling step.
+--
+-- =========================================================================
+PROCEDURE autoBookProduction
+(
+  pio_MatPrjRec        IN OUT gloDefPrj.typMatPrjRec
+ ,pio_PParCatMask      IN OUT gloDefPPAR.typPParCategoryMask
+ ,pio_PParRefMask      IN OUT gloDefPPAR.typPParReferenceMask
+ ,pio_TPPar            IN OUT TypTPPar
+ ,pi_FA_NR             IN     FAG.FA_NR%TYPE
+ ,pi_AG_ID             IN     FAG.AG_ID%TYPE
+ ,pio_EK               IN OUT gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION    CONSTANT   gloLog.typLocation := PACKNAME||'autoBookProduction';
+  POSTEP_TL   CONSTANT   AG_STAMMDATEN.AGTYP%TYPE := entAgStammdatenPrx.POSTEPTYPE_TL;
+  POSTEP_PL   CONSTANT   AG_STAMMDATEN.AGTYP%TYPE := entAgStammdatenPrx.POSTEPTYPE_PL;
+  vMatOutputPrjRec_L     gloDefPrj.typMatPrjRec_L;
+  tME_ID                 typTME_ID;
+  vEK                    gloDefPrj.typEreigniskontextPrj;
+  vAnlage                ANLAGE%ROWTYPE;
+  vEmptyGeom_L           gloDefPes.typgeom_L;
+  VEmptyDefect_L         gloDefPes.typMatfehler_L;
+  vNextPOStepLine        FAGVP%ROWTYPE;
+  vNextPOStep            FAG%ROWTYPE;  
+  vIsProductionToBook    BOOLEAN := FALSE;
+BEGIN
+
+  gloLogPrj.traceIn(pio_MatPrjRec.vMat.BEZEICHNUNG,LOCATION);
+
+  -- Get next POStep
+  tabFAG.sel(pio_MatPrjRec.vMat.fa_nr, pio_MatPrjRec.vMat.ag_id, vNextPOStep, pi_raise => FALSE);
+
+  -- Get next PoStepLine
+  tabFAGVP.sel(pio_MatPrjRec.vMat.fa_nr, pio_MatPrjRec.vMat.ag_id, 0, vNextPOStepLine, pi_raise => FALSE);
+
+  -- Get current state of material
+  entMat.sel(pio_MatPrjRec);
+
+  vEK.subsystem   := pio_EK.subsystem;
+  vEK.subsystemid := pio_EK.subsystemid;
+  vEK.fa_nr       := pio_MatPrjRec.vMat.fa_nr;
+  vEK.ag_id       := pio_MatPrjRec.vMat.ag_id;
+  vEK.ANLAGE      := vNextPOStepLine.ANLAGE;
+  
+  --Special case with Basauri line
+  IF pio_EK.ANLAGE IN (ENTANLAGEPRX.LINE_EXT_AMDSRP, ENTANLAGEPRX.LINE_EXT_AMDSPL) THEN
+
+    IF vNextPOStepLine.ANLAGE = ENTANLAGEPRX.LINE_EXT_AMDSPL THEN
+
+      gloLogPrj.trace('Special case with Basauri line' ,LOCATION);
+      FOR VIDX IN 1..pio_TPPar.COUNT()
+      LOOP
+        IF pio_TPPar(VIDX).PARAMETER = entPParPES.PARAMETER_FLAGCOMPLETE THEN
+          pio_TPPar(VIDX).SVALUEACT := GLO.FLAG_YES;
+        END IF;
+      END LOOP;
+      vIsProductionToBook   := TRUE;
+    END IF;
+  
+  --Special case for Pickling Line to complete tension levelling as one step
+  ELSIF pio_EK.ANLAGE = ENTANLAGEPRX.LINE_SE_CR_PCL1 AND pio_EK.AGTYP = POSTEP_PL AND vNextPOStep.AGTYP = POSTEP_TL THEN
+    gloLogPrj.trace('Special case for Pickling Line to complete tension levelling as one step' ,LOCATION);
+    vEK.AGTYP               := POSTEP_TL;
+    vEK.MatBezeichnungOutput:= pio_MatPrjRec.vMat.BEZEICHNUNG;
+    vEK.ME_IDOutput         := pio_MatPrjRec.vMat.ME_ID;
+    vEK.FlagComplete        := TRUE;
+    vIsProductionToBook     := TRUE;
+  END IF;
+
+
+  --Production booking
+  IF vIsProductionToBook THEN
+
+      tME_ID := TYPTME_ID();
+      tME_ID.EXTEND;
+      tME_ID(1) := TYPRME_ID(pio_MatPrjRec.vMat.ME_ID, pio_MatPrjRec.vMat.BEZEICHNUNG);
+
+      kmpProdPES.bookProduction(
+        pi_ME_IDList          => tME_ID
+       ,pio_EK                => vEK
+       ,pio_PParCatMask       => pio_PParCatMask
+       ,pio_PParRefMask       => pio_PParRefMask
+       ,pio_TPPar             => pio_TPPar
+       ,pi_MatFehler_L        => VEmptyDefect_L
+       ,pi_Scrap_L            => vEmptyGeom_L
+       ,po_MatOutputPrjRec_L  => vMatOutputPrjRec_L 
+      );
+  END IF;
+
+
+  gloLogPrj.traceOut('',LOCATION);
+END autoBookProduction;
+
+--==========================================================================
+END kmpProdFlowPESPrx;

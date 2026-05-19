@@ -1,0 +1,25 @@
+CREATE OR REPLACE PACKAGE BODY
+gloDefPrx AS
+-- =========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     gloDefPrx
+--
+-- DESCRIPTION: Project specific constants
+--
+-- last update $Author: rsalt $ $Date:: 2023-09-04 12:09:30 +0530 #$ $Revision: 803 $
+--
+-- =========================================================================
+
+-- global constants
+-- ----------------
+PACKNAME  CONSTANT gloLog.typLocation := 'gloDefPrx.';
+
+--===============================================================================================
+
+
+-- =========================================================================
+END gloDefPrx;
+--
+/

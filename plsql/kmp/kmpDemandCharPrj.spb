@@ -1,0 +1,409 @@
+CREATE OR REPLACE PACKAGE BODY
+-- (PRJ) last update $Author: mahmed $ $Date:: 2023-06-26 15:29:41 +0530 #$ $Revision: 319 $
+-- (STD) last update #Author: NLacoste # #Date:: 2018-09-06 12:07:46 +0200 ## #Revision: 145837 #
+kmpDemandCharPrj AS
+-- =========================================================================
+--
+-- Copyright (C) 2015 PSI Metals
+--
+-- PACKAGE:     kmpDemandCharPrj
+--
+-- DESCRIPTION: routines for CHAR based structures of DM.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+
+-- local constants
+-- ---------------
+PACKNAME  CONSTANT gloLog.typLocation := 'kmpDemandCharPrj.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ----------------
+
+-- =========================================================================
+--
+-- FUNCTION:    buildDdObjName4DemandChars
+--
+-- DESCRIPTION: return overridden DD object name for Demand chars; return
+--              null to use default name.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+FUNCTION buildDdObjName4DemandChars(
+  pi_Demand       IN   DEMAND%ROWTYPE
+)
+RETURN DDONL_OBJ.OBJNAME%TYPE
+IS
+BEGIN
+  -- <<< PRJ-CUSTOMIZE >>> customize object name for CHARs here
+  RETURN NULL;
+END;
+
+-- =========================================================================
+--
+-- FUNCTION:    buildDdObjName4DemandItemChars
+--
+-- DESCRIPTION: return overridden DD object name for Demand Item chars; return
+--              null to use default name.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+FUNCTION buildDdObjName4DemandItemChars(
+  pi_Tap       IN   TAP%ROWTYPE
+)
+RETURN DDONL_OBJ.OBJNAME%TYPE
+IS
+BEGIN
+  -- <<< PRJ-CUSTOMIZE >>> customize object name for CHARs here
+  RETURN NULL;
+END;
+
+-- =========================================================================
+--
+-- FUNCTION:    buildDdObjName4DemItemPosChars
+--
+-- DESCRIPTION: return overridden DD object name for Demand Item Pos chars; 
+--              return null to use default name.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+FUNCTION buildDdObjName4DemItemPosChars(
+  pi_Taup       IN   TAUP%ROWTYPE
+)
+RETURN DDONL_OBJ.OBJNAME%TYPE
+IS
+BEGIN
+  -- <<< PRJ-CUSTOMIZE >>> customize object name for CHARs here
+  RETURN NULL;
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   getDemandChars
+--
+-- DESCRIPTION: return all Demand related characteristics defined in DD
+--              for the specified Demand.
+--
+--              If a DD object is given as parameter, it will be used. Otherwise, 
+--              the DD object will be determine in 
+--              kmpDemandCharPrj.buildDdObjName4DemandChars. If no DD object 
+--              could be determined, the default one (DEMANDCHARS_BASENAME) will
+--              be used.
+--
+--              The parameter pi_loadAllNvChars allows loading all name-value
+--              characteristics defined for the given demand in the DEMANDCHAR 
+--              table. By setting the parameter to FALSE, only the characteristics 
+--              defined in the DD object will get loaded.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+PROCEDURE getDemandChars (
+  pi_orderId          IN            DEMAND.ORDERID%TYPE
+ ,po_CharCont            OUT NOCOPY gloDefDD.typRecGenCharContainer
+ ,pi_DDObjName        IN            DDONL_OBJ.OBJNAME%TYPE := NULL
+ ,pi_loadAllNvChars   IN            BOOLEAN  := TRUE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getDemandChars';
+BEGIN
+  -- <<< PRJ-CUSTOMIZE >>>
+  kmpDemandChar.getDemandChars( 
+    pi_orderId, po_CharCont, pi_DDObjName, pi_loadAllNvChars );
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   getDemandItemChars
+--
+-- DESCRIPTION: return all Demand Item related characteristics defined in DD
+--              for the specified Demand Item.
+--
+--              If a DD object is given as parameter, it will be used. Otherwise, 
+--              the DD object will be determine in 
+--              kmpDemandCharPrj.buildDdObjName4DemandItemChars. If no DD object 
+--              could be determined, the default one (DEMANDITEMCHARS_BASENAME) 
+--              will be used.
+--
+--              The parameter pi_loadAllNvChars allows loading all name-value
+--              characteristics defined for the given demand item in the 
+--              DEMANDITEMCHAR table. By setting the parameter to FALSE, only 
+--              the characteristics defined in the DD object will get loaded.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+PROCEDURE getDemandItemChars (
+  pi_orderId          IN            TAP.AU_NR%TYPE
+ ,pi_version          IN            TAP.TAPVERSION%TYPE
+ ,po_CharCont            OUT NOCOPY gloDefDD.typRecGenCharContainer
+ ,pi_DDObjName        IN            DDONL_OBJ.OBJNAME%TYPE := NULL
+ ,pi_loadAllNvChars   IN            BOOLEAN  := TRUE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getDemandItemChars';
+BEGIN
+  -- <<< PRJ-CUSTOMIZE >>>
+  kmpDemandChar.getDemandItemChars( 
+    pi_orderId, pi_version, po_CharCont, pi_DDObjName, pi_loadAllNvChars );
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   getDemandItemPosChars
+--
+-- DESCRIPTION: return all Demand Item Pos related characteristics defined in DD
+--              for the specified Demand Item Pos.
+--
+--              If a DD object is given as parameter, it will be used. Otherwise, 
+--              the DD object will be determine in 
+--              kmpDemandCharPrj.buildDdObjName4DemandItemPosChars. If no DD object 
+--              could be determined, the default one (DEMANDITEMPOSCHARS_BASENAME) 
+--              will be used.
+--
+--              The parameter pi_loadAllNvChars allows loading all name-value
+--              characteristics defined for the given demand item pos in the 
+--              DEMANDITEMPOSCHAR table. By setting the parameter to FALSE, only 
+--              the characteristics defined in the DD object will get loaded.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+PROCEDURE getDemandItemPosChars (
+  pi_orderId          IN            TAUP.AU_NR%TYPE
+ ,pi_version          IN            TAUP.TAPVERSION%TYPE
+ ,pi_upos             IN            TAUP.UPOS_NR%TYPE
+ ,po_CharCont            OUT NOCOPY gloDefDD.typRecGenCharContainer
+ ,pi_DDObjName        IN            DDONL_OBJ.OBJNAME%TYPE := NULL
+ ,pi_loadAllNvChars   IN            BOOLEAN  := TRUE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getDemandItemPosChars';
+BEGIN
+  -- <<< PRJ-CUSTOMIZE >>>
+  kmpDemandChar.getDemandItemPosChars( 
+    pi_orderId, pi_version, pi_upos, po_CharCont, pi_DDObjName, pi_loadAllNvChars );
+END;
+
+-- =========================================================================
+--
+-- FUNCTION:    getDemandChars
+--
+-- DESCRIPTION: return all DEMAND related characteristics defined in DD
+--              for the specified DEMAND.
+--
+--              If a DD object is given as parameter, it will be used. Otherwise, 
+--              the DD object will be determine in 
+--              kmpDemandCharPrj.buildDdObjName4DemandChars. If no DD object 
+--              could be determined, the default one (DEMANDCHARS_BASENAME) will
+--              be used.
+--
+--              The parameter pi_loadAllNvChars allows loading all name-value
+--              characteristics defined for the given demand in the DEMANDCHAR 
+--              table. By setting the parameter to FALSE, only the characteristics 
+--              defined in the DD object will get loaded.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+FUNCTION getDemandChars (
+  pi_orderId          IN            DEMAND.ORDERID%TYPE
+ ,pi_DDObjName        IN            DDONL_OBJ.OBJNAME%TYPE := NULL
+ ,pi_loadAllNvChars   IN            BOOLEAN  := TRUE
+)
+RETURN typTGenericChar
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getDemandChars';
+  tChar              typTGenericChar;
+  vCharCont          gloDefDD.typRecGenCharContainer;
+BEGIN
+  -- <<< PRJ-CUSTOMIZE >>>
+  kmpDemandCharPrj.getDemandChars( 
+    pi_orderId, vCharCont, pi_DDObjName, pi_loadAllNvChars );
+  entDDGenericChar.getCharCollection( vCharCont, tChar );
+
+  RETURN tChar;
+END;
+
+-- =========================================================================
+--
+-- FUNCTION:    getDemandItemChars
+--
+-- DESCRIPTION: return all TAP related characteristics defined in DD
+--              for the specified TAP.
+--
+--              If a DD object is given as parameter, it will be used. Otherwise, 
+--              the DD object will be determine in 
+--              kmpDemandCharPrj.buildDdObjName4DemandItemChars. If no DD object 
+--              could be determined, the default one (DEMANDITEMCHARS_BASENAME) 
+--              will be used.
+--
+--              The parameter pi_loadAllNvChars allows loading all name-value
+--              characteristics defined for the given demand item in the 
+--              DEMANDITEMCHAR table. By setting the parameter to FALSE, only 
+--              the characteristics defined in the DD object will get loaded.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+FUNCTION getDemandItemChars (
+  pi_orderId          IN            TAP.AU_NR%TYPE
+ ,pi_version          IN            TAP.TAPVERSION%TYPE
+ ,pi_DDObjName        IN            DDONL_OBJ.OBJNAME%TYPE := NULL
+ ,pi_loadAllNvChars   IN            BOOLEAN  := TRUE
+)
+RETURN typTGenericChar
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getDemandItemChars';
+  tChar              typTGenericChar;
+  vCharCont          gloDefDD.typRecGenCharContainer;
+BEGIN
+  -- <<< PRJ-CUSTOMIZE >>>
+  kmpDemandCharPrj.getDemandItemChars( 
+    pi_orderId, pi_version, vCharCont, pi_DDObjName, pi_loadAllNvChars );
+  entDDGenericChar.getCharCollection( vCharCont, tChar );
+
+  RETURN tChar;
+END;
+
+-- =========================================================================
+--
+-- FUNCTION:    getDemandItemPosChars
+--
+-- DESCRIPTION: return all TAUP related characteristics defined in DD
+--              for the specified TAUP.
+--
+--              If a DD object is given as parameter, it will be used. Otherwise, 
+--              the DD object will be determine in 
+--              kmpDemandCharPrj.buildDdObjName4DemandItemPosChars. If no DD object 
+--              could be determined, the default one (DEMANDITEMPOSCHARS_BASENAME) 
+--              will be used.
+--
+--              The parameter pi_loadAllNvChars allows loading all name-value
+--              characteristics defined for the given demand item pos in the 
+--              DEMANDITEMPOSCHAR table. By setting the parameter to FALSE, only 
+--              the characteristics defined in the DD object will get loaded.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+FUNCTION getDemandItemPosChars (
+  pi_orderId          IN            TAUP.AU_NR%TYPE
+ ,pi_version          IN            TAUP.TAPVERSION%TYPE
+ ,pi_upos             IN            TAUP.UPOS_NR%TYPE
+ ,pi_DDObjName        IN            DDONL_OBJ.OBJNAME%TYPE := NULL
+ ,pi_loadAllNvChars   IN            BOOLEAN  := TRUE
+)
+RETURN typTGenericChar
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getDemandItemPosChars';
+  tChar              typTGenericChar;
+  vCharCont          gloDefDD.typRecGenCharContainer;
+BEGIN
+  -- <<< PRJ-CUSTOMIZE >>>
+  kmpDemandCharPrj.getDemandItemPosChars( 
+    pi_orderId, pi_version, pi_upos, vCharCont, pi_DDObjName, pi_loadAllNvChars );
+  entDDGenericChar.getCharCollection( vCharCont, tChar );
+
+  RETURN tChar;
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   saveDemandChars
+--
+-- DESCRIPTION: Save the given DEMAND related characteristics.
+--              (see also getDemandChars).
+--
+--              If a DD object is given as parameter, it will be used. Otherwise, 
+--              the DD object will be determine in 
+--              kmpDemandCharPrj.buildDdObjName4DemandChars. If no DD object 
+--              could be determined, the default one (DEMANDCHARS_BASENAME) will
+--              be used.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+PROCEDURE saveDemandChars (
+  pi_orderId   IN     DEMAND.ORDERID%TYPE
+ ,pi_tChar     IN     TypTGenericChar       -- contains all CHARS, but only changed ones are saved
+ ,pi_DDObjName IN     DDONL_OBJ.OBJNAME%TYPE := NULL
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'saveDemandChars';
+BEGIN
+  -- <<< PRJ-CUSTOMIZE >>>
+  kmpDemandChar.saveDemandChars( pi_orderId, pi_tChar, pi_DDObjName );
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   saveDemandItemChars
+--
+-- DESCRIPTION: Save the given TAP related characteristics.
+--              (see also getDemandItemChars).
+--
+--              If a DD object is given as parameter, it will be used. Otherwise, 
+--              the DD object will be determine in 
+--              kmpDemandCharPrj.buildDdObjName4DemandItemChars. If no DD object 
+--              could be determined, the default one (DEMANDITEMCHARS_BASENAME) 
+--              will be used.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+PROCEDURE saveDemandItemChars (
+  pi_orderId   IN     TAP.AU_NR%TYPE
+ ,pi_version   IN     TAP.TAPVERSION%TYPE
+ ,pi_tChar     IN     TypTGenericChar       -- contains all CHARS, but only changed ones are saved
+ ,pi_DDObjName IN     DDONL_OBJ.OBJNAME%TYPE := NULL
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'saveDemandItemChars';
+BEGIN
+  -- <<< PRJ-CUSTOMIZE >>>
+  kmpDemandChar.saveDemandItemChars( 
+    pi_orderId, pi_version, pi_tChar, pi_DDObjName );
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   saveDemandItemPosChars
+--
+-- DESCRIPTION: Save the given TAUP related characteristics.
+--              (see also getDemandItemPosChars).
+--
+--              If a DD object is given as parameter, it will be used. Otherwise, 
+--              the DD object will be determine in 
+--              kmpDemandCharPrj.buildDdObjName4DemandItemPosChars. If no DD object 
+--              could be determined, the default one (DEMANDITEMPOSCHARS_BASENAME) 
+--              will be used.
+--
+-- HISTORY:     lkaiserova 2016-08-10 created
+--
+-- =========================================================================
+PROCEDURE saveDemandItemPosChars (
+  pi_orderId   IN     TAUP.AU_NR%TYPE
+ ,pi_version   IN     TAUP.TAPVERSION%TYPE
+ ,pi_upos      IN     TAUP.UPOS_NR%TYPE
+ ,pi_tChar     IN     TypTGenericChar       -- contains all CHARS, but only changed ones are saved
+ ,pi_DDObjName IN     DDONL_OBJ.OBJNAME%TYPE := NULL
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'saveDemandItemPosChars';
+BEGIN
+  -- <<< PRJ-CUSTOMIZE >>>
+  kmpDemandChar.saveDemandItemPosChars( 
+    pi_orderId, pi_version, pi_upos, pi_tChar, pi_DDObjName );
+END;
+
+-- =========================================================================
+END kmpDemandCharPrj;
+/

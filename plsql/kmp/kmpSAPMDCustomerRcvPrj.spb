@@ -1,0 +1,367 @@
+CREATE OR REPLACE PACKAGE BODY
+-- (PRJ) last update $Author: zan $ $Date:: 2024-11-22 20:49:29 +0530 #$ $Revision: 12982 $
+-- (STD) last update #Author: WFritze # #Date:: 2017-06-04 19:15:58 +0200 ## #Revision: 125465 #
+kmpSAPMDCustomerRcvPrj  AS
+-- =========================================================================
+--              Copyright (C) 2016 PSI Metals
+--
+-- PACKAGE:     kmpSAPMDCustomerRcvPrj
+--
+-- DESCRIPTION: package to handle business functionality
+--              to telegram CustomerRcv received from SAP
+--
+-- HISTORY:     SIBB 2016-06-20 generated
+--              wf   2016-06-20 coded
+--
+-- =========================================================================
+-- @NOWRAP
+
+-- Local constants
+-- ---------------
+PACKNAME CONSTANT gloLog.typLocation := 'kmpSAPMDCustomerRcvPrj.';
+
+
+-- Procedures overview
+-- -------------------
+--  PROCEDURE bookCustomerRcv
+--  PROCEDURE errorCustomerRcv
+--  PROCEDURE getAction4Receive
+
+-- =========================================================================
+--
+-- PROCEDURE:    getAction4Receive
+--
+-- DESCRIPTION:  retrieves the Action for receiving the telegram CustomerRcv (optional)
+--               can be called by Glo_HandlerList configuration to
+--               - ContextName = 'ERP'
+--               - HandlerType = 'getAction4Receive'
+--               - Condition   = {pio_EC.MessageType}='CustomerRcv'
+--               - !!! SeqNo > SeqNo for default handler type 'kmpERPControlPrj.getAction4Receive'
+--
+-- HISTORY:      SIBB 2016-06-20 generated pre-code -- <<< SIBB-CUSTOMIZE >>>
+--
+-- @param        generated
+--
+-- @throws       none
+--
+-- =========================================================================
+PROCEDURE getAction4Receive(
+  pio_EC            IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'getAction4Receive';
+  vAction    ERP_CONTROL.ACTION%TYPE := pio_EC.ACTION;
+
+BEGIN
+  gloLogPrj.traceIn('ControlId <'||pio_EC.ControlId||
+                    '> Action <' ||pio_EC.Action   ||'>', LOCATION);
+
+
+  --  <<< SIBB-CUSTOMIZE >>> project specific handling of business process
+  -- delete these lines when customizing had been done
+
+  -- default action for receive ist the one provided in pio_EC.Action!
+
+  -- put back determined action for receive into pio_EC.Action!
+  -- update is done by core: kmpERPControl.setAction4Receive
+  -- pio_EC.Action := vAction;
+
+  gloLogPrj.traceOut('ControlId <'          ||pio_EC.ControlId||
+                     '> Action determined <'||pio_EC.Action   ||'>', LOCATION);
+
+END getAction4Receive; -- ==================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:    bookCustomerRcv
+--
+-- DESCRIPTION:  book into DB according to business process for telegram
+--               CustomerRcv
+--
+-- HISTORY:      SIBB 2016-06-20 generated
+--               wf   2016-06-20 coded
+--
+-- @param        generated
+--
+-- @throws       gloERR4ERP.raiseERPError
+--
+-- =========================================================================
+PROCEDURE bookCustomerRcv(
+  pi_tERP_CUSTOMER              IN     tabERP_CUSTOMER.typTabRow
+ ,pi_tCustomerChar              IN     kmpERPDefPrj.typTabCustomerChar
+ ,pio_EC                        IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'bookCustomerRcv';
+  -- vTlgInfo gloTlg.typTlgInfo := gloTlg.getTlgInfo;
+
+BEGIN
+  gloLogPrj.traceIn('ControlID <'||pio_EC.ControlId||
+                    '> Action <' ||pio_EC.Action   ||'>', LOCATION);
+
+ -- store all customers into factory model
+  FOR vi IN 1..pi_tERP_CUSTOMER.COUNT
+  LOOP
+
+    IF ( pi_tERP_CUSTOMER(vi).CUSTTYPE IS NOT NULL ) THEN
+      -- insert or owerwrite for updates or mark as deleted
+      tabERP_Customer.ins(pi_tERP_CUSTOMER(vi), pi_update => TRUE);
+      --<< MESSC-90 BEGIN>>
+      IF isCustomerTypeValid(pi_tERP_CUSTOMER(vi).CUSTTYPE) THEN
+        syncCustomer2OD(
+          pi_tERP_CUSTOMER  => pi_tERP_CUSTOMER(vi),
+          pio_EC => pio_EC
+        );
+      END IF;
+      --<< MESSC-90 END>>
+      -- notify just the fist customer for TlgAttr2
+      IF vi = 1 THEN
+        pio_EC.FreeUse2 :=  'CustNo: '||pi_tERP_CUSTOMER(vi).CustNo;
+      END IF;
+    ELSE
+
+      gloErr4ERP.raiseERPMsgError('Customer type is empty !!');
+
+    END IF;
+		
+  END LOOP;
+
+  -- fill pio_EC.FreeUse3 used to set TlgInfo on final processing of the ARB
+  pio_EC.FreeUse3 := 'Count customers = '||pi_tERP_CUSTOMER.COUNT;
+
+  -- update of ERP_CONTROL is done by core processing
+
+  gloLogPrj.traceOut(' ', LOCATION);
+
+END bookCustomerRcv; -- ====================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:    errorCustomerRcv
+--
+-- DESCRIPTION:  error handling for telegram CustomerRcv (optional)
+--               can be called by Glo_HandlerList configuration to
+--               - ContextName = 'ERP'
+--               - HandlerType = 'postTlgReceiveError'
+--
+-- HISTORY:      SIBB 2016-06-20 generated
+--               wf   2016-06-20 coded
+--
+-- @param        generated
+--
+-- @throws       none
+--
+-- =========================================================================
+PROCEDURE errorCustomerRcv(
+  pio_EC            IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'errorCustomerRcv';
+  vtSAPT_ZCustomer    tabSAPT_ZCustomer.typTabRow;
+
+BEGIN
+  gloLogPrj.traceIn('ControlId <'||pio_EC.ControlId||
+                    '> Action <' ||pio_EC.Action   ||
+                    '>:' ||pio_EC.ErrorInfo , LOCATION);
+
+  -- get values from  SAPT_ZCustomer
+  SELECT * BULK COLLECT INTO vtSAPT_ZCustomer
+    FROM SAPT_ZCustomer
+   WHERE ControlId = pio_EC.ControlId;
+
+  -- set the ATTR2/3 of TlgInfo via EC.FreeUse2/3
+  FOR vi IN 1..vtSAPT_ZCustomer.COUNT
+  LOOP
+    pio_EC.FreeUse2 := 'CustNo: '||vtSAPT_ZCustomer(vi).KUNNR;
+    EXIT; -- first one is good enough
+  END LOOP;
+
+  pio_EC.FreeUse3 := 'Count customers = '||vtSAPT_ZCustomer.COUNT;
+
+  gloERPUtilsPrj.setTlgInfo4EC(pio_EC, pi_Overwrite => TRUE);
+
+  -- core updates pio EC
+
+  gloLogPrj.traceOut(' ', LOCATION);
+
+
+END errorCustomerRcv; -- ===================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:    postCustomerRcv
+--
+-- DESCRIPTION:  post handling for telegram CustomerRcv (optional)
+--               can be called by Glo_HandlerList configuration to
+--               - ContextName = 'ERP'
+--               - HandlerType = 'postTlgReceive'
+--
+-- HISTORY:      ERP_SIBBNEXTRELEASE 2016-10-18 15:35 generated pre-code -- <<< SIBB-CUSTOMIZE >>>
+--
+-- @param        generated
+--
+-- @throws       none
+--
+-- =========================================================================
+PROCEDURE postCustomerRcv(
+  pio_EC            IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'postCustomerRcv';
+
+BEGIN
+  gloLogPrj.traceIn('ControlId <'||pio_EC.ControlId||
+                    '> Action <' ||pio_EC.Action   ||'>', LOCATION);
+
+
+  --  <<< SIBB-CUSTOMIZE >>> project specific post handling of business process
+  -- delete these lines when customizing had been done
+
+  gloLogPrj.trace('post processing to ControlId <'||pio_EC.ControlId||
+                  '> Action <' ||pio_EC.Action    ||'>', LOCATION);
+
+  gloLogPrj.traceOut(' ', LOCATION);
+
+END postCustomerRcv; -- ====================================================;
+
+-- =========================================================================
+--
+-- PROCEDURE:   processCustomerChar
+--
+-- DESCRIPTION: sets customer characteristics into ERP_Customer structure
+--
+--               Objects are generally tested for existance if pi_ObjName
+--               does not exist default SAPGRADECHAR is taken.
+--
+-- PRECONDITION: verify for mandatory values must be done previously !
+--               DDSAP_ATTR configuration for Objname used to handle
+--               characteristics    e.g <SAPCUSTCHAR>
+--
+--
+-- HISTORY:      wf 2017-05-08 created
+--
+-- @param pi_tCustomerChar           table of customer data characteristics to handle
+-- @param pio_tERP_CUSTOMER          ERP_Customer table structure filled by the message
+-- @param pio_EC                     ERP_CONTROL entry of processing
+-- @param pi_ObjName                 object name used with Characteristic processing
+--                                   Default: gloDefERPPrj.OBJ_SAPGRADECHAR
+--
+-- @throws gloERR4ERP.ERPCharErrorExists
+--         - if an error occured on processing characteristics
+--
+-- =========================================================================
+PROCEDURE processCustomerChar(
+  pi_tCustomerChar          IN      entERPChar.typTabERPChar
+ ,pio_tERP_CUSTOMER         IN OUT  tabERP_CUSTOMER.typTabRow
+ ,pio_EC                    IN OUT  NOCOPY ERP_CONTROL%ROWTYPE
+ ,pi_ObjName                IN      DDSAP_ATTR.OBJNAME%TYPE
+                                       DEFAULT gloDefERPPrj.OBJ_SAPCUSTCHAR
+)
+IS
+  LOCATION    CONSTANT gloLog.typLocation := PACKNAME ||'processCustomerChar';
+  vCharKey    entERPChar.typCharKey;
+
+BEGIN
+  gloLogPrj.traceIn('ObjName <'                  ||pi_ObjName             ||'> '||
+                    'total ERP_CUSTOMER count <' ||pio_tERP_Customer.COUNT||'> '||
+                    'total customer char count <'||pi_tCustomerChar.COUNT ||'>'
+                    , LOCATION);
+
+  -- handle all provided ERP_Customer entries
+  FOR vi IN 1..pio_tERP_Customer.COUNT
+  LOOP
+    -- determine charkey
+    vCharKey := entERPChar.setCharKey(pi_CharKeyPart1 => pio_tERP_Customer(vi).CUSTNO);
+
+    -- call char processing
+    kmpERPCharPrj.processCustomerChar(
+       pi_ObjName        => pi_ObjName
+      ,pi_CharKey        => vCharKey
+      ,pi_tCustomerChar  => pi_tCustomerChar
+      ,pio_ERP_Customer  => pio_tERP_CUSTOMER(vi)
+      ,pio_EC            => pio_EC);
+
+  END LOOP;
+
+  gloLogPrj.traceOut(' ', LOCATION);
+
+END processCustomerChar; 
+
+
+-- =========================================================================
+--
+-- PROCEDURE:   syncCustomer2OD
+--
+-- DESCRIPTION: call OD procedure to sync the customer data with OD
+--
+-- HISTORY:         fnij 2021-09-30 created
+--
+-- @param pio_tERP_CUSTOMER          ERP_Customer table structure filled by the message
+-- @param pio_EC                     ERP_CONTROL entry of processing
+--
+-- @throws  none
+--
+-- =========================================================================
+PROCEDURE syncCustomer2OD(
+   pi_tERP_CUSTOMER              IN     ERP_CUSTOMER%ROWTYPE, 
+   pio_EC                        IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME ||'syncCustomer2OD';
+  vCharKey           entERPChar.typCharKey;
+  vtErpPartnerChar   entERPChar.typTabERPChar;
+  vtErpCharEmpty     entERPChar.typTabERPChar;
+BEGIN
+  gloLogPrj.traceIn('ControlID <'||pio_EC.ControlId||
+                  '> Action <' ||pio_EC.Action   ||'>', LOCATION);
+
+
+  -- sync customer with Order dreassing
+
+    IF pi_tERP_CUSTOMER.SYS_KZ = gloDef.SYS_KZ_GELOESCHT THEN
+        gloLogPrj.trace('call OD delete customer for <'||pi_tERP_CUSTOMER.CUSTNO||
+                '>', LOCATION);
+      PPC.kmpODCustomerSync.deleteCustomer(pi_tERP_CUSTOMER.CUSTNO);
+    ELSE
+        gloLogPrj.trace('call OD insert/update customer for <'||pi_tERP_CUSTOMER.CUSTNO||
+                '>', LOCATION);
+      PPC.kmpODCustomerSync.insertUpdateCustomer(pi_tERP_CUSTOMER.CUSTNO);
+    END IF;
+
+EXCEPTION
+  WHEN OTHERS THEN
+    gloLogPrj.err('Error <'||SQLERRM||'>', LOCATION);
+
+    gloLogPrj.traceOut(' ', LOCATION);
+END syncCustomer2OD;
+
+
+-- ===========================================================================
+  --
+  -- FUNCTION: isCustomerTypeValid  
+  --
+  -- DESCRIPTION: Check if the customer type from telegram is valid 
+  --
+  --          <version> <author> <date> <change comment>
+  -- HISTORY: 000 zan 05.07.2024  created       
+  --
+  -- ===========================================================================
+FUNCTION isCustomerTypeValid (vCustType IN VARCHAR2)
+RETURN BOOLEAN
+IS
+
+  vCustTypeCounter NUMBER;
+
+BEGIN
+
+  SELECT COUNT(1) INTO vCustTypeCounter FROM XERP_ACCOUNT_GRP_MAPPING WHERE ERP_TYPE = vCustType;
+  IF vCustTypeCounter = 0 THEN
+    RETURN FALSE;
+  ELSE
+    RETURN TRUE;
+  END IF;
+      
+END;
+
+
+END kmpSAPMDCustomerRcvPrj;

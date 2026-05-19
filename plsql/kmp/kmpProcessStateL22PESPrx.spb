@@ -1,0 +1,607 @@
+create or replace PACKAGE BODY
+-- last update $Author: lgoulart $ $Date:: 2023-10-23 23:43:41 +0530 #$ $Revision: 1266 $
+kmpProcessStateL22PESPrx AS
+-- =========================================================================
+--
+-- Copyright (C) 2012 PSI Metals
+--
+-- PACKAGE:     kmpProcessStateL22PESPrx
+--
+-- DESCRIPTION: regarding processing of telegram ProcessStateL22PES
+--
+--              - message structure is given and will prepared for booking
+--              - material and characteristics will be created or modified
+--
+-- HISTORY:     adi 07-24-2023 created
+--
+-- =========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'kmpProcessStateL22PESPrx.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ----------------
+
+-- =========================================================================
+--
+-- FUNCTION:    L_getPPAR
+--
+-- DESCRIPTION: maps an PPAR to a attribute
+--
+-- HISTORY:     tgx 25.09.2013 created
+--
+-- =========================================================================
+FUNCTION L_getPPAR(
+  pi_Parameter  IN VARCHAR2,
+  pi_TPPar      IN TYPTPPAR := kmpDDGTOMapCtx.tgPPAR
+)
+RETURN TYPRPPAR
+IS
+  vPPAR TYPRPPAR;
+BEGIN
+  FOR vIdx IN 1..pi_TPPar.count()
+  LOOP
+    vPPar := pi_TPPar(vIdx);
+    IF (vPPar.Parameter = pi_Parameter) THEN
+      RETURN vPPar;
+    END IF;
+  END LOOP;
+
+  RETURN TYPRPPAR();
+END L_getPPAR;
+-- =========================================================================
+--
+-- PROCEDURE:    L_transferMatData
+--
+-- DESCRIPTION:  Fill the material data of message to internal material record structure
+--               
+-- HISTORY:      adi  2023-07-25 created
+--
+--==========================================================================
+PROCEDURE L_transferMatData (
+  pio_MatPrjRec   IN OUT  gloDefPrj.typMatPrjRec,
+  pi_FlagNewMat   IN      BOOLEAN :=TRUE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_transferMatData';
+  
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  -- Prepare Mat data 
+  IF pi_FlagNewMat THEN
+    pio_MatPrjRec.vMat.Bezeichnung    := L_getPPAR('HEAT_ID').SValueAct;
+    pio_MatPrjRec.vMat.HEATNO         := L_getPPAR('HEAT_ID').SValueAct;
+    pio_MatPrjRec.vMat.ME_ID          := LPAD(TO_CHAR(L_getPPAR('PLAN_SEQU_ID').SValueAct), 6, '0') || LPAD(TO_CHAR(L_getPPAR('PLAN_HEAT_POS').SValueAct), 2, '0');
+    pio_MatPrjRec.vMat.TYP            := entMat.TYPE_HEAT; --Type of Material is set to Heat Type ('S')
+  END IF;
+  
+  pio_MatPrjRec.vMat.Gew              := NVL(L_getPPAR('WEIGHT').ValueAct,L_getPPAR('HEAT_WEIGHT_EAF').ValueAct); -- Check for data in WEIGHT parameter else use the value of HEAT_WEIGHT_EAF
+  pio_MatPrjRec.vMat.GRADECHEMISTRY   := L_getPPAR('STEELGRADE').SValueAct;-- Grade for the Heat
+  
+  
+  gloLogPrj.traceOut('', LOCATION);                                 
+END L_transferMatData;
+
+-- =========================================================================
+--
+-- PROCEDURE:    L_createMat
+--
+-- DESCRIPTION:  create a Heat material
+--
+-- HISTORY:      adi  2023-07-25 created
+--
+--==========================================================================
+PROCEDURE L_createMat(
+  pi_BEZEICHNUNG IN     MAT.BEZEICHNUNG%TYPE,
+  pio_EC         IN OUT gloDefPrj.typEreigniskontextPrj
+  
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation      := PACKNAME||'L_createMat';
+  vLocation          gloDefPES.typLagerort   := NULL;
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+  
+  IF pi_BEZEICHNUNG IS NOT NULL 
+  THEN
+    gloLogPrj.detail(' Material <'
+      || pi_BEZEICHNUNG
+      ||'> will be created.', LOCATION
+    );
+    
+    -- Prepare the Material Data
+    L_transferMatData(
+      pio_MatPrjRec   => vMatPrjRec,
+      pi_FlagNewMat   => TRUE
+    );
+    
+    -- Create Material
+    kmpPES.MatInitialentstehung(
+      pio_MatPrjRec    => vMatPrjRec,
+      pio_EK           => pio_EC,
+      pi_Lagerort      => vLocation           
+    );
+    
+    gloLogPrj.detail(' Material <'
+      || vMatPrjRec.vMat.Bezeichnung
+      ||'> created.', LOCATION
+    );
+  ELSE
+    glo.assert ( FALSE, 'Material LocalID field is empty');
+  END IF;
+  gloLogPrj.traceOut('', LOCATION);
+END L_createMat;
+
+
+-- =========================================================================
+--
+-- FUNCTION:    L_setEventContext
+--
+-- DESCRIPTION: set category and reference masks.
+--
+-- HISTORY:     tgx 2012.08.12
+--
+-- @param  pio_EC  event context.
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE L_setEventContext(
+  pio_EC       IN OUT NOCOPY gloDefPrj.typEreigniskontextPrj,
+  pi_Mandatory IN            BOOLEAN := TRUE)
+IS
+BEGIN
+  -- sets the event context based on the header of the telegram
+  pio_EC := kmpDDGTOMapCtx.vgEventContext;
+  -- clear the last selection
+  kmpDDGTOMapCtx.tgAnlage.delete();
+  -- read the line
+  IF (pi_Mandatory OR NOT gloTxt.isEmptyStr(pio_EC.Anlage)) THEN
+    tabAnlage.sel(pio_EC.Anlage, kmpDDGTOMapCtx.tgAnlage(1));
+  END IF;
+END L_setEventContext;
+-- =========================================================================
+--
+-- PROCEDURE:    L_createHeatPO
+--
+-- DESCRIPTION:  create a Heat PO
+--
+-- HISTORY:      adi  2023-07-25 created
+--
+--==========================================================================
+PROCEDURE L_createHeatPO(
+  pi_MatId                  MAT.BEZEICHNUNG%TYPE,
+  pi_PoMdId          IN     FAU_ST.FAU_ST_ID%TYPE,
+  pi_IsTemplate      IN     BOOLEAN := TRUE,
+  pio_ECtx           IN OUT gloDefPrj.typEreigniskontextPrj,
+  po_PoId               OUT FAU.FA_NR%TYPE
+  
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation      := PACKNAME||'L_createHeatPO';
+  vPoChain           entPolDef.typPOChain;
+  vProcessingFlag    entPOLDef.typProcessingFlag;
+BEGIN
+  gloLogPrj.traceIn('Create Heat PO for Material : '||pi_MatId, LOCATION);
+  
+  vProcessingFlag := entPOLDef.PROCESSINGFLAG_INSERT;
+  BEGIN
+
+    IF pi_IsTemplate THEN
+      gloLogPrj.traceIn('Load from PO Template', LOCATION);
+      kmpPOLTemplate.loadPoFromPoTemplate( pi_PoMdId, vPoChain );
+    END IF;
+
+    -- Set the PO details
+    vPoChain.vFAURec_L(1).vFAUPrjRec.vFAU.Fa_Nr       := pi_MatId;
+    vPoChain.vFAURec_L(1).vFAUPrjRec.vFAU.AUFTRAGSART := 'VIRTUAL';
+
+    -- Create PO
+    kmpPOL.processPOChain (
+      pi_ProcessingFlag   => vProcessingFlag,
+      pi_FlagWithExpand   => FALSE,
+      pio_POChainNew      => vPoChain,
+      pi_CompareMergeAll  => FALSE,
+      pio_EK              => pio_ECtx 
+    );
+    po_PoId := vPoChain.vFAURec_L(1).vFAUPrjRec.vFAU.Fa_Nr;
+  
+  EXCEPTION WHEN OTHERS THEN
+    glo.assert(FALSE,'Error occurred while creation of Heat PO '
+    );
+  END;
+  gloLogPrj.traceOut('', LOCATION);
+END L_createHeatPO;
+-- =========================================================================
+--
+-- PROCEDURE:    L_updateXHeatRecord
+--
+-- DESCRIPTION:  Update XHeat record
+--
+-- HISTORY:      adi  2023-08-17 created
+--
+--==========================================================================
+PROCEDURE L_updateXHeatRecord(
+  pio_MatPrjRec      IN OUT gloDefPrj.typMatPrjRec  
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation      := PACKNAME||'L_updateXHeatRecord';
+  vPlanSequId        VARCHAR2(10);
+  vPlanHeatPos       VARCHAR2(10);
+  vXHEAT             XHEAT%ROWTYPE; 
+  vPg                PG%ROWTYPE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  vPlanSequId    := L_getPPAR('PLAN_SEQU_ID').SValueAct;
+  vPlanHeatPos   := L_getPPAR('PLAN_HEAT_POS').SValueAct;
+
+  BEGIN
+
+  SELECT * INTO vXHEAT 
+  FROM   XHEAT 
+  WHERE  XHEAT.TUNDISHSEQID  = vPlanSequId
+    AND  XHEAT.HEATPOSITION  = vPlanHeatPos;
+  
+  EXCEPTION 
+    WHEN NO_DATA_FOUND THEN
+      glo.assert(FALSE,'No data found in vXHEAT table for PLAN_SEQU_ID <'
+        || vPlanSequId  || '> and PLAN_HEAT_POS <'
+        || vPlanHeatPos || '>.'
+      );
+    WHEN TOO_MANY_ROWS THEN
+      glo.assert(FALSE,'Too many records found in vXHEAT table for PLAN_SEQU_ID <'
+        || vPlanSequId  || '> and PLAN_HEAT_POS <'
+        || vPlanHeatPos || '>.'
+      );
+    WHEN OTHERS THEN
+      glo.assert(FALSE,'Error occurred while getting vXHEAT record for PLAN_SEQU_ID <'
+        || vPlanSequId  || '> and PLAN_HEAT_POS <'
+        || vPlanHeatPos || '>.'
+      );
+  END;
+
+  Begin
+    -- Get the PG record
+    tabPG.sel(vXHEAT.PG_ID, vPg);
+
+  EXCEPTION 
+    WHEN NO_DATA_FOUND THEN
+      glo.assert(FALSE,'No data found in PG table for vXHEAT.PG_ID <'
+        || vXHEAT.PG_ID  || '>.'
+      );
+
+  END;  
+
+  -- Update the MAT record
+  -- Set the value of MAT.PGBEZEICHNUNGIST as per the PG record
+  pio_MatPrjRec.vMat.PGBEZEICHNUNGIST := vPg.PGBEZEICHNUNG ; 
+
+  gloLogPrj.detail(
+    ' Updated Material record with BEZEICHNUNG <:'||pio_MatPrjRec.vMat.BEZEICHNUNG
+    ||'> Set the value of PGBEZEICHNUNGIST to: <'
+    || pio_MatPrjRec.vMat.PGBEZEICHNUNGIST
+    ||'>', LOCATION
+  );
+
+  -- Set the XHEAT.STATUS value to PRocessing
+  vXHEAT.STATUS := 'PROCESSING';
+
+  -- Update the XHeat record
+  tabXHEAT.upd (vXHEAT);
+
+  gloLogPrj.detail(
+    ' Updated XHEAT record with PG_ID <:'||vXHEAT.PG_ID
+    ||'> Set the value of STATUS to: <'
+    || pio_MatPrjRec.vMat.BEZEICHNUNG
+    ||'>', LOCATION
+  );  
+  
+  
+  gloLogPrj.traceOut('', LOCATION);
+END L_updateXHeatRecord;
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookUpdateL22PES
+--
+-- DESCRIPTION: handle Tlg "bookUpdate".
+--              The material will be updated with the values given in the
+--              parameter list, based on the mapping found in the DD object
+--              called "PROCESSSTATEL22PESPARAMETERLIST.UPDATE".
+--
+-- HISTORY:     vp  09.03.2020 created
+--              adi 2023-07-25 updated
+-- =========================================================================
+PROCEDURE L_bookUpdateL22PES(
+  pi_MatPrjRec IN   gloDefPrj.typMatPrjRec,
+  pi_ECtx      IN   gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := 'L_bookUpdateL22PES';
+  vEC               gloDefPrj.typEreigniskontextPrj;
+  vMatPrjRec        gloDefPrj.typMatPrjRec;
+  tMatPrjRecDummy   gloDefPrj.typMatPrjRec_L;
+  vMatPrjRecOld     gloDefPrj.typMatPrjRec;
+BEGIN
+  
+  vEC        := pi_ECtx;
+  
+  vMatPrjRec := pi_MatPrjRec;
+  
+  gloLogPrj.traceIn(entMatPESprj.toString(vMatPrjRec.vMat), LOCATION);
+
+  kmpCheckPES.checkMatCharged(vMatPrjRec.vMat.ME_ID);
+
+  -- If the material has a shape, it is not allowed to make any change.
+  -- If this is too strict, then it should at least be checked below together with the
+  -- bundles and the coil parts. Geometry and weight changes should not be acceptable
+  -- on material with shape (aka crazy coils).
+  IF entMatShapePES.hasMatshape(vMatPrjRec.vMat) THEN
+    gloErr4PES.raiseGeomChangeForbid4MatShape(pi_MatLocalId => vMatPrjRec.vMat.BEZEICHNUNG);
+  END IF;
+
+  -- as long as localID is given via separate parameter this code has to be used.
+  --L_setEventContext(vEC, FALSE);
+
+  vEC.FA_NR  := vMatPrjRec.vMat.FA_NR;
+  vEC.AG_ID  := vMatPrjRec.vMat.AG_ID;
+  vEC.SUBTYP := gloDef.SUBTYP_BOOKUPDATE;
+  vEC.FlagSkipImplAllocCheck := FALSE;
+
+  --update event context about proxy line information
+  --do not check line 2 step, because this method may be called after production.
+  --In this case the step is already the next step, but the line is the one of
+  --the production.
+  kmpUtilsPES.modifyECtx4ProxyLine( vEC, pi_Check4SameProxyUsage => FALSE );
+
+  vMatPrjRecOld := vMatPrjRec;
+ 
+  -- < Characteristics Deletion >
+  -- Get the MATCHAR from DB and delete them 
+  FOR vMatCharDB IN (select * from MATCHAR WHERE ME_ID = vMatPrjRec.vMAT.ME_ID) LOOP       
+    tabMATCHAR.del(pi_CHARID => vMatCharDB.CHARID);
+    gloLogPrj.traceIn('MATCHAR Deleted -- <CHARID> '|| vMatCharDB.CHARID ||'<CHARNAME>'||vMatCharDB.CHARNAME||'<ME_ID> '|| vMatCharDB.ME_ID, LOCATION);
+  END LOOP;
+
+  kmpPPARPESPrj.fillMatFromPPAR (pi_MatInputPrjRec_L => tMatPrjRecDummy
+                                ,pio_MatPrjRec       => vMatPrjRec
+                                ,pio_TPPAR           => kmpDDGTOMapCtx.tgPPAR
+                                ,pi_EK               => vEC
+                                ,pi_RemoveParameter  => FALSE
+                                ,pi_CheckNewMat      => FALSE);
+
+  -- for bundle and coil parts changes in material geometry and weight are not allowed
+  IF (kmpProdJoinedCoilPES.isJoinedCoil(vMatPrjRec.vMat)
+    OR entMat.isBundle(vMatPrjRec.vMat))
+   AND (NVL(vMatPrjRecOld.vMat.LAENGE, 0) <> NVL(vMatPrjRec.vMat.LAENGE, 0)
+     OR NVL(vMatPrjRecOld.vMat.BREITE, 0) <> NVL(vMatPrjRec.vMat.BREITE, 0)
+     OR NVL(vMatPrjRecOld.vMat.DICKE, 0)  <> NVL(vMatPrjRec.vMat.DICKE, 0)
+     OR NVL(vMatPrjRecOld.vMat.GEW, 0)    <> NVL(vMatPrjRec.vMat.GEW, 0))
+  THEN
+    gloErr4PES.raiseGeomChangeForbid4MatShape(pi_MatLocalId => vMatPrjRecOld.vMat.BEZEICHNUNG);
+  END IF;
+
+  -- Update the Material Data
+  L_transferMatData(
+    pio_MatPrjRec   => vMatPrjRec,
+    pi_FlagNewMat   => FALSE
+  );
+  -- update material
+  kmpPES.MatCorrection(pio_MatPrjRec   => vMatPrjRec
+                      ,pio_EC          => vEC
+                      ,pi_MatPrjRecOld => vMatPrjRecOld);
+
+  gloLogPrj.traceOut('', LOCATION);
+END L_bookUpdateL22PES;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_deleteMatCharacteristics
+--
+-- DESCRIPTION: Description.
+--
+-- HISTORY:     lgs 2023-10-19 created
+--
+-- ===========================================================================
+PROCEDURE L_deleteMatCharacteristics
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_deleteMatCharacteristics';
+  vMatIdx            INTEGER;
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  -- Load the material and all its characteristics
+  vMatIdx := kmpDDGTOMapCtx.chkMat(gloDD.CHECK_ONE);
+  entMat.sel(
+    pi_ME_Id            => kmpDDGTOMapCtx.tgMat(vMatIdx).ME_ID,
+    pio_MatPrjRec       => vMatPrjRec,
+    pi_FlagLoadAllChars => TRUE);
+  gloLogPrj.trace(entMatPESprj.toString(vMatPrjRec.vMat), LOCATION);
+
+  -- Loop through all the material characteristics deleting one by one
+  FOR viCharIdx IN 1 .. vMatPrjRec.vMatCharCont.tChars.COUNT LOOP
+    tabMatChar.del(vMatPrjRec.vMatCharCont.tChars(viCharIdx).CHARID);
+  END LOOP;
+
+  gloLogPrj.traceOut(vMatPrjRec.vMatCharCont.tChars.COUNT || ' characteristics deleted', LOCATION);
+END L_deleteMatCharacteristics;
+
+-- ===========================================================================
+-- PROCEDURE:   bookHeatProcessStateL22PES
+--
+-- DESCRIPTION: Create or Update Heat material
+--
+-- HISTORY:     adi 2023-07 created
+--
+-- ===========================================================================
+PROCEDURE bookHeatProcessStateL22PES
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'bookHeatProcessStateL22PES';
+
+  vLocation          gloDefPES.typLagerort := NULL;
+  vMatId             MAT.BEZEICHNUNG%TYPE;
+  vMatPrjRec         gloDefPrj.typMatPrjRec;
+  vEC                gloDefPrj.typEreigniskontextPrj;
+  vPoId              FAU.FA_NR%TYPE;
+  vHeatPOTemplate    FAU_ST.FAU_ST_ID%TYPE;
+
+BEGIN
+
+  L_setEventContext(vEC, FALSE);
+
+  -- Get the Heat Local Id from the parameter HEAT_ID
+  vMatId          := L_getPPAR('HEAT_ID').SValueAct;
+  
+  -- Get the Heat PO Template name from the Glo Parameter HeatPOTemplate
+  vHeatPOTemplate := gloParameterPrj.getHeatPOTemplate();
+
+  gloLogPrj.traceIn('given by tlg MatId.LocalId <' 
+    ||vMatId||'>',
+    LOCATION
+  ); 
+
+  -- Check and raise error if Material LocalID is NULL
+  glo.assert(vMatId IS NOT NULL, 'Material LocalID is empty');
+  
+  -- Check if Matrial Exists
+  entMat.selByName(vMatId, vMatPrjRec, FALSE, FALSE);
+
+  gloLogPrj.detail(
+    ' Material BEZEICHNUNG<'
+    || vMatPrjRec.vMat.BEZEICHNUNG
+    ||'>', LOCATION
+  );
+
+  IF vMatPrjRec.vMat.BEZEICHNUNG IS NULL THEN
+
+    --Creat Material
+    L_createMat(
+      pi_BEZEICHNUNG => vMatId,
+      pio_EC         => vEC
+    );
+
+    -- Get the Material details
+    entMat.selByName(vMatId, vMatPrjRec, FALSE, FALSE);
+
+    -- Set the PO ID as Heat BEZEICHNUNG
+    vPoId := vMatPrjRec.vMat.BEZEICHNUNG ;
+
+    -- Check if the Heat PO exsists 
+    IF NOT tabFAU.exist(vPoId) THEN
+      -- Create Heat PO using the template PO
+      L_createHeatPO(
+        pi_MatId     => vMatPrjRec.vMat.BEZEICHNUNG,
+        pi_PoMdId    => vHeatPOTemplate,
+        pio_ECtx     => vEC,
+        po_PoId      => vPoId
+      );
+
+      gloLogPrj.trace('Heat PO <' || vPoId || '> created for material: ' || vMatPrjRec.vMat.BEZEICHNUNG, LOCATION);
+    END IF;
+    
+    --Allocate Material to Heat PO
+    vEC.FA_NR := vPoId;
+    vEC.AG_ID := entFagPES.getAg_Id2Agtyp(pi_Fa_Nr => vPoId, pi_Agtyp => 'CC');
+
+    kmpPES.MatAnbinden (
+      pio_MatPrjRec       => vMatPrjRec,
+      pio_EK              => vEC
+    );
+  
+  END IF;
+
+  -- Get the material record
+  entMat.selByName(vMatId, vMatPrjRec, FALSE, FALSE);
+
+  -- Handle XHEAT record
+  L_updateXHeatRecord( pio_MatPrjRec => vMatPrjRec);
+
+
+  -- update material data
+  L_bookUpdateL22PES(
+    pi_MatPrjRec => vMatPrjRec,
+    pi_ECtx      => vEC
+  );
+  
+  gloLogPrj.traceOut('', LOCATION);
+END bookHeatProcessStateL22PES;
+
+-- ===========================================================================
+-- PROCEDURE:   bookProcessStateL22PES
+--
+-- DESCRIPTION: Book Process State telegram
+--
+-- HISTORY:     adi 2023-07 created
+--
+-- ===========================================================================
+PROCEDURE bookProcessStateL22PES(
+  pi_TlgType IN gloTlg.typTlgType,
+  pi_Action  IN VARCHAR2
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'bookProcessStateL22PES';
+
+BEGIN
+
+  gloLogPrj.traceIn(
+    'Event Code <' 
+    || pi_Action || '>',
+    LOCATION
+  ); 
+
+  CASE pi_Action
+  WHEN 'HEAT' THEN
+    bookHeatProcessStateL22PES;
+
+  WHEN 'PLANT_DATA' THEN
+    bookHeatProcessStateL22PES; -- To be changed later <<PRJ_AMSESTPUB-311>>
+        
+  ELSE
+    glo.assert(FALSE, 'The EventCode <'||pi_Action||'> is not known');
+  END CASE;
+
+  gloLogPrj.traceOut('', LOCATION);
+END bookProcessStateL22PES;
+
+-- ===========================================================================
+-- PROCEDURE:   preBookProcessStateL22PES
+--
+-- DESCRIPTION: Preprocessor before booking Process State telegram
+--
+-- HISTORY:     lgs 2023-10 created
+--
+-- ===========================================================================
+PROCEDURE preBookProcessStateL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+) IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME ||'bookProcessStateL22PES';
+  vAction   VARCHAR2(50);
+BEGIN
+  gloLogPrj.traceIn(pi_TlgType, LOCATION);
+
+  vAction := UPPER(L_getPPar(gloDefPESL2.DDATTR_EVENTCODE).SVALUEACT);
+  gloLogPrj.trace('Event code is <' || vAction || '>', LOCATION);
+
+  CASE vAction
+
+    WHEN 'UPDATE' THEN
+      L_deleteMatCharacteristics;
+      
+    ELSE
+      gloLogPrj.trace('Nothing to do for this event code', LOCATION);
+
+  END CASE;
+
+  gloLogPrj.traceOut('', LOCATION);
+END preBookProcessStateL22PES;
+
+-- =========================================================================
+END kmpProcessStateL22PESPrx;

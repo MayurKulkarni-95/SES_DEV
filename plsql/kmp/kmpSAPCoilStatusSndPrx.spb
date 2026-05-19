@@ -1,0 +1,1499 @@
+create or replace PACKAGE BODY kmpSAPCoilStatusSndPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2017 PSI Metals
+--
+-- PACKAGE:     kmpSAPCoilStatusSndPrx
+--
+-- HISTORY:     lgs 2023-11-23 created
+--
+-- last update $Author: vishal.panwar $ $Date:: 2025-10-27 12:17:28 +0530 #$ $Revision: 29500 $
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'kmpSAPCoilStatusSndPrx.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+
+-- =========================================================================
+--
+-- FUNCTION:    L_getGMData2EC
+--
+-- DESCRIPTION: returns entries into ERP_GMDATA-array as fetched to ERP_CONTROL.CONTROLID
+--
+-- HISTORY:     wf 2014-06-18 created
+--
+-- @param pio_EC        ERP_Control row type
+-- @return  vtGMdata    Array for mapping from ERP_GMDATA
+--
+-- @throws       gloErr4ERP.NotExistGMData
+--               - if no data found in ERP_GMDATA to pio_EC
+--
+-- =========================================================================
+FUNCTION L_getGMData2EC(
+  pi_EC IN ERP_CONTROL%ROWTYPE
+)
+RETURN  tabERP_GMDATA.typTabRow
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME || 'L_getGMData2EC';
+  vtGMData  tabERP_GMDATA.typTabRow ;
+
+BEGIN
+  gloLogPrj.traceIn('CtrlId <'||pi_EC.ControlId||'>', LOCATION);
+
+  SELECT * BULK COLLECT INTO vtGMDATA FROM ERP_GMData
+   WHERE CONTROLID = pi_EC.ControlId;
+
+  IF vtGMDATA.COUNT = 0 THEN
+    gloErr4ERP.raiseNotExistGMData(pi_EC.ControlId, pi_EC.ACTION);
+  END IF;
+
+  gloLogPrj.traceOut('vtGMData.Count <'||vtGMdata.Count||'>', LOCATION);
+  RETURN (vtGMData);
+
+END L_getGMData2EC; -- =====================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:    L_insSAPT_CoilStatusSnd
+--
+-- DESCRIPTION:  insert into SAPT_tables for message CoilStatusSnd
+--
+-- @param        generated
+--
+-- @throws       none
+--
+-- =========================================================================
+PROCEDURE L_insSAPT_CoilStatusSnd(
+   pi_ControlID                    IN     ERP_CONTROL.ControlId%TYPE
+  ,pio_tSAPT_COILSTATUSSND         IN OUT tabSAPT_COILSTATUSSND.typTabRow
+  ,pio_tSAPT_ZBATCHCHAR            IN OUT tabSAPT_ZBATCHCHAR.typTabRow
+  ,pio_tSAPT_ZDEFECT               IN OUT tabSAPT_ZDEFECT.typTabRow
+  ,pio_tSAPT_ZGMITEM               IN OUT tabSAPT_ZGMITEM.typTabRow
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'L_insSAPT_CoilStatusSnd';
+
+BEGIN
+  gloLogPrj.traceIn('CtrlId <'||pi_ControlId||'>', LOCATION);
+
+-- -----------------------------------------------------------------------
+
+  -- gloLogPrj.dbg('pio_tSAPT_COILSTATUSSND.COUNT <'||
+  --                pio_tSAPT_COILSTATUSSND.COUNT   ||'>', LOCATION);
+
+  IF pio_tSAPT_COILSTATUSSND.COUNT = 0
+  THEN -- insert single entry
+    pio_tSAPT_COILSTATUSSND(1) := NULL;
+    pio_tSAPT_COILSTATUSSND(1).CONTROLID := pi_ControlId;
+    tabSAPT_CoilStatusSnd.ins(pio_tSAPT_COILSTATUSSND(1));
+  ELSE
+    FOR vi IN 1 .. pio_tSAPT_COILSTATUSSND.COUNT
+    LOOP
+      pio_tSAPT_COILSTATUSSND(vi).CONTROLID := pi_ControlID;
+      tabSAPT_CoilStatusSnd.ins(pio_tSAPT_COILSTATUSSND(vi));
+    END LOOP ; -- SAPT_COILSTATUSSND
+  END IF;
+
+  -- -----------------------------------------------------------------------
+
+  -- gloLogPrj.dbg('pio_tSAPT_ZBatchChar.COUNT <'||
+  --                pio_tSAPT_ZBatchChar.COUNT   ||'>', LOCATION);
+
+  FOR vi IN 1 .. pio_tSAPT_ZBatchChar.COUNT
+  LOOP
+    pio_tSAPT_ZBatchChar(vi).CONTROLID := pi_ControlID;
+    tabSAPT_ZBatchChar.ins(pio_tSAPT_ZBatchChar(vi));
+  END LOOP ; -- SAPT_ZBatchChar
+
+  -- -----------------------------------------------------------------------
+
+  -- gloLogPrj.dbg('pio_tSAPT_ZDefect.COUNT <'||
+  --                pio_tSAPT_ZDefect.COUNT   ||'>', LOCATION);
+
+  FOR vi IN 1 .. pio_tSAPT_ZDefect.COUNT
+  LOOP
+    pio_tSAPT_ZDefect(vi).CONTROLID := pi_ControlID;
+    tabSAPT_ZDefect.ins(pio_tSAPT_ZDefect(vi));
+  END LOOP ; -- SAPT_ZDefect
+
+  -- -----------------------------------------------------------------------
+
+  -- gloLogPrj.dbg('pio_tSAPT_ZGMItem.COUNT <'||
+  --                pio_tSAPT_ZGMItem.COUNT   ||'>', LOCATION);
+
+  FOR vi IN 1 .. pio_tSAPT_ZGMItem.COUNT
+  LOOP
+    pio_tSAPT_ZGMItem(vi).CONTROLID := pi_ControlID;
+    tabSAPT_ZGMItem.ins(pio_tSAPT_ZGMItem(vi));
+  END LOOP ; -- SAPT_ZGMItem
+
+  gloLogPrj.traceOut(' ', LOCATION);
+
+END L_insSAPT_CoilStatusSnd; -- ============================================
+
+-- ===========================================================================
+--
+-- FUNCTION:        L_getControlIdPreviouslySent
+--
+-- HISTORY:         mzietara 2024-11-12 created
+--
+-- @param pi_EC     Current row of ERP_CONTROL
+-- @return          The highest ControlId with status sent
+--
+-- ===========================================================================
+FUNCTION L_getControlIdPreviouslySent (
+  pi_EC             IN    ERP_CONTROL%ROWTYPE
+)
+RETURN ERP_CONTROL.CONTROLID%TYPE
+IS
+  LOCATION                  CONSTANT  gloLog.typLocation := PACKNAME||'L_getControlIdPreviouslySent';
+  vControlIdPreviouslySent            ERP_CONTROL.ControlId%TYPE;  
+BEGIN
+  gloLogPrj.traceIn(pi_EC.ControlID, LOCATION);
+
+  SELECT MAX(CONTROLID) INTO vControlIdPreviouslySent
+  FROM ERP_CONTROL
+  WHERE STATE = entERP_CONTROL.STATE_SENT
+      AND MESSAGETYPE = pi_EC.MessageType
+      AND ACTION = pi_EC.Action
+      AND ME_ID = pi_EC.ME_ID
+      AND CONTROLID != pi_EC.ControlID;
+
+  gloLogPrj.traceOut(vControlIdPreviouslySent, LOCATION);
+  RETURN vControlIdPreviouslySent;
+END L_getControlIdPreviouslySent;
+
+-- ===========================================================================
+--
+-- FUNCTION:      L_CountChangesOnSapBatchChar
+--
+-- HISTORY:       mzietara 2024-11-13 created
+--
+-- @param pi_ControlIdCurrent   - ControlIf for data to be sent
+-- @param pi_ControlIdPrevious  - ControlId for already sent data
+-- @return        Sum of changes on particular tables
+--
+-- ===========================================================================
+FUNCTION L_CountChangesOnSapBatchChar (
+  pi_ControlIdCurrent   IN      ERP_CONTROL.ControlId%TYPE,
+  pi_ControlIdPrevious  IN      ERP_CONTROL.ControlId%TYPE
+)
+RETURN INTEGER
+IS
+  LOCATION                CONSTANT  gloLog.typLocation := PACKNAME||'L_CountChangesOnSapBatchChar';
+  PLACEHOLDER_C           CONSTANT  VARCHAR2(1)   := '-';
+  PLACEHOLDER_N           CONSTANT  INTEGER       := -99999;
+  vZBatchCharChangesCnt             INTEGER;
+BEGIN  
+  gloLogPrj.traceIn('pi_ControlIdCurrent <'||pi_ControlIdCurrent||'>', LOCATION);
+
+  gloLogPrj.traceIn('Current ControlId <'||pi_ControlIdCurrent||
+                    '> Previous ControlId <' ||pi_ControlIdPrevious||'>', LOCATION);
+
+  WITH SAPT_ZBATCHCHAR_SELECTED AS
+      (SELECT * FROM SAPT_ZBATCHCHAR WHERE CONTROLID IN (pi_ControlIdPrevious,pi_ControlIdCurrent)
+  )
+  SELECT      COUNT(*) INTO vZBatchCharChangesCnt
+  FROM        SAPT_ZBATCHCHAR_SELECTED curr
+  FULL JOIN   SAPT_ZBATCHCHAR_SELECTED prev
+     ON curr.MATERIAL = prev.MATERIAL
+    AND curr.BATCH = prev.BATCH
+    AND curr.PLANT = prev.PLANT
+    AND curr.ATNAM = prev.ATNAM
+    AND curr.CONTROLID = pi_ControlIdCurrent
+    AND prev.CONTROLID = pi_ControlIdPrevious
+  WHERE   (curr.CONTROLID = pi_ControlIdCurrent OR prev.CONTROLID = pi_ControlIdPrevious)
+    AND   (
+             NVL(curr.ATWRT, PLACEHOLDER_C) != NVL(prev.ATWRT, PLACEHOLDER_C)
+          OR NVL(curr.ATWTB, PLACEHOLDER_C) != NVL(prev.ATWTB, PLACEHOLDER_C)
+          OR NVL(curr.ATNUM, PLACEHOLDER_N) != NVL(prev.ATNUM, PLACEHOLDER_N)
+          OR NVL(curr.ATFLV, PLACEHOLDER_N) != NVL(prev.ATFLV, PLACEHOLDER_N)
+          OR NVL(curr.ATFLB, PLACEHOLDER_N) != NVL(prev.ATFLB, PLACEHOLDER_N)
+          OR NVL(curr.UNIT,  PLACEHOLDER_C) != NVL(prev.UNIT,  PLACEHOLDER_C)
+          )
+    --do not treat change of status from 'A - created' to 'M - updated' as required to send
+    AND  NOT (    prev.ATNAM = COIL_STATUS_CHARNAME AND prev.ATWRT = COIL_STATUS_CREATED
+              AND curr.ATNAM = COIL_STATUS_CHARNAME AND curr.ATWRT = COIL_STATUS_MODIFIED)
+  ;
+
+  gloLogPrj.traceOut(vZBatchCharChangesCnt, LOCATION);
+  RETURN vZBatchCharChangesCnt;
+END L_CountChangesOnSapBatchChar;
+
+-- ===========================================================================
+--
+-- FUNCTION:        L_isSameDataLikePreviouslySent
+--
+-- HISTORY:         mzietara 2024-11-12 created
+--
+-- @param pi_EC     Current row of ERP_CONTROL
+-- @return          TRUE once data for all searched tables are the same
+--                  otherwise FALSE
+--
+-- ===========================================================================
+FUNCTION L_isSameDataLikePreviouslySent (
+  pi_EC             IN    ERP_CONTROL%ROWTYPE
+)
+RETURN BOOLEAN
+IS
+  LOCATION                CONSTANT  gloLog.typLocation := PACKNAME||'L_isSameDataLikePreviouslySent';
+  vControlIdCurrent       CONSTANT  ERP_CONTROL.ControlId%TYPE := pi_EC.ControlID;
+  vControlIdPreviouslySent          ERP_CONTROL.ControlId%TYPE;
+  vRet                              BOOLEAN := FALSE;
+BEGIN
+  gloLogPrj.traceIn('ControlId <'||vControlIdCurrent||'>', LOCATION);
+
+  vControlIdPreviouslySent := L_getControlIdPreviouslySent(pi_EC);
+
+  IF vControlIdPreviouslySent IS NOT NULL
+    AND L_CountChangesOnSapBatchChar(vControlIdCurrent,vControlIdPreviouslySent) = 0
+  THEN
+    vRet := TRUE;
+  END IF;
+
+  gloLogPrj.traceOut(gloTxt.BoolToString(vRet), LOCATION);
+  RETURN vRet;
+END L_isSameDataLikePreviouslySent;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_fillPlannedSalesOrder
+--
+-- DESCRIPTION: 
+--
+-- HISTORY:     lgs 2024-05-02 created
+--
+-- @param pi_ME_ID        
+-- @param pio_tBatchChar  
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE L_fillPlannedSalesOrder (
+  pi_FA_NR        IN      MAT.FA_NR%TYPE,
+  pi_BatchCharKey IN      entERPChar.typCharKey,
+  pio_tBatchChar  IN OUT  entERPChar.typTabERPChar)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_fillPlannedSalesOrder';
+  vAU_NR          FAU.AU_NR%TYPE;
+  vSONr           DEMAND.ORDERID%TYPE;
+  vSOItemNr       TAP.ORDERITEMID%TYPE;
+BEGIN
+  gloLogPrj.traceIn(pi_FA_NR, LOCATION);
+
+  kmpFauPrx.getSalesOrderNumberAndItem(pi_FA_NR,vSONr,vSOItemNr);
+     
+  pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := pi_BatchCharKey;
+  pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZLAMPEDI';
+  pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := vSONr;
+
+  pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := pi_BatchCharKey;
+  pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZLAMPART';
+  pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := vSOItemNr;
+  
+  gloLogPrj.traceOut('', LOCATION);
+END L_fillPlannedSalesOrder;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_prepManualBCUpload
+--
+-- DESCRIPTION: 
+--
+-- HISTORY:     lgs 2024-03-07 created
+--              vp  2025-10-16, Need to chage TP_XXX parameters for CP_XXX
+--
+-- @param pio_tMat        
+-- @param pio_tBatchChar  
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE L_prepManualBCUpload (
+  pi_EC           IN      ERP_CONTROL%ROWTYPE,
+  pio_tMat        IN OUT  tabMAT.typTabRow,
+  pio_tBatchChar  IN OUT  entERPChar.typTabERPChar,
+  pi_EventId      IN      ERP_CONTROL.EREIGNISID%TYPE
+)
+IS
+  LOCATION       CONSTANT gloLog.typLocation := PACKNAME||'L_prepManualBCUpload';
+  vBatchCharKey           entERPChar.typCharKey := NULL;
+  vMotherCoil             MAT%ROWTYPE;
+  vPOCHARNAME             POCHAR.CHARNAME%TYPE;
+  vFAU                    FAU%ROWTYPE;
+  vFagVP                  FAGVP%ROWTYPE;
+  vAnlage                 ANLAGE%ROWTYPE;
+  vRepairPJ               PRODUCTIONJOURNAL%ROWTYPE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  FOR vi IN 1 .. pio_tMat.COUNT LOOP
+
+    -- set Charkey
+    vBatchCharKey := entERPCharKeyPrj.getCharKey2ERPMaterial(
+      pi_ERPPlant         => pio_tMat(vi).ERPWerk,
+      pi_ERPMaterialNr    => pio_tMat(vi).ERPMaterialNr,
+      pi_ERPBatchNr       => pio_tMat(vi).ERPChargeNR
+    );
+
+    -- Type of message
+    pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+    pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := COIL_STATUS_CHARNAME;
+    
+    IF pio_tMat(vi).SYS_KZ = 'D' THEN
+      pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE  := COIL_STATUS_DELETED;
+    ELSIF pi_EC.FREEUSE5 = 'CoilCreation' THEN
+      pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE  := COIL_STATUS_CREATED;
+    ELSE
+      pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE  := COIL_STATUS_MODIFIED;
+    END IF;
+
+    -- Product type
+    IF pio_tMat(vi).ERPMATERIALNR IS NOT NULL THEN
+      pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+      pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZTIPPROD';
+      CASE pio_tMat(vi).ERPMATERIALNR
+        WHEN gloDefPrx.HR_MATERIAL THEN pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE := 'N';
+        WHEN gloDefPrx.PICKLED_MATERIAL THEN pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE := 'D';
+        ELSE pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE := NULL;
+      END CASE;
+      
+      pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+      pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZTIPBOBIN';
+      CASE
+        WHEN pio_tMat(vi).BEWERTUNGTECHNISCH = kmpQMQDPrx.DOWNGRADE_1A AND entMatPrx.isDeallocated(pio_tMat(vi)) = glo.FLAG_NO  THEN
+          pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE := '1';
+        WHEN pio_tMat(vi).BEWERTUNGTECHNISCH = kmpQMQDPrx.DOWNGRADE_1A AND entMatPrx.isDeallocated(pio_tMat(vi)) = glo.FLAG_YES THEN
+          pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE := 'A';
+        WHEN pio_tMat(vi).BEWERTUNGTECHNISCH = kmpQMQDPrx.DOWNGRADE_2A THEN
+          pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE := '2';
+        ELSE
+          pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE := NULL;
+      END CASE;
+    END IF;
+    
+    -- MESSE-258 ZREPAR --> Repair DONE.
+    vRepairPJ.PJID := NULL;
+    FOR viPJ IN (
+        SELECT PJ.*
+        FROM FAU F
+          INNER JOIN PRODUCTIONJOURNAL PJ ON PJ.FA_NR = F.FA_NR
+        WHERE PJ.ME_IDOUTPUT = pio_tMat(vi).ME_ID
+          AND F.FA_TYP = 'NP'
+        ORDER BY PJ.DTENDE DESC
+        FETCH FIRST 1 ROW ONLY) LOOP
+      pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+      pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZREPAR';
+      pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := 'Y';
+      vRepairPJ := viPJ;
+      EXIT;
+    END LOOP;
+    
+    IF vRepairPJ.PJID IS NULL THEN
+      pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+      pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZREPAR';
+      pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := 'N';
+    END IF;
+
+    -- MESSE-258 ZSUBEST: 
+    -- If coil is allocated to a production order THEN
+    --    NULL
+    -- ELSE
+    --    R - To be repaired in external line
+    --    S - To be repaired in HR line
+    --    D - If not all coil defects are settled
+    --    A - If all coil defects settled
+    IF pio_tMat(vi).FA_NR IS NULL OR entFauPES.isReworkOrder(pio_tMat(vi).FA_NR) THEN
+      tabFAGVP.sel(pio_tMat(vi).FA_NR, pio_tMat(vi).AG_ID, 0, vFagVP, pi_raise => FALSE);
+      tabANLAGE.sel(vFagVP.ANLAGE, vAnlage, pi_raise => FALSE);
+    
+      IF vAnlage.BEREICH = entAnlagePrx.LINEAREA_EXT THEN
+        pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+        pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZSUBEST';
+        pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := 'R';
+      ELSIF vAnlage.ANLAGE = entAnlagePrx.LINE_SE_HR_HRM1 THEN
+        pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+        pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZSUBEST';
+        pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := 'S';
+      ELSIF entMatFehlerPrx.hasActiveDefect(pio_tMat(vi).ME_ID) THEN
+        pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+        pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZSUBEST';
+        pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := 'D';
+      ELSE
+        pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+        pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZSUBEST';
+        pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := 'A';
+      END IF;
+    END IF;
+
+    -- MESSE-258: ZMARCAB Blank for regular SOIs and 'S' for special SOIs dummy orders,
+    -- interworks, hireworks, ETC.
+    vFAU := kmpFauPrx.getMasterPO(pio_tMat(vi).FA_NR);
+    -- TODO:  for the moment, only Dummy orders are considered. In the future we might
+    -- TODO   have to add other PO types
+    IF vFAU.AUFTRAGSART = gloDefPrx.DUMMY_ORDER THEN
+      pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+      pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZMARCAB';
+      pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := 'S';
+    END IF;
+
+    -- Production Order characteristics
+    FOR viPOCHAR IN (
+      SELECT POCHAR.*
+      FROM POCHAR
+      WHERE POCHAR.POID = vFAU.FA_NR
+        AND UPPER(POCHAR.CHARNAME) IN (
+          'CP_PACKCD',
+          'TP_PACKCD',           --MESSE-811
+          'CP_STGRNAME',
+          'CP_SKINPASSPROCESSCD',
+          'TP_TECHPATTERNTYPETOPID',
+          'CP_OILTYPE',
+          'TP_OILTYPE'          --MESSE-811
+        )
+    ) LOOP
+      
+      IF UPPER(viPOCHAR.CHARNAME) = 'CP_PACKCD' THEN
+        vPOCHARNAME := 'ZEMBA';
+      ELSIF UPPER(viPOCHAR.CHARNAME) = 'TP_PACKCD' THEN                        --MESSE-811
+        vPOCHARNAME := 'ZEMBA';
+      ELSIF UPPER(viPOCHAR.CHARNAME) = 'CP_SKINPASSPROCESSCD' THEN
+        vPOCHARNAME := 'ZPP14';
+      ELSIF UPPER(viPOCHAR.CHARNAME) = 'CP_OILTYPE' THEN
+        pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+        pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZSU12';
+        pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := CASE WHEN UPPER(viPOCHAR.CVALUE) IN ('N', 'NT') THEN 'N' ELSE 'Y' END;
+        
+        vPOCHARNAME := 'ZSU34';
+      ELSIF UPPER(viPOCHAR.CHARNAME) = 'TP_OILTYPE' THEN                          --MESSE811
+        pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+        pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZSU12';
+        pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := CASE WHEN UPPER(viPOCHAR.CVALUE) IN ('N', 'NT') THEN 'N' ELSE 'Y' END;
+        
+        vPOCHARNAME := 'ZSU34';
+
+      ELSIF UPPER(viPOCHAR.CHARNAME) = 'TP_TECHPATTERNTYPETOPID' THEN
+        vPOCHARNAME := 'ZPP15';
+      ELSE
+        vPOCHARNAME := viPOCHAR.CHARNAME;
+      END IF;
+        
+      pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+      pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := vPOCHARNAME;
+      pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := viPOCHAR.CVALUE;
+      
+    END LOOP;
+
+    -- Material field name
+    FOR viLager IN (
+      SELECT L.*
+      FROM LAGER L
+      WHERE L.ME_ID = pio_tMat(vi).ME_ID
+      ORDER BY L.AENDDATUM DESC
+      FETCH FIRST 1 ROW ONLY
+    ) LOOP
+      pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+      pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZUBIC';
+      pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := viLager.FELDBEZ;
+    END LOOP;
+
+    FOR viQMJOURNAL IN (SELECT Q.*
+        FROM QMJOURNAL Q
+        WHERE Q.MATREFTYPE = 'MAT'
+          AND Q.MATID = pio_tMat(vi).ME_ID
+          AND Q.EVENTCODE = 'MATREWORKQM') LOOP
+      pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+      pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZLUREP';
+      pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := viQMJOURNAL.REASONCODE;
+      EXIT;
+    END LOOP;
+
+    FOR viPJ IN (
+      SELECT PJ.*
+        FROM PRODUCTIONJOURNAL PJ
+       WHERE PJ.ME_IDOUTPUT = pio_tMat(vi).ME_ID
+         AND PJ.ANLAGENART IN (entAnlagePrx.LINETYPE_HRM, entAnlagePrx.LINETYPE_PL)
+       ORDER BY PJ.DTENDE DESC
+       FETCH FIRST 1 ROW ONLY
+    ) LOOP
+
+      -- Production date
+      pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+      pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZLAMDATE';
+      pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := TO_CHAR(gloTimePrj.toLocalTimeZone(viPJ.DTENDE), gloERPUtilsPrj.FORMAT_DATETIME);
+      
+      IF viPJ.ANLAGENART = entAnlagePrx.LINETYPE_HRM THEN
+        
+        L_fillPlannedSalesOrder(viPJ.FA_NR, vBatchCharKey, pio_tBatchChar);
+        
+      ELSIF viPJ.ANLAGENART = entAnlagePrx.LINETYPE_PL THEN
+      
+        tabMat.sel(viPJ.ME_IDINPUT, vMotherCoil, FALSE, FALSE);
+        IF vMotherCoil.TYP = entMat.TYPE_COIL THEN
+          
+          -- Mother Coil
+          pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+          pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZCHARG_OR';
+          pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := viPJ.MATBEZEICHNUNGINPUT;
+          
+          L_fillPlannedSalesOrder(viPJ.FA_NR, vBatchCharKey, pio_tBatchChar);
+          
+        END IF;       
+        
+      END IF;
+
+    END LOOP;
+
+    -- Density
+    pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+    pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZDENSIDAD';
+    pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := gloParameterPRJ.getDensityDefault;
+
+    -- Reetiquetar, always clear
+    pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+    pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZRETIQ';
+    CASE pio_tMat(vi).XFLAGRELABEL
+      WHEN glo.FLAG_YES THEN pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE := 'RA';
+      ELSE pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE := 'NR';
+    END CASE;
+
+    -- Clase calidad
+    pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+    pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZCLASCAL';
+    pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := pio_tMat(vi).XCALIDAD;
+
+    pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+    pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZCALID';
+    pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := entMatPrx.getQuality(pio_tMat(vi).ME_ID);   
+
+  END LOOP;
+
+  gloLogPrj.traceOut('', LOCATION);
+END L_prepManualBCUpload;
+
+-- ===========================================================================
+--
+-- FUNCTION:    L_hasRelevantBlockingDefects
+--
+-- DESCRIPTION: Checks if the coil has blocking defects except for the ones that
+-- are considered in other columns: commercial weight (4354, wait4CommWeight), 
+-- chemical (4200 and 4207) and 5800.
+--
+-- HISTORY:     aperez 2025-10-08 created
+--
+-- @param pi_me_id  ME_ID of the concerned MAT
+-- @return          Flag Y/N
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION L_hasRelevantBlockingDefects (
+  pi_me_id    IN  MAT.ME_ID%TYPE)
+RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_hasRelevantBlockingDefects';
+  vDefect   VLFEHLERTYP%ROWTYPE;
+  tDefect   tabMatFehler.typTabRow;
+  vHasDefs  VARCHAR2(1) := glo.FLAG_NO;
+BEGIN
+  kmpMatFehlerPES.getActMatFehler(pi_Me_Id => pi_Me_Id, po_MatFehler_L => tDefect);
+  FOR i IN 1..tDefect.COUNT
+  LOOP
+    -- The properties of the defects have to be checked in the MD table (VLFEHLERTYP)
+    -- because the blocking flag is removed when the coil is assigned to a rework
+    tabVLFEHLERTYP.sel(tDefect(i).FEHLERTYP, vDefect); 
+    IF (vDefect.FehlerTyp NOT IN (entMatFehlerPrx.DEFECTTYPE_INVALIDCOMMERCIALWEIGHT,
+                                  entMatFehlerPrx.DEFECTTYPE_Wait4CommercialWeight,
+                                  '4200', '4207', '5800'))
+      AND vDefect.KZSPERRT = glo.FLAG_YES
+      AND vDefect.FEHLERMANDANT = GLODEFGPQSPWAMTMPL.FEHLERMANDANT_RD4PSI
+    THEN
+      vHasDefs := glo.FLAG_YES;
+      EXIT;
+    END IF;
+  END LOOP;
+  RETURN vHasDefs;
+END L_hasRelevantBlockingDefects;
+
+-- ===========================================================================
+--
+-- FUNCTION:    L_getOldProductionStatus
+--
+-- DESCRIPTION: Returns an old production status code (compatible with Alamo):
+--     - X (scrap):					MAT is booked out with Quality disposition 3A
+--     - A (Accepted):			MAT has no blocking defects
+--		 - P (Pending):				MAT has blocking defects unsettled but it has PO.
+--     - J (Out of Order):  MAT has blocking defects and no PO.
+--
+-- HISTORY:     aperez 2025-08-04 created
+--
+-- @param		pi_mat		MAT to be checked
+-- @return	Production status as described above.
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION L_getOldProductionStatus (
+  pi_mat		IN	MAT%ROWTYPE)
+RETURN VARCHAR2
+IS
+  LOCATION            CONSTANT gloLog.typLocation := PACKNAME||'L_getOldProductionStatus';
+  vStatus		          VARCHAR2(1) := NULL;
+  vHasPO              BOOLEAN;
+  vHasBlockingDefects BOOLEAN;
+  vCoilDisp         MAT.BEWERTUNGTECHNISCH%TYPE;
+
+BEGIN
+  IF pi_mat.ME_ID IS NULL THEN
+    gloLogPrj.Err('MAT cannot be NULL.');
+
+  ELSE
+    -- Initialize variables for checking conditions
+    vHasPO              := CASE WHEN entMatPrx.isDeallocated(pi_mat) = glo.FLAG_YES THEN FALSE ELSE TRUE END;
+    vHasBlockingDefects := entMatFehlerPrx.hasBlockingDefectOfType(pi_mat.ME_ID);
+    vCoilDisp           := pi_mat.BEWERTUNGTECHNISCH;
+
+    IF vCoilDisp = kmpQMQDPrx.DOWNGRADE_3A THEN
+      vStatus := 'S';
+
+    ELSIF NOT vHasBlockingDefects THEN
+      vStatus := 'A';
+
+    ELSIF vHasPO AND vHasBlockingDefects THEN
+      vStatus := 'P';
+
+    ELSIF NOT vHasPO AND vHasBlockingDefects THEN
+      vStatus := 'J';
+
+    END IF;
+  END IF;
+
+  return vStatus;
+END L_getOldProductionStatus;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_setStockData
+--
+-- DESCRIPTION: 
+--
+-- HISTORY:     lgs 2024-03-08 created 
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE L_setStockData (
+  pi_STATUSOFSTOCK  IN      VARCHAR2,
+  pi_TYPEOFSTOCK    IN      VARCHAR2,  
+  pi_CAUSEOFSTATUS  IN      VARCHAR2,
+  pi_CoilStatus     IN      VARCHAR2,
+  pi_BatchCharKey   IN      entERPChar.typCharKey,
+  pio_tBatchChar    IN OUT  entERPChar.typTabERPChar)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_setStockData';
+BEGIN
+  pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := pi_BatchCharKey;
+  pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZESTSTO';
+  pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := pi_STATUSOFSTOCK;
+
+  pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := pi_BatchCharKey;
+  pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZESTESP';
+  pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := pi_TYPEOFSTOCK;
+
+  pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := pi_BatchCharKey;
+  pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZCAUSA';
+  pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := pi_CAUSEOFSTATUS;
+  
+  -- Keep old Alamo Status (A, P, J) for retro-compatibility
+  pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := pi_BatchCharKey;
+  pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZESTBOB';
+  pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := pi_CoilStatus; 
+ 
+  gloLogPrj.traceOut('', LOCATION);
+END L_setStockData;
+
+-- ===========================================================================
+--
+-- FUNCTION:    L_mapLotCharNameToERP
+--
+-- DESCRIPTION: Description.
+--
+-- HISTORY:     lgs 2024-03-20 created
+--
+-- @param pi_ME_ID ...
+-- @return         ...
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION L_mapLotCharNameToERP (
+  pi_CharName     IN      INSPECTIONLOTCH.CHARACTERISTICNAME%TYPE,
+  pi_DefaultName  IN      QMCHARACTERISTIC.ERPNAME%TYPE := NULL
+)
+RETURN QMCHARACTERISTIC.ERPNAME%TYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_mapLotCharNameToERP';
+  vERPCharName       QMCHARACTERISTIC.ERPNAME%TYPE := NULL;
+BEGIN
+  gloLogPrj.traceIn(pi_CharName, LOCATION);
+
+  FOR viQMCHARACTERISTIC IN (
+    SELECT QMC.*
+      FROM QMCHARACTERISTIC QMC
+     WHERE QMC.CHARACTERISTICNAME = pi_CharName
+  ) LOOP
+    vERPCharName := NVL(viQMCHARACTERISTIC.ERPNAME, pi_DefaultName);
+  END LOOP;
+
+  gloLogPrj.traceOut(vERPCharName, LOCATION);
+  RETURN vERPCharName;
+END L_mapLotCharNameToERP;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_prepStockManualBCUpload
+--
+-- DESCRIPTION: 
+--
+-- HISTORY:     apatra 2024-07-24 created
+--
+-- @param pio_tMat        
+-- @param pio_tBatchChar  
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE L_prepStockManualBCUpload (
+  pio_tMat        IN OUT  tabMAT.typTabRow,
+  pio_tBatchChar  IN OUT  entERPChar.typTabERPChar)
+IS
+  LOCATION                    CONSTANT gloLog.typLocation := PACKNAME||'L_prepStockManualBCUpload';
+  vBatchCharKey               entERPChar.typCharKey := NULL;
+  vMeId                       MAT.ME_ID%TYPE;
+  vMat                        MAT%ROWTYPE;
+  vFau                        FAU%ROWTYPE;
+  vStockScenario              XCOILSTATUSSTOCKMAP%ROWTYPE;
+  vFlagPendingLabel           VARCHAR2(1);
+  vFlagAllocated              VARCHAR2(1);
+  vFlagBlockingDefects        VARCHAR2(1);
+  vFlagApa                    VARCHAR2(1);
+  vFlagToBePickled            VARCHAR2(1);
+  vFlagValidCommercialWeight  VARCHAR2(1);
+  vDisposition                MAT.BEWERTUNGTECHNISCH%TYPE;
+  vFlagDummyOrder             VARCHAR2(1);
+  vFlagPrimeOrder             VARCHAR2(1);
+  vFlagPendingCCMM            VARCHAR2(1);  
+  vFlagChemicalDefects        VARCHAR2(1);
+  vFlagDefect5800             VARCHAR2(1);
+  vFlagQualityCheck           VARCHAR2(1);
+
+  -- TODO AUX LOG: remove once the functionality is consolidated
+  vLog                        XLOG_COILSTATUSSTOCKMAP%ROWTYPE; 
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  FOR vi IN 1 .. pio_tMat.COUNT LOOP
+    vMat                       := pio_tMat(vi);
+    vMeId                      := vMat.ME_ID;
+
+    -- Set Charkey
+    vBatchCharKey := entERPCharKeyPrj.getCharKey2ERPMaterial(
+      pi_ERPPlant         => vMat.ERPWerk,
+      pi_ERPMaterialNr    => vMat.ERPMaterialNr,
+      pi_ERPBatchNr       => vMat.ERPChargeNR
+    );    
+
+    -- Calculate conditions of the mapping table
+    -- The first one is checking whether the MAT is allocated and load the FAU
+    -- and then calculate PO related conditions
+    tabFAU.sel(vMat.FA_NR, vFau, pi_raise => FALSE);
+    IF vMat.FA_NR IS NULL 
+       OR (entFAUPES.isReworkOrder(vFau.FA_NR) AND vFau.FA_NR = vFau.MASTERPOID) THEN
+      -- Coil not allocated to any PO of any kind or allocated to rework PO which has 
+      -- POID = MasterPOID --> coil will be deallocated after rework = Deallocated
+      vFau := null;
+      vFlagAllocated    := glo.FLAG_NO;
+      vFlagToBePickled  := NULL;
+      vFlagDummyOrder   := NULL;
+      vFlagPrimeOrder   := NULL;
+
+    ELSE
+      vFlagAllocated := glo.FLAG_YES;
+      -- If MAT is allocated to rework PO, load Master POID
+      vFau := kmpFauPrx.getMasterPO(vMat.FA_NR);
+      vFlagToBePickled          := glo.to_varchar(vFau.ERPMATERIALNR = gloDefPrx.PICKLED_MATERIAL AND vMat.ERPMATERIALNR = gloDefPrx.HR_MATERIAL);
+      vFlagDummyOrder           := glo.to_varchar(vFau.AUFTRAGSART = gloDefPrx.DUMMY_ORDER);
+      vFlagPrimeOrder           := glo.to_varchar(NOT kmpFauPrx.isNonPrimeOrder(vFau.AU_NR, vFau.TAPVERSION) 
+                                                  AND NOT kmpFauPrx.isTransformationOrder(vFau.AU_NR, vFau.TAPVERSION));
+    END IF;
+
+    -- Rest of conditions
+    vFlagPendingLabel           := glo.to_varchar(vMat.XDTLABELPRINTED IS NULL OR COALESCE(vMat.XFLAGRELABEL, glo.FLAG_NO) = glo.FLAG_YES);
+    vFlagBlockingDefects        := L_hasRelevantBlockingDefects(vMeId); -- This excludes defects used for other conditions: commercial weight, 4200, 4207 and 5800
+    vFlagApa                    := glo.to_varchar(vMat.XAPADATE IS NOT NULL);
+    vFlagValidCommercialWeight  := glo.to_varchar(entMatFehlerPrx.hasInvalidCommercialWeight(vMeId) = glo.FLAG_NO);
+    vDisposition                := vMat.BEWERTUNGTECHNISCH;
+    vFlagPendingCCMM            := glo.to_varchar(kmpQMQDUtilPrx.HasPendingMechanicalChars(vMeId));
+    vFlagChemicalDefects        := glo.to_varchar(entMatFehlerPrx.hasDefectOfType(vMeId, '4200') OR entMatFehlerPrx.hasDefectOfType(vMeId, '4207'));
+    vFlagDefect5800             := glo.to_varchar(entMatFehlerPrx.hasDefectOfType(vMeId, '5800'));
+    vFlagQualityCheck           := glo.to_varchar(entMatPrx.isQualityFlagMarked(vMeId));
+
+    gloLogPrj.trace('vFlagPendingLabel: '           || vFlagPendingLabel, LOCATION);
+    gloLogPrj.trace('vFlagAllocated: '              || vFlagAllocated, LOCATION);
+    gloLogPrj.trace('vFlagBlockingDefects: '        || vFlagBlockingDefects, LOCATION);
+    gloLogPrj.trace('vFlagApa: '                    || vFlagApa, LOCATION);
+    gloLogPrj.trace('vFlagToBePickled: '            || vFlagToBePickled, LOCATION);
+    gloLogPrj.trace('vFlagValidCommercialWeight: '  || vFlagValidCommercialWeight, LOCATION);
+    gloLogPrj.trace('vDisposition: '                || vDisposition, LOCATION);
+    gloLogPrj.trace('vFlagDummyOrder: '             || vFlagDummyOrder, LOCATION);
+    gloLogPrj.trace('vFlagPrimeOrder: '             || vFlagPrimeOrder, LOCATION);
+    gloLogPrj.trace('vFlagPendingCCMM: '            || vFlagPendingCCMM, LOCATION);
+    gloLogPrj.trace('vFlagChemicalDefects: '        || vFlagChemicalDefects, LOCATION);
+    gloLogPrj.trace('vFlagDefect5800: '             || vFlagDefect5800, LOCATION);
+    gloLogPrj.trace('vFlagQualityCheck: '           || vFlagQualityCheck, LOCATION);
+    
+    -- Retrieve applicable scenario considering priorites (order by + fetch first row)
+    vStockScenario := NULL; --reinit
+    BEGIN
+      SELECT *
+      INTO vStockScenario
+      FROM XCOILSTATUSSTOCKMAP
+      WHERE
+            (FLAG_PENDINGLABEL      IS NULL OR FLAG_PENDINGLABEL      = vFlagPendingLabel)
+        AND (FLAG_ALLOCATED         IS NULL OR FLAG_ALLOCATED         = vFlagAllocated)
+        AND (FLAG_BLOCKING_DEFECTS  IS NULL OR FLAG_BLOCKING_DEFECTS  = vFlagBlockingDefects)
+        AND (FLAG_APA               IS NULL OR FLAG_APA               = vFlagApa)
+        AND (FLAG_TOBEPICKLED       IS NULL OR FLAG_TOBEPICKLED       = vFlagToBePickled)
+        AND (FLAG_VALIDCOMMWEIGHT   IS NULL OR FLAG_VALIDCOMMWEIGHT   = vFlagValidCommercialWeight)
+        AND (DISPOSITION            IS NULL OR DISPOSITION            = vDisposition)
+        AND (FLAG_DUMMY_PO          IS NULL OR FLAG_DUMMY_PO          = vFlagDummyOrder)
+        AND (FLAG_PRIME_PO          IS NULL OR FLAG_PRIME_PO          = vFlagPrimeOrder)
+        AND (FLAG_PENDING_CCMM      IS NULL OR FLAG_PENDING_CCMM      = vFlagPendingCCMM)
+        AND (FLAG_CHEM_DEFECTS      IS NULL OR FLAG_CHEM_DEFECTS      = vFlagChemicalDefects)
+        AND (FLAG_DEFECT_5800       IS NULL OR FLAG_DEFECT_5800       = vFlagDefect5800)
+        AND (FLAG_QUALITYCHECK      IS NULL OR FLAG_QUALITYCHECK      = vFlagQualityCheck)
+      ORDER BY SCENARIO_PRIO
+      FETCH FIRST 1 ROWS ONLY;
+      
+    EXCEPTION 
+      WHEN OTHERS THEN
+        vStockScenario := NULL;
+    END;
+    
+    gloLogPrj.Dbg('MESSE-1129 Coil status stock scenario identified for coil <' 
+                  || vMat.BEZEICHNUNG || '>: <' 
+                  || vStockScenario.SCENARIO_ID || '>', LOCATION);
+
+    -- TODO AUX LOG: remove once the functionality is consolidated
+    tabXLOG_COILSTATUSSTOCKMAP.init(vLog);
+    vLog.SCENARIO_ID_NEW        := vStockScenario.SCENARIO_ID;
+    vLog.DTLOG                  := sysdate;
+    vLog.COIL_NAME              := vMat.BEZEICHNUNG;
+    vLog.FLAG_PENDINGLABEL      := vFlagPendingLabel;
+    vLog.FLAG_ALLOCATED         := vFlagAllocated;
+    vLog.FLAG_BLOCKING_DEFECTS  := vFlagBlockingDefects;
+    vLog.FLAG_APA               := vFlagApa;
+    vLog.FLAG_TOBEPICKLED       := vFlagToBePickled;
+    vLog.FLAG_VALIDCOMMWEIGHT   := vFlagValidCommercialWeight;
+    vLog.DISPOSITION            := vDisposition;
+    vLog.FLAG_DUMMY_PO          := vFlagDummyOrder;
+    vLog.FLAG_PRIME_PO          := vFlagPrimeOrder;
+    vLog.FLAG_PENDING_CCMM      := vFlagPendingCCMM;
+    vLog.FLAG_CHEM_DEFECTS      := vFlagChemicalDefects;
+    vLog.FLAG_DEFECT_5800       := vFlagDefect5800;
+    vLog.FLAG_QUALITYCHECK      := vFlagQualityCheck;
+    vLog.STOCK_STATUS           := vStockScenario.STOCK_STATUS;
+    vLog.STOCK_TYPE             := vStockScenario.STOCK_TYPE;
+    vLog.STATUS_CAUSE           := vStockScenario.STATUS_CAUSE;
+    tabXLOG_COILSTATUSSTOCKMAP.ins(vLog);
+
+    -- Finally, fill ERP batch chars related to stocdk
+    L_setStockData(vStockScenario.STOCK_STATUS, 
+                   vStockScenario.STOCK_TYPE, 
+                   vStockScenario.STATUS_CAUSE, 
+                   L_getOldProductionStatus(vMat),
+                   vBatchCharKey,
+                   pio_tBatchChar);
+
+  END LOOP; -- for each MAT
+
+  gloLogPrj.traceOut('', LOCATION);
+END L_prepStockManualBCUpload;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_prepSampManualBCUpload
+--
+-- DESCRIPTION: 
+--
+-- HISTORY:     lgs 2024-03-08 created
+--
+-- @param pio_tMat        
+-- @param pio_tBatchChar  
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE L_prepSampManualBCUpload (
+  pio_tMat        IN OUT  tabMAT.typTabRow,
+  pio_tBatchChar  IN OUT  entERPChar.typTabERPChar)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_prepSampManualBCUpload';
+  vBatchCharKey      entERPChar.typCharKey := NULL;
+  vtIlotID           tabINSPECTIONLOT.typTabPK;
+  vtILotChpk         tabINSPECTIONLOTCH.typTabPK;
+  vtILotCh           tabINSPECTIONLOTCH.typTabRow;
+  vERPNAME           QMCHARACTERISTIC.ERPNAME%TYPE;
+  DECIMAL_SEPARATOR  VARCHAR2(1) := NULL;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  SELECT SUBSTR(VALUE, 1, 1) INTO DECIMAL_SEPARATOR
+  FROM NLS_SESSION_PARAMETERS
+  WHERE PARAMETER = 'NLS_NUMERIC_CHARACTERS';
+
+  FOR vi IN 1 .. pio_tMat.COUNT LOOP
+
+    -- set Charkey
+    vBatchCharKey := entERPCharKeyPrj.getCharKey2ERPMaterial(
+      pi_ERPPlant         => pio_tMat(vi).ERPWerk,
+      pi_ERPMaterialNr    => pio_tMat(vi).ERPMaterialNr,
+      pi_ERPBatchNr       => pio_tMat(vi).ERPChargeNR
+    );
+
+    -- for one material, get all related inspection lot
+    SELECT QTL.INSPECTIONLOTID BULK COLLECT INTO vtIlotID
+      FROM QMTESTLOT QTL
+     WHERE MATID = pio_tMat(vi).ME_ID;
+
+    SELECT INSPECTIONLOTID, CHARACTERISTICNAME BULK COLLECT INTO vtILotChPk
+      FROM (
+         SELECT t.*,
+           ROW_NUMBER() OVER (PARTITION BY t.CHARACTERISTICNAME ORDER BY t.INSPECTIONLOTID DESC) AS rn
+           FROM INSPECTIONLOTCH t, TABLE(vtIlotID) PKs
+          WHERE t.INSPECTIONLOTID = PKs.INSPECTIONLOTID
+      ) subquery
+    WHERE subquery.rn = 1;
+
+    SELECT CH.* BULK COLLECT INTO vtILotCh
+      FROM INSPECTIONLOTCH CH, TABLE(vtILotChPk) PKs
+     WHERE CH.CHARACTERISTICNAME = PKs.CHARACTERISTICNAME
+       AND CH.INSPECTIONLOTID    = PKs.INSPECTIONLOTID;
+
+    FOR vi IN 1..vtILotCh.COUNT LOOP
+
+      IF (vtILotCh(vi).CHARACTERISTICTYPE =  'C' AND vtILotCh(vi).CURRENTVALUE    IS NULL) OR
+         (vtILotCh(vi).CHARACTERISTICTYPE <> 'C' AND vtILotCh(vi).CURRENTVALUENUM IS NULL) THEN
+        CONTINUE;
+      END IF;
+
+      vERPNAME := L_mapLotCharNameToERP(vtILotCh(vi).CHARACTERISTICNAME);
+      IF vERPNAME != vtILotCh(vi).CHARACTERISTICNAME AND vERPNAME LIKE 'Z%' THEN
+        pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+        pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := vERPNAME;
+          
+        IF vERPNAME = 'ZZCAREQUFOR' THEN
+          pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE := 'TI/9(C+N)';
+        ELSE
+          CASE vtILotCh(vi).CHARACTERISTICTYPE
+            WHEN 'C' THEN pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE := vtILotCh(vi).CURRENTVALUE;
+            ELSE pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE := RTRIM(TO_CHAR(vtILotCh(vi).CURRENTVALUENUM, 'FM9999999999999999990.9999'), DECIMAL_SEPARATOR);
+          END CASE;
+        END IF;
+      END IF;
+
+    END LOOP;
+  
+  END LOOP;
+
+  gloLogPrj.traceOut('', LOCATION);
+END L_prepSampManualBCUpload;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_prepDefectManualBCUpload
+--
+-- DESCRIPTION: 
+--
+-- HISTORY:     lgs 2024-03-20 created
+--
+-- @param pio_tMat        
+-- @param pio_tBatchChar  
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE L_prepDefectManualBCUpload (
+  pio_tMat        IN OUT  tabMAT.typTabRow,
+  pio_tBatchChar  IN OUT  entERPChar.typTabERPChar)
+IS
+  LOCATION  CONSTANT gloLog.typLocation    := PACKNAME||'L_prepDefectManualBCUpload';
+  vBatchCharKey      entERPChar.typCharKey := NULL;
+  vFehlerCount       INTEGER               := 0;
+  vBlockSet          BOOLEAN               := FALSE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  FOR vi IN 1 .. pio_tMat.COUNT LOOP
+
+    vFehlerCount := 0;
+
+    -- Fill the list with the 5 first defects sorted according to its severity
+    FOR viMF IN (
+      SELECT MF.* 
+        FROM MATFEHLER MF
+      WHERE MF.ME_ID          = pio_tMat(vi).ME_ID
+        AND MF.DTLOESCHUNG    IS NULL
+        AND MF.DTSTORNO       IS NULL
+        AND MF.DTERLEDIGUNG   IS NULL
+        AND MF.FLAGISACTIVE   = 'Y'
+        AND MF.FLAGISHISTORIC = 'N'
+        AND MF.FEHLERMANDANT  = 'RD4PSI'
+      ORDER BY NVL(MF.AUSPRAEGUNG, 'A') DESC
+      FETCH FIRST 5 ROWS ONLY
+    ) LOOP
+
+      -- set Charkey
+      vBatchCharKey := entERPCharKeyPrj.getCharKey2ERPMaterial(
+        pi_ERPPlant         => pio_tMat(vi).ERPWerk,
+        pi_ERPMaterialNr    => pio_tMat(vi).ERPMaterialNr,
+        pi_ERPBatchNr       => pio_tMat(vi).ERPChargeNR
+      );
+      
+      vFehlerCount := vFehlerCount + 1;
+
+      pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := vBatchCharKey;
+      pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZDEF' || vFehlerCount;
+      pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := viMF.FEHLERTYP;
+
+      IF NOT vBlockSet AND viMF.KZSPERRT = 'Y' THEN
+        vBlockSet := TRUE;
+      END IF;
+
+    END LOOP;
+
+  END LOOP;
+  
+  gloLogPrj.traceOut(vFehlerCount, LOCATION);
+END L_prepDefectManualBCUpload;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_prepCheckCharsValues
+--
+-- DESCRIPTION: 
+--
+-- HISTORY:     mzietara 2024-08-30 created
+--
+-- @param pio_tMat        
+-- @param pio_tBatchChar  
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE L_prepCheckCharsValues (
+  pi_CharKey      IN      entERPChar.typCharKey,
+  pio_tMat        IN OUT  tabMAT.typTabRow,
+  pio_tBatchChar  IN OUT  entERPChar.typTabERPChar)
+IS
+  LOCATION  CONSTANT gloLog.typLocation    := PACKNAME||'L_prepCheckCharsValues';
+  vComercialWeightExists  BOOLEAN := FALSE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  FOR vi IN 1 .. pio_tMat.COUNT LOOP
+    FOR vBatchChar IN 1.. pio_tBatchChar.count LOOP
+      IF pio_tBatchChar(vBatchChar).CHARNAME IN ('ZPESO_COMN','ZPESO_COMB') THEN
+        vComercialWeightExists := TRUE;
+        IF entMatFehlerPrx.hasDefectOfType(pio_tMat(vi).ME_ID, entMatFehlerPrx.DEFECTTYPE_INVALIDCOMMERCIALWEIGHT) THEN
+          pio_tBatchChar(vBatchChar).CVALUE := NULL;
+        END IF;
+      ELSIF pio_tBatchChar(vBatchChar).CHARNAME = 'ZDAIEXT' THEN
+        pio_tBatchChar(vBatchChar).CVALUE := TO_CHAR(ROUND(TO_NUMBER(pio_tBatchChar(vBatchChar).CVALUE),0));
+      END IF;          
+    END LOOP;
+
+    IF NOT vComercialWeightExists THEN
+      pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := pi_CharKey;
+      pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZPESO_COMN';
+      pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := '0';
+
+      pio_tBatchChar(pio_tBatchChar.COUNT + 1).Charkey := pi_CharKey;
+      pio_tBatchChar(pio_tBatchChar.COUNT).CHARNAME    := 'ZPESO_COMB';
+      pio_tBatchChar(pio_tBatchChar.COUNT).CVALUE      := '0';    
+    END IF;
+  END LOOP;
+  
+  gloLogPrj.traceOut('', LOCATION);
+END L_prepCheckCharsValues;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_prepBatchCharUpload
+--
+-- DESCRIPTION: prepare ERP Char
+--
+-- @param pio_EC          ERP_Control row type
+-- @param pio_tMat        Array for mapping from MAt
+-- @param pio_tGM_Data    Array for mapping from GM_DATA
+-- @param pio_tBatchChar  Array for mapping from ERP batch chars
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE L_prepBatchCharUpload (
+   pio_EC             IN OUT  ERP_CONTROL%ROWTYPE
+  ,pio_tMat           IN OUT  tabMAT.typTabRow
+  ,pio_tERP_GMData    IN OUT  tabERP_GMDATA.typTabRow
+  ,pio_tBatchChar     IN OUT  entERPChar.typTabERPChar
+  ,pi_ObjName         IN      DDSAP_ATTR.OBJNAME%TYPE := gloDefERPPrj.OBJ_SAPBCUPLOAD
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_prepBatchCharUpload';
+  vBatchCharKey       entERPChar.typCharKey := NULL;
+  vObjName            DDSAP_ATTR.OBJNAME%TYPE;
+  vErrorOccurred      BOOLEAN := FALSE;
+  vMatClassName       MAT_ST.CLASSNAME%TYPE := NULL;
+BEGIN
+  gloLogPrj.traceIn('ObjName<'||pi_ObjName||'>', LOCATION);
+
+  FOR vi IN 1 .. pio_tMat.COUNT LOOP
+    -- set Charkey
+    vBatchCharKey := entERPCharKeyPrj.getCharKey2ERPMaterial(
+                       pi_ERPPlant         => pio_tMat(vi).ERPWerk
+                      ,pi_ERPMaterialNr    => pio_tMat(vi).ERPMaterialNr
+                      ,pi_ERPBatchNr       => pio_tMat(vi).ERPChargeNR
+                     );
+
+    -- get class name from material master table (MAT_ST)
+    vMatClassName := entERPMatMaster.getClassName(
+                             pi_ERPMaterialNr => pio_tMat(vi).ERPMaterialNr);
+
+    -- fill ERP Char structure for MAT, MatChar into ERP Batch char structure
+    kmpERPCharPrj.processBatchCharUpload(
+       pi_CharKey        => vBatchCharKey
+      ,pi_ObjName        => pi_ObjName
+      ,pi_MAT            => pio_tMat(vi)
+      ,pio_tBatchChar    => pio_tBatchChar
+      ,pio_EC            => pio_EC
+      ,po_ErrorOccurred  => vErrorOccurred
+      ,pi_useCValueOnly  => gloERPconfDefPrj.BCUploadUseCValueOnly   -- Default: TRUE; most common with SAP
+      ,pi_ClassNAME      => vMatClassName
+      ,pi_POId4Char      => pio_EC.FA_NR
+      ,pi_POStepId4Char  => pio_EC.POStepId
+    );
+
+  END LOOP;
+
+  L_prepManualBCUpload (
+    pi_EC             => pio_EC,
+    pio_tMat          => pio_tMat,
+    pio_tBatchChar    => pio_tBatchChar,
+    pi_EventId        => pio_EC.EREIGNISID
+  );
+
+  L_prepDefectManualBCUpload (
+    pio_tMat          => pio_tMat,
+    pio_tBatchChar    => pio_tBatchChar
+  );
+
+  L_prepSampManualBCUpload (
+    pio_tMat          => pio_tMat,
+    pio_tBatchChar    => pio_tBatchChar
+  );
+
+  L_prepStockManualBCUpload (
+    pio_tMat          => pio_tMat,
+    pio_tBatchChar    => pio_tBatchChar
+  );
+
+  L_prepCheckCharsValues (
+    pi_CharKey        => vBatchCharKey,
+    pio_tMat          => pio_tMat,
+    pio_tBatchChar    => pio_tBatchChar
+  );
+
+  gloLogPrj.traceOut(' ', LOCATION);
+
+END L_prepBatchCharUpload;
+
+-- =========================================================================
+--
+-- PROCEDURE:    L_updateOutputData
+--
+-- DESCRIPTION:  modify output data according to specific requirerments
+--
+-- =========================================================================
+
+PROCEDURE L_updateOutputData(
+   pi_Action                                IN     DDSAP_ACTION.ACTION%TYPE
+  ,pi_tERPCHAR                              IN     kmpERPDefPrj.typTabERPCHAR
+  ,pi_tERP_DEFECT_V                         IN     kmpERPDefPrj.typTabERP_DEFECT_V
+  ,pi_tERP_GMDATA                           IN     tabERP_GMDATA.typTabRow
+  ,pi_tMAT                                  IN     tabMAT.typTabRow
+  ,pio_tSAPT_COILSTATUSSND                  IN OUT NOCOPY tabSAPT_COILSTATUSSND.typTabRow
+  ,pio_tSAPT_HEADER                         IN OUT NOCOPY tabSAPT_HEADER.typTabRow
+  ,pio_tSAPT_ZBATCHCHAR                     IN OUT NOCOPY tabSAPT_ZBATCHCHAR.typTabRow
+  ,pio_tSAPT_ZDEFECT                        IN OUT NOCOPY tabSAPT_ZDEFECT.typTabRow
+  ,pio_tSAPT_ZGMITEM                        IN OUT NOCOPY tabSAPT_ZGMITEM.typTabRow
+  ,pio_EC                                   IN OUT ERP_CONTROL%ROWTYPE
+) IS
+  LOCATION      CONSTANT gloLog.typLocation := PACKNAME ||'L_updateOutputData';
+  vMsgDateLocal DATE;
+BEGIN
+  gloLogPrj.traceIn('ControlId <'||pio_EC.ControlId||
+                    '> pi_tMAT(1).ME_ID <' ||pi_tMAT(1).ME_ID   ||'>', LOCATION);
+
+  --MESSE-569
+  IF pi_tMAT(1).XFLAGDUMMYORDER = glo.FLAG_YES THEN
+    pio_tSAPT_ZGMITEM(1).SALES_ORD := NULL;
+    pio_tSAPT_ZGMITEM(1).S_ORD_ITEM := NULL;
+  END IF;
+
+  -- MESSE-679 Date-time fields shall be set to local timezone
+  vMsgDateLocal := gloTimePrj.toLocalTimeZone(sysdate);
+  pio_tSAPT_HEADER(1).DATESEND := TO_CHAR(vMsgDateLocal, 'YYYY-MM-DD');
+  pio_tSAPT_HEADER(1).TIMESEND := TO_CHAR(vMsgDateLocal, 'HH24:MI:SS');
+  pio_tSAPT_COILSTATUSSND(1).PSTNG_DATE := TO_CHAR(vMsgDateLocal, 'HH24:MI:SS');
+  pio_tSAPT_COILSTATUSSND(1).DOC_DATE := TO_CHAR(vMsgDateLocal, 'HH24:MI:SS');
+
+  FOR i in 1..pio_tSAPT_ZBATCHCHAR.COUNT LOOP
+    IF pio_tSAPT_ZBATCHCHAR(i).ATNAM = 'ZAPADATEAL' THEN
+      pio_tSAPT_ZBATCHCHAR(i).ATWRT := TO_CHAR(gloTimePrj.toLocalTimeZone(pi_tMat(1).XAPADATE), gloERPUtilsPrj.FORMAT_DATETIME);
+    END IF;
+  END LOOP;
+
+  gloLogPrj.traceOut('', LOCATION);  
+END L_updateOutputData;
+
+-- =========================================================================
+--
+-- PROCEDURE:    prepCoilStatusSnd
+--
+-- DESCRIPTION:  prepare data and insert to SAPT_tables for
+--               telegram CoilStatusSnd
+--
+-- @throws       gloErr4ERP.NotExistGMData
+--               - if no data found in ERP_GMDATA to pio_EC
+--               gloErr4GLO.NotNullColumn
+--               - if pio_EC.ME_ID is NULL
+--               gloErr4GLO.RowNotExist
+--               - if Mat row entry to pio_EC.ME_ID not exists
+--
+-- =========================================================================
+PROCEDURE prepCoilStatusSnd(
+  pio_EC            IN OUT ERP_CONTROL%ROWTYPE
+ ,pi_TransferBuffer IN     gloERPTypeDefPrj.typTransferBuffer
+)
+IS
+  LOCATION               CONSTANT gloLog.typLocation := PACKNAME ||'prepCoilStatusSnd';
+  vAction4Mapping                 ERP_CONTROL.ACTION%TYPE;
+  vSAPT_Header                    SAPT_Header%ROWTYPE;
+
+  -- list types defined with DDSAP_CFGTlg2Tbl
+  vtSAPT_CoilStatusSnd            tabSAPT_COILSTATUSSND.typTabRow;
+  vtSAPT_Header                   tabSAPT_Header.typTabRow; 
+  vtSAPT_ZBatchChar               tabSAPT_ZBatchChar.typTabRow;
+  vtSAPT_ZDefect                  tabSAPT_ZDefect.typTabRow;
+  vtSAPT_ZGMItem                  tabSAPT_ZGMItem.typTabRow;
+
+  -- list types defined with DDSAP_CFGDEF not like SAPT_
+  vtERP_GMDATA                    tabERP_GMDATA.typTabRow;
+  vtMAT                           tabMAT.typTabRow;
+
+  -- others
+  vtBatchChar                     entERPChar.typTabERPChar;
+  vtERP_DEFECT_V                  kmpERPDefPrj.typTabERP_Defect_V;
+
+BEGIN
+
+  gloLogPrj.traceIn('ControlId <'||pio_EC.ControlId||
+                    '> Action <' ||pio_EC.Action   ||'>', LOCATION);
+
+  -- check if insert is already done with callcheck package
+  IF NOT entSAPHeaderPrj.existHeader4ControlId(pio_EC.ControlId)
+  THEN -- first call for insert
+
+    -- Start of data preparing -------------------------------------------------
+    vtMAT(1) := entERPMMPESPrj.getMat2EC(
+      pio_EC   => pio_EC,
+      pi_RAISE => FALSE
+    );
+
+    -- read ERP_GMDATA only
+    vtERP_GMDATA := L_getGMData2EC(pi_EC => pio_EC);
+
+    L_prepBatchCharUpload (
+      pio_EC             =>  pio_EC,
+      pio_tMat           =>  vtMAT,
+      pio_tERP_GMData    =>  vtERP_GMDATA,
+      pio_tBatchChar     =>  vtBatchChar
+    );
+
+    SELECT * BULK COLLECT INTO vtERP_Defect_V
+    FROM ERP_DEFECT_V
+    WHERE ME_ID = vtMAT(1).ME_ID
+    ORDER BY NVL(AUSPRAEGUNG, 'A') DESC;
+    -- End of data preparing ---------------------------------------------------
+
+    gloLogPrj.trace('CtrlId <'||pio_EC.ControlId||'> '||
+                    'Action <'||pio_EC.Action   ||'> '||
+                    'DEFAULT handling with ERP_GMDATA used!'||'>', LOCATION);
+
+
+    -- -----------------------------------------------------------------------
+    -- get  action for mapping from  DDSAP_ACTION configuration
+    -- -----------------------------------------------------------------------
+    -- default is always pio_EC.Action if no configuration is set
+
+    vAction4Mapping := entDDSAP_ACTION.getAction4Mapping(pio_EC.Action);
+
+    gloLogPrj.info('vAction4Mapping <'||vAction4Mapping||'>' , LOCATION);
+
+    -- -----------------------------------------------------------------------
+    -- write from PSImetals tables to telegram tables
+    -- -----------------------------------------------------------------------
+    kmpSAPxPSI_OUTPrj.dispatchCoilStatusSnd(
+                 pi_Action                           => vAction4Mapping
+                ,pi_tERPCHAR                         => vtBatchChar
+                ,pi_tERP_DEFECT_V                    => vtERP_DEFECT_V
+                ,pi_tERP_GMDATA                      => vtERP_GMDATA
+                ,pi_tMAT                             => vtMAT
+                ,pio_tSAPT_COILSTATUSSND             => vtSAPT_CoilStatusSnd
+                ,pio_tSAPT_HEADER                    => vtSAPT_HEADER
+                ,pio_tSAPT_ZBATCHCHAR                => vtSAPT_ZBATCHCHAR
+                ,pio_tSAPT_ZDEFECT                   => vtSAPT_ZDEFECT
+                ,pio_tSAPT_ZGMITEM                   => vtSAPT_ZGMITEM
+                ,pio_EC                              => pio_EC);
+
+    -- -----------------------------------------------------------------------
+    -- customize output data
+    -- -----------------------------------------------------------------------
+    L_updateOutputData(
+                 pi_Action                           => vAction4Mapping
+                ,pi_tERPCHAR                         => vtBatchChar
+                ,pi_tERP_DEFECT_V                    => vtERP_DEFECT_V
+                ,pi_tERP_GMDATA                      => vtERP_GMDATA
+                ,pi_tMAT                             => vtMAT
+                ,pio_tSAPT_COILSTATUSSND             => vtSAPT_CoilStatusSnd
+                ,pio_tSAPT_HEADER                    => vtSAPT_HEADER
+                ,pio_tSAPT_ZBATCHCHAR                => vtSAPT_ZBATCHCHAR
+                ,pio_tSAPT_ZDEFECT                   => vtSAPT_ZDEFECT
+                ,pio_tSAPT_ZGMITEM                   => vtSAPT_ZGMITEM
+                ,pio_EC                              => pio_EC);
+
+    -- -----------------------------------------------------------------------
+    -- insert Header
+    -- -----------------------------------------------------------------------
+    -- if the mapping is used to fill the header
+    -- the mapped structure is assigned to the local variable first
+    IF vtSAPT_HEADER.COUNT > 0 THEN
+      vSAPT_Header := vtSAPT_HEADER(1);
+    END IF;
+    vSAPT_Header.FreeUse5 := pio_EC.Action;
+    entSAPHeaderPrj.ins(pio_EC.ControlId, vSAPT_Header);
+
+    -- -----------------------------------------------------------------------
+    -- do inserts to telegram tables into DB
+    -- -----------------------------------------------------------------------
+    L_insSAPT_CoilStatusSnd(
+                 pi_ControlID                  => pio_EC.ControlID
+                ,pio_tSAPT_COILSTATUSSND       => vtSAPT_CoilStatusSnd
+                ,pio_tSAPT_ZBATCHCHAR          => vtSAPT_ZBATCHCHAR
+                ,pio_tSAPT_ZDEFECT             => vtSAPT_ZDEFECT
+                ,pio_tSAPT_ZGMITEM             => vtSAPT_ZGMITEM
+      );
+
+    IF L_isSameDataLikePreviouslySent(pio_EC) THEN
+      entERP_CONTROL.updateState(entERP_CONTROL.STATE_SKIP_TCQ,pio_EC.ControlID);
+      tabERP_CONTROL.sel(pio_EC.ControlId,pio_EC);
+    END IF;
+
+    -- -----------------------------------------------------------------------
+    -- set Tlg attributes via ERP_CONTROL FreeUse columns
+    -- -----------------------------------------------------------------------
+    gloERPUtilsPrj.addMoveType2FreeUse1(pio_EC => pio_EC);
+    gloERPUtilsPrj.setPOInfo2FreeUse2  (pio_EC => pio_EC, pi_SkipPreText => FALSE);
+    gloERPUtilsPrj.setME_ID2FreeUse3   (pio_EC => pio_EC, pi_SkipPreText => FALSE);
+
+  END IF; -- exist SAPHeader
+
+  gloLogPrj.traceOut(' ', LOCATION);
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:    errorCoilStatusSnd
+--
+-- DESCRIPTION:  error handling for telegram CoilStatusSnd (option)
+--
+-- @param        generated
+--
+-- @throws       none
+--
+-- =========================================================================
+PROCEDURE errorCoilStatusSnd(
+  pio_EC            IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'errorCoilStatusSnd';
+
+BEGIN
+  gloLogPrj.traceIn('ControlId <'||pio_EC.ControlId||
+                    '> Action <' ||pio_EC.Action   ||'>', LOCATION);
+
+
+  --  <<< SIBB-CUSTOMIZE >>> project specific error handling of business process
+  -- delete these lines when customizing had been done
+
+  gloLogPrj.err('error to ControlId <'||pio_EC.ControlId||
+                '> Action <' ||pio_EC.Action   ||
+                '>:' ||pio_EC.ErrorInfo , LOCATION);
+
+  gloLogPrj.traceOut(' ', LOCATION);
+
+END errorCoilStatusSnd; -- =================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:    postCoilStatusSnd
+--
+-- DESCRIPTION:  post handling for telegram CoilStatusSnd (optional)
+--               can be called by Glo_HandlerList configuration to
+--               - ContextName = 'ERP'
+--               - HandlerType = 'postTlgSend'
+--               - e.g. Condition = {pio_EC.MessageType}='CoilStatusSnd'
+--
+-- @throws       none
+--
+-- =========================================================================
+PROCEDURE postCoilStatusSnd(
+  pio_EC            IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'postCoilStatusSnd';
+
+BEGIN
+  gloLogPrj.traceIn('ControlId <'||pio_EC.ControlId||
+                    '> Action <' ||pio_EC.Action   ||'>', LOCATION);
+
+
+  --  <<< SIBB-CUSTOMIZE >>> project specific post handling of business process
+  -- delete these lines when customizing had been done
+
+  gloLogPrj.trace('post processing to ControlId <'||pio_EC.ControlId||
+                  '> Action <' ||pio_EC.Action    ||'>', LOCATION);
+
+  gloLogPrj.traceOut(' ', LOCATION);
+END postCoilStatusSnd; -- ==================================================
+
+-- ===========================================================================
+END kmpSAPCoilStatusSndPrx;

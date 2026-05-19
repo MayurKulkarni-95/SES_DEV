@@ -1,0 +1,721 @@
+CREATE OR REPLACE PACKAGE BODY kmpSEMPgPickledCoilPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2017 PSI Metals
+--
+-- PACKAGE:     kmpSEMPgPickledCoilPrx
+--
+-- HISTORY:     lgs 2023-11-17 created
+--
+-- last update $Author: vishal.panwar $ $Date:: 2025-10-16 14:23:10 +0530 #$ $Revision: 29193 $
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'kmpSEMPgPickledCoilPrx.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+
+-- ===========================================================================
+--
+-- FUNCTION:    L_getRepSchedRemarks_OrderLine
+--
+-- DESCRIPTION: Calculates the POCHAR "REPSCHED_REMARKS_ORDERLINE", which will
+-- be used in the Schedule reports as "Obs Bob Dec". Specificied in MESSE-891.
+--
+-- HISTORY:     aperez 2025-10-07 created
+--
+-- @param pi_FAU     Information of the concerned FAU.
+--
+-- @return           Remark text.
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION L_getRepSchedRemarks_OrderLine (
+  pi_FAU  IN   FAU%ROWTYPE)
+RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT  gloLog.typLocation := PACKNAME||'L_getRepSchedRemarks_OrderLine';
+  vRemark   POCHAR.CVALUE%TYPE := '';
+BEGIN
+  gloLogPrj.TraceIn('', LOCATION);
+
+  vRemark := gloTxt.addText2CSV(kmpFauPrx.getPORemark(pi_FAU.FA_NR, kmpFauPrx.POREMARKS_PLORDER_AUTO), vRemark, pi_Separator => '. ');
+  vRemark := gloTxt.addText2CSV(kmpFauPrx.getPORemark(pi_FAU.FA_NR, kmpFauPrx.POREMARKS_PLORDER_USER), vRemark, pi_Separator => '. ');
+
+  IF kmpCharAuxPrx.getPoCharCValue(pi_FAU.FA_NR, 'USO_FINAL_SESTAO') = 'AUTORANGO 1' THEN
+    vRemark := gloTxt.addText2CSV('Seg.OPE.: auto rango 1', vRemark, pi_Separator => '. ');
+  END IF;
+
+  gloLogPrj.TraceOut('REPSCHED_REMARKS_ORDERLINE calculated: ' || vRemark, LOCATION);
+
+  RETURN vRemark;
+END L_getRepSchedRemarks_OrderLine;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    L_getRepSchedRemarks_Coil
+--
+-- DESCRIPTION: Calculates the POCHAR "REPSCHED_REMARKS_COIL", which will
+-- be used in the Schedule reports as "Obs Acc corr". Specificied in MESSE-891.
+--
+-- HISTORY:     aperez 2025-10-07 created
+--
+-- @param pi_FAU     Information of the concerned MAT.
+--
+-- @return           Remark text.
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION L_getRepSchedRemarks_Coil (
+  pi_mat  IN   MAT%ROWTYPE)
+RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT  gloLog.typLocation := PACKNAME||'L_getRepSchedRemarks_Coil';
+  vtRemarks TYPTSTRING;
+  vRemark   POCHAR.CVALUE%TYPE := '';
+  vXMAT_QD  XMAT_QD%ROWTYPE;
+BEGIN
+  gloLogPrj.TraceIn('', LOCATION);
+
+  -- MATREMARK_VD
+  SELECT ATTTEXT
+  BULK COLLECT INTO vtRemarks
+  FROM MATREMARK_VD
+  WHERE ME_ID = pi_mat.me_id;
+  vRemark := gloTxt.ToCsv(vtRemarks, pi_delimiter => '. ');
+
+  -- Quality Remark
+  tabXMAT_QD.sel(pi_mat.ME_ID, vXMAT_QD, pi_raise => FALSE);
+  vRemark := gloTxt.addText2CSV(vXMAT_QD.REMARK, vRemark, pi_Separator => '. ');
+
+  gloLogPrj.TraceOut('REPSCHED_REMARKS_COIL calculated: ' || vRemark, LOCATION);
+
+  RETURN vRemark;
+END L_getRepSchedRemarks_Coil;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_addCChar
+--
+-- DESCRIPTION: Add textual char to container
+--
+-- HISTORY:     lgs 2023-11-17 created
+--
+-- ===========================================================================
+PROCEDURE L_addCChar (
+  pio_CharCont      IN OUT NOCOPY GLODEFDD.TYPRECGENCHARCONTAINER,
+  pi_CharName       IN            PGRCHAR.CHARNAME%TYPE,
+  pi_CValue         IN            PGRCHAR.CVALUE%TYPE
+)
+IS
+  vChar           TypRGenericChar;
+BEGIN
+
+  vChar := new TypRGenericChar();
+  vChar.CHARNAME  := pi_CharName;
+  vChar.VALUETYPE := ENTDDGENERICCHAR.VALUETYPE_STRING;
+  vChar.CVALUE    := pi_CValue;
+
+  entDDGenericChar.addCharRec(
+    pio_CharCont        => pio_CharCont,
+    pi_CharRec          => vChar
+  );
+
+END L_addCChar;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_addDChar
+--
+-- DESCRIPTION: Add date char to container
+--
+-- HISTORY:     lgs 2023-11-17 created
+--
+-- ===========================================================================
+PROCEDURE L_addDChar (
+  pio_CharCont      IN OUT NOCOPY GLODEFDD.TYPRECGENCHARCONTAINER,
+  pi_CharName       IN            PGRCHAR.CHARNAME%TYPE,
+  pi_DValue         IN            PGRCHAR.DVALUE%TYPE
+)
+IS
+  vChar           TypRGenericChar;
+BEGIN
+
+  vChar := new TypRGenericChar();
+  vChar.CHARNAME  := pi_CharName;
+  vChar.VALUETYPE := ENTDDGENERICCHAR.VALUETYPE_DATE;
+  vChar.DVALUE    := pi_DValue;
+
+  entDDGenericChar.addCharRec(
+    pio_CharCont        => pio_CharCont,
+    pi_CharRec          => vChar
+  );
+
+END L_addDChar;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_addNChar
+--
+-- DESCRIPTION: Add numeric char to container
+--
+-- HISTORY:     lgs 2023-11-17 created
+--              vp  2025-10-15, Need to chage TP_XXX parameters for CP_XXX
+-- ===========================================================================
+PROCEDURE L_addNChar (
+  pio_CharCont      IN OUT NOCOPY GLODEFDD.TYPRECGENCHARCONTAINER,
+  pi_CharName       IN            PGRCHAR.CHARNAME%TYPE,
+  pi_NValue         IN            PGRCHAR.NVALUE%TYPE
+)
+IS
+  vChar           TypRGenericChar;
+BEGIN
+
+  vChar := new TypRGenericChar();
+  vChar.CHARNAME  := pi_CharName;
+  vChar.VALUETYPE := ENTDDGENERICCHAR.VALUETYPE_NUMBER;
+  vChar.NVALUE    := pi_NValue;
+
+  entDDGenericChar.addCharRec(
+    pio_CharCont        => pio_CharCont,
+    pi_CharRec          => vChar
+  );
+
+END L_addNChar;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_addChar4ProcessData
+--
+-- DESCRIPTION: Procedure to create the characteristics for PGZ
+--
+-- HISTORY:     lgs 2023-11-17 created
+--              vp  2025-10-15, Need to chage TP_XXX parameters for CP_XXX
+-- ===========================================================================
+PROCEDURE L_addChar4ProcessData (
+  pi_PG                     IN             PG%ROWTYPE,
+  pi_PGZ                    IN             PGZ%ROWTYPE,
+  pi_PGZA                   IN             PGZA%ROWTYPE,
+  pio_PGROCharCont          IN OUT NOCOPY  GLODEFDD.TYPRECGENCHARCONTAINER)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_addChar4ProcessData';
+  vFAU                      FAU%ROWTYPE;
+  vFAUMaster                FAU%ROWTYPE;
+  vFAG                      FAG%ROWTYPE;
+  vMAT                      MAT%ROWTYPE;
+  vFehlerCount              INTEGER := 0;
+  vTotalPgza                NUMBER := 0;
+  vNumCoilsIn               NUMBER := 0;
+  vFlagEdging               BOOLEAN;
+  vSkinPass                 BOOLEAN;
+  vReworkOnDeallocatedCoil  BOOLEAN := FALSE;
+  vIsDummyOrder             BOOLEAN := FALSE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  -- Get the FAU record
+  tabFAU.sel(pi_PGZ.FA_NR, vFAU, FALSE, FALSE);
+
+  --Get FAU data from parent order (for rework orders)
+  IF vFAU.FA_TYP = entPolDefPrj.POTYPE_REWORK_TO_ORDER THEN
+    IF vFAU.FA_NR = vFAU.MASTERPOID THEN
+      vReworkOnDeallocatedCoil := TRUE;
+    ELSE
+      tabFAU.sel(vFAU.MASTERPOID, vFAUMaster, FALSE, FALSE);
+    END IF;
+  END IF;
+
+  IF vFAU.AUFTRAGSART = gloDefPrx.DUMMY_ORDER OR vFAUMaster.AUFTRAGSART = gloDefPrx.DUMMY_ORDER THEN
+    vIsDummyOrder := TRUE;
+  END IF;
+
+  gloLogPrj.Dbg('Is rework on deallocated coil? : <' || glo.to_varchar(vReworkOnDeallocatedCoil) || '>', LOCATION);
+  gloLogPrj.Dbg('Is dummy order? : <' || glo.to_varchar(vIsDummyOrder) || '>', LOCATION);
+
+  -- Get the MAT record
+  tabMat.sel(pi_PGZ.ME_ID, vMAT, FALSE, FALSE);
+
+  -- Get the FAG record for PL AGTYP
+  FOR vAG IN (SELECT * 
+                FROM FAG
+               WHERE FAG.FA_NR = pi_PGZ.FA_NR
+                 AND FAG.AG_ID = pi_PGZ.AG_ID)
+  LOOP
+    vFAG := vAG;
+  END LOOP;
+
+  -- Program data 
+  SELECT COUNT(1) INTO vTotalPgza
+  FROM PGZA
+  WHERE PGZA.PG_ID = pi_PGZA.PG_ID
+    AND PGZA.SYS_KZ <> gloDef.SYS_KZ_GELOESCHT;
+
+  -- vFlagEdging := kmpCharAuxPrx.getPoCharCValue(NVL(vFAUMaster.FA_NR,vFAU.FA_NR), 'CP_STGRNAME') = 'IMP';
+  vFlagEdging := COALESCE(kmpCharAuxPrx.getPoCharCValue(NVL(vFAUMaster.FA_NR,vFAU.FA_NR), 'CP_STGRNAME'),             --MESSE-811
+            kmpCharAuxPrx.getPoCharCValue(NVL(vFAUMaster.FA_NR,vFAU.FA_NR), 'TP_STGRNAME'),'-')  = 'IMP';
+
+  --  vSkinPass   := kmpCharAuxPrx.getPoCharCValue(NVL(vFAUMaster.FA_NR,vFAU.FA_NR), 'CP_SKINPASSPROCESSCD') = 'S';    
+  vSkinPass   := COALESCE(kmpCharAuxPrx.getPoCharCValue(NVL(vFAUMaster.FA_NR,vFAU.FA_NR), 'CP_SKINPASSPROCESSCD'),   --MESSE-811
+                          kmpCharAuxPrx.getPoCharCValue(NVL(vFAUMaster.FA_NR,vFAU.FA_NR), 'TP_SKINPASSPROCESSCD'), '-')  = 'S';  
+  -- ================================================================================================================
+  --X_PSS_PROD_COIL
+  -- ================================================================================================================
+  
+  --Added 2 ways:
+  --automatiacally based on DD attributes - objname = PESXL2VDC_PROCESSDATA_MATIN_MATCHAR
+  --added by kmpPESPrx.postBookProduction procedure
+
+  -- ================================================================================================================
+  -- X_PSS_PROD_PROG
+  -- ================================================================================================================
+  L_addCChar(pio_PGROCharCont, 'PROGRAM_NO',                       pi_Pg.PG_ID);
+  L_addNChar(pio_PGROCharCont, 'PROGRAM_TOTAL_COILS_NUMBER',       vTotalPgza);
+  L_addNChar(pio_PGROCharCont, 'ORDER_EXEC_IN_PROGRAM',            pi_PGZA.LFD_ZEILE_SUB);
+
+  FOR viMAT IN (SELECT M.*
+                 FROM PGZ 
+                 JOIN MAT M ON M.ME_ID = PGZ.ME_ID     
+                 WHERE PGZ.PG_ID         = pi_PGZA.PG_ID
+                   AND PGZ.LFD_ZEILE     = pi_PGZA.LFD_ZEILE
+                   AND PGZ.LFD_ZEILE_SUB = pi_PGZA.LFD_ZEILE_SUB      
+                FETCH FIRST 4 ROW ONLY) 
+  LOOP
+    vNumCoilsIn := vNumCoilsIn + 1;
+    L_addCChar(pio_PGROCharCont, 'IN_COIL_ID',    viMAT.BEZEICHNUNG);
+  END LOOP;
+  
+  L_addNChar(pio_PGROCharCont, 'NUMBER_OF_COILS_IN',               vNumCoilsIn);
+  L_addNChar(pio_PGROCharCont, 'ACCEPTABLE_NUM_WELDING',           vNumCoilsIn - 1);
+
+
+  IF vReworkOnDeallocatedCoil OR vIsDummyOrder THEN
+    -- MESSE-1078 ORACLE Error when activating a PKL Schedule
+    -- Special values for some chars in the case of Dummy PO because the corresponding PO chars don't exist
+    L_addNChar(pio_PGROCharCont, 'OUT_COIL_PLANNED_INTERNAL_DIAMETER',760);
+    L_addNChar(pio_PGROCharCont, 'OUT_COIL_PLANNED_THICKNESS',       vMat.DICKE);
+  ELSE
+    L_addNChar(pio_PGROCharCont, 'OUT_COIL_PLANNED_INTERNAL_DIAMETER',
+               NVL(kmpCharAuxPrx.getPoCharCValue(NVL(vFAUMaster.FA_NR,vFAU.FA_NR), 'CP_INSIDEDIAMCD'),    --MESSE-811
+                   kmpCharAuxPrx.getPoCharCValue(NVL(vFAUMaster.FA_NR,vFAU.FA_NR), 'TP_INSIDEDIAMCD')));
+    L_addNChar(pio_PGROCharCont, 'OUT_COIL_PLANNED_THICKNESS',       ROUND(vFAG.OUTTHICKNESSTGT,2));
+  END IF;
+  
+  L_addNChar(pio_PGROCharCont, 'OUT_COIL_PLANNED_WIDTH',           ROUND(vFAG.OUTWIDTHTGT,1));
+  L_addNChar(pio_PGROCharCont, 'OUT_COIL_PLANNED_WEIGHT',          ROUND(vFAG.OUTWEIGHTTGT,0));
+
+  L_addCChar(pio_PGROCharCont, 'PROGRAM_COMMENTS',                 'PROGRAM_COMMENTS DEFAULT MESSAGE'/*null||vFAU.BEMERKUNG*/);
+
+  IF entMatPrx.isCoilToBeCutOnPicklingLine(vMAT) THEN
+    L_addCChar(pio_PGROCharCont, 'CUTTING_CRITERION',             'P');
+    L_addNChar(pio_PGROCharCont, 'CUTTING_VALUE',                 ROUND(vMAT.GEW/2,0));
+  ELSE
+    L_addCChar(pio_PGROCharCont, 'CUTTING_CRITERION',             'S');
+    L_addNChar(pio_PGROCharCont, 'CUTTING_VALUE',                  0);
+  END IF;
+
+  -- ================================================================================================================
+  -- X_PSS_CUST_ORDER
+  -- ================================================================================================================
+  L_addDChar(pio_PGROCharCont, 'DATI_MSG_CREATE',                  SYSDATE);
+
+    -- PO data
+
+
+  
+  IF vFAG.AGTYP = ENTAGSTAMMDATENPRX.POSTEPTYPE_REP THEN
+    L_addCChar(pio_PGROCharCont, 'COL_OPERATION_TYPE',             'REPAIR');
+  ELSIF vFAG.AGTYP = ENTAGSTAMMDATENPRX.POSTEPTYPE_TL THEN
+    L_addCChar(pio_PGROCharCont, 'COL_OPERATION_TYPE',             'FLATTENING');  
+  ELSE
+    L_addCChar(pio_PGROCharCont, 'COL_OPERATION_TYPE',             'PICKLING');
+  END IF;
+
+  IF vReworkOnDeallocatedCoil THEN
+      L_addCChar(pio_PGROCharCont, 'CUSTOMER_ORDER_LINE',              '123456789-002000');
+      L_addCChar(pio_PGROCharCont, 'COL_FINAL_CLIENT_CODE',            'ACBSANEA');
+      L_addCChar(pio_PGROCharCont, 'COL_FINAL_CLIENT_NAME',            'AM SESTAO');
+      L_addCChar(pio_PGROCharCont, 'COL_DATE_OF_SUPPLY',               '01-01-00');
+      L_addNChar(pio_PGROCharCont, 'COL_WEEK_OF_SUPPLY',               1); 
+      L_addCChar(pio_PGROCharCont, 'COL_COMP_QUALITY',                 'XXXX');
+      L_addCChar(pio_PGROCharCont, 'COL_QUALITY_CLASS',                'XXXX');
+      L_addNChar(pio_PGROCharCont, 'COL_COIL_MIN_WEIGHT',              3000);
+      L_addNChar(pio_PGROCharCont, 'COL_COIL_MAX_WEIGHT',              30000);
+      L_addNChar(pio_PGROCharCont, 'COL_COIL_THICKNESS_MIN_TOLERANCE', 0.095);
+      L_addNChar(pio_PGROCharCont, 'COL_COIL_THICKNESS_MAX_TOLERANCE', 3.095);
+      L_addNChar(pio_PGROCharCont, 'COL_COIL_WIDTH_MIN_TOLERANCE',     0);
+      L_addNChar(pio_PGROCharCont, 'COL_COIL_WIDTH_MAX_TOLERANCE',     20);
+      L_addNChar(pio_PGROCharCont, 'COL_COIL_WIDTH',                   1500);
+      L_addNChar(pio_PGROCharCont, 'COL_COIL_THICKNESS',               1.5);
+  
+  ELSE
+      IF vFAU.AU_NR IS NOT NULL THEN
+        FOR viTAUP IN (SELECT LPAD(SUBSTR(vFAU.AU_NR, 1, 8), 8, '0') || '0-' || LPAD(SUBSTR(T.UPOS_NR, 1, 3), 3, '0') || '000' AS CUST_ORDER_LINE
+                        FROM TAUP T
+                        WHERE T.AU_NR = vFAU.AU_NR
+                          AND T.TAPVERSION = NVL(vFau.TAPVERSION, (SELECT MAX(T2.TAPVERSION) FROM TAUP T2 WHERE T2.AU_NR = vFAU.AU_NR))
+                        ORDER BY UPOS_NR DESC
+                        FETCH FIRST 1 ROW ONLY) LOOP  
+
+          L_addCChar(pio_PGROCharCont, 'CUSTOMER_ORDER_LINE',          viTAUP.CUST_ORDER_LINE);
+        END LOOP;
+      END IF;
+
+      IF vIsDummyOrder THEN
+        -- MESSE-1078 ORACLE Error when activating a PKL Schedule
+        -- Special values for some chars in the case of Dummy PO because the corresponding PO chars don't exist
+        L_addCChar(pio_PGROCharCont, 'COL_FINAL_CLIENT_CODE',            'ACBSANEA');
+        L_addCChar(pio_PGROCharCont, 'COL_DATE_OF_SUPPLY',               '01-01-00');
+        L_addNChar(pio_PGROCharCont, 'COL_WEEK_OF_SUPPLY',               1); 
+      ELSE
+        L_addCChar(pio_PGROCharCont, 'COL_FINAL_CLIENT_CODE',            NVL(kmpCharAuxPrx.getPoCharCValue(NVL(vFAUMaster.FA_NR,vFAU.FA_NR), 'CP_ENDUSERIDCDD'),   --MESSE-811 
+                                                                             kmpCharAuxPrx.getPoCharCValue(NVL(vFAUMaster.FA_NR,vFAU.FA_NR), 'TP_ENDUSERIDCDD')));
+        L_addCChar(pio_PGROCharCont, 'COL_DATE_OF_SUPPLY',               kmpCharAuxPrx.getPoCharCValue(NVL(vFAUMaster.FA_NR,vFAU.FA_NR), 'FECPLACO'));
+        L_addNChar(pio_PGROCharCont, 'COL_WEEK_OF_SUPPLY',               kmpCharAuxPrx.getPoCharCValue(NVL(vFAUMaster.FA_NR,vFAU.FA_NR), 'FECSEMCO')); 
+      END IF;
+
+  
+      L_addCChar(pio_PGROCharCont, 'COL_FINAL_CLIENT_NAME',            kmpCharAuxPrx.getPoCharCValue(NVL(vFAUMaster.FA_NR,vFAU.FA_NR), 'SOLDTO'));
+      L_addCChar(pio_PGROCharCont, 'COL_COMP_QUALITY',                 NVL(kmpCharAuxPrx.getPoCharCValue(NVL(vFAUMaster.FA_NR,vFAU.FA_NR), 'CP_STGRNAME'),  --MESSE-811
+                                                                           kmpCharAuxPrx.getPoCharCValue(NVL(vFAUMaster.FA_NR,vFAU.FA_NR), 'TP_STGRNAME')));
+      L_addCChar(pio_PGROCharCont, 'COL_QUALITY_CLASS',                kmpCharAuxPrx.getPoCharCValue(NVL(vFAUMaster.FA_NR,vFAU.FA_NR), 'CLASE_CALIDAD'));
+      L_addNChar(pio_PGROCharCont, 'COL_COIL_MIN_WEIGHT',              ROUND(vFAG.OUTWEIGHTMIN,0));
+      L_addNChar(pio_PGROCharCont, 'COL_COIL_MAX_WEIGHT',              ROUND(vFAG.OUTWEIGHTMAX,0));
+      L_addNChar(pio_PGROCharCont, 'COL_COIL_THICKNESS_MIN_TOLERANCE', ROUND(vFAG.OUTTHICKNESSTGT - vFAG.OUTTHICKNESSMIN,3));
+      L_addNChar(pio_PGROCharCont, 'COL_COIL_THICKNESS_MAX_TOLERANCE', ROUND(vFAG.OUTTHICKNESSMAX - vFAG.OUTTHICKNESSTGT,3));
+      L_addNChar(pio_PGROCharCont, 'COL_COIL_WIDTH_MIN_TOLERANCE',     ROUND(vFAG.OUTWIDTHTGT - vFAG.OUTWIDTHMIN,0));
+      L_addNChar(pio_PGROCharCont, 'COL_COIL_WIDTH_MAX_TOLERANCE',     ROUND(vFAG.OUTWIDTHMAX - vFAG.OUTWIDTHTGT,0));      
+      L_addNChar(pio_PGROCharCont, 'COL_COIL_WIDTH',                   ROUND(vFAG.OUTWIDTHTGT,1));
+      L_addNChar(pio_PGROCharCont, 'COL_COIL_THICKNESS',               ROUND(vFAG.OUTTHICKNESSTGT,2));
+  END IF;
+
+  L_addNChar(pio_PGROCharCont, 'COL_COIL_TOTAL_WEIGHT',            ROUND(vFAU.AGEW_SOLL,0));
+  L_addCChar(pio_PGROCharCont, 'COL_SKIN_PASS_ACTIVATION',         'N');
+  L_addCChar(pio_PGROCharCont, 'COL_FLAG_FLATNESS',                'N');
+  L_addNChar(pio_PGROCharCont, 'COL_MIN_ROUGHNESS',                 0);
+  L_addNChar(pio_PGROCharCont, 'COL_MAX_ROUGHNESS',                 2);
+  L_addCChar(pio_PGROCharCont, 'COL_FLAG_EDGEING',                 CASE WHEN vFlagEdging THEN 'Y' ELSE 'N' END);
+
+  --kmpCharAuxPrx.getPGROChar(pi_PG.PG_ID, 'CODE_OF_OIL').CVALUE);  --it always return a value with max charid, use below instead
+  FOR viPGROCHAR IN (
+      SELECT CVALUE
+      FROM PGROCHAR
+      WHERE PGID = pi_PG.PG_ID
+        AND CHARNAME = 'CODE_OF_OIL'
+        AND ORDNOSUB = pi_PGZA.LFD_ZEILE_SUB
+        )
+  LOOP
+    L_addCChar(pio_PGROCharCont, 'COL_CODE_OF_OIL', viPGROCHAR.CVALUE);
+  END LOOP;
+
+  L_addCChar(pio_PGROCharCont, 'COL_CUTTING_CRITERION',           'S');
+  L_addNChar(pio_PGROCharCont, 'COL_CUTTING_VALUE',                0);
+  L_addCChar(pio_PGROCharCont, 'COL_CODE_FOR_SAMPLING',           '00');
+  L_addNChar(pio_PGROCharCont, 'COL_DIAMETER_INNER',              vMAT.INNENDM);
+  L_addNChar(pio_PGROCharCont, 'COL_CODE_FOR_STRAPPING_BANDING',  '1');
+  L_addCChar(pio_PGROCharCont, 'COL_CODE_FOR_PACKAGING',          NVL(kmpCharAuxPrx.getPoCharCValue(NVL(vFAUMaster.FA_NR,vFAU.FA_NR), 'CP_PACKCD'),   --MESSE-811
+                                                                      kmpCharAuxPrx.getPoCharCValue(NVL(vFAUMaster.FA_NR,vFAU.FA_NR), 'TP_PACKCD')));
+  L_addCChar(pio_PGROCharCont, 'COL_CUSTOMER_ORDER_LINE_COMMENTS','CUST_ORDER_COMMENTS DEFAULT MESSAGE'/*vFAU.BEMERKUNG*/);
+
+  -- MESSE-891 Order observations calculated before planning and editable
+  -- Calculate the Pickling Schedule observations and add them to PGRO chars
+  
+  L_addCChar(pio_PGROCharCont , 'REPSCHED_REMARKS_ORDERLINE',  pi_CValue  => L_getRepSchedRemarks_OrderLine(vFAU));
+  L_addCChar(pio_PGROCharCont , 'REPSCHED_REMARKS_ENDUSE',     pi_CValue  => kmpFauPrx.getPORemark(vFAU.FA_NR, kmpFauPrx.POREMARKS_ENDUSE));
+  L_addCChar(pio_PGROCharCont , 'REPSCHED_REMARKS_COIL',       pi_CValue  => L_getRepSchedRemarks_Coil(vMAT));  
+  
+
+  gloLogPrj.traceOut('', LOCATION);
+
+END L_addChar4ProcessData;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   checkMandatoryData
+--
+-- DESCRIPTION: Check mandatory conditions to be met before sending the message
+--
+-- HISTORY:         mzietara 2024-11-28 created
+--
+-- pi_PG_ID         Line schedule ID
+--
+-- ===========================================================================
+PROCEDURE checkMandatoryData (
+  pi_Anlage       IN      PG.Anlage%TYPE,
+  pi_P_StatusOld  IN      PG.P_Status%TYPE,
+  pi_P_StatusNew  IN      PG.P_Status%TYPE,
+  pio_EK          IN OUT  gloDefPrj.typEreigniskontextPrj,
+  pio_EAttr_L     IN OUT  gloDef.typEreignisAttr_L
+  )
+IS
+  LOCATION      CONSTANT gloLog.typLocation := PACKNAME||'checkMandatoryData';
+  vErrorInfo    VARCHAR2(32000 CHAR);
+  vCharValue    MATCHAR.CVALUE%TYPE;
+  vCharsToCheck typTString := typTString('IN_COIL_ACTIONS'
+                                        ,'IN_COIL_ID'
+                                        ,'IN_COIL_WEIGHT'
+                                        ,'IN_COIL_INTERNAL_DIAMETER'
+                                        ,'PROGRAM_NO'
+                                        ,'COL_DATE_OF_SUPPLY'
+                                        ,'COL_WEEK_OF_SUPPLY'
+                                        ,'COL_COMP_QUALITY'
+                                        ,'OUT_COIL_PLANNED_INTERNAL_DIAMETER'
+                                        ,'COL_COIL_MIN_WEIGHT'
+                                        ,'COL_COIL_MAX_WEIGHT'
+                                        ,'COL_COIL_THICKNESS_MIN_TOLERANCE'
+                                        ,'COL_COIL_THICKNESS_MAX_TOLERANCE'
+                                        ,'COL_COIL_WIDTH_MIN_TOLERANCE'
+                                        ,'COL_COIL_WIDTH_MAX_TOLERANCE'
+                                        ,'CUSTOMER_ORDER_LINE'
+                                        ,'COL_COIL_WIDTH'
+                                        ,'COL_COIL_THICKNESS'
+                                        ,'COL_FINAL_CLIENT_CODE'
+                                        ,'COL_FINAL_CLIENT_NAME'
+                                        ,'OUT_COIL_PLANNED_THICKNESS'
+                                        ,'OUT_COIL_PLANNED_WIDTH'
+                                        ,'OUT_COIL_PLANNED_WEIGHT'
+                                        );
+BEGIN
+  gloLogPrj.traceIn('PG_ID <'|| pio_EK.PG_ID || '>', LOCATION);
+
+  FOR viPGZA IN (
+    SELECT PGZA.*
+         , PGZ.ME_ID AS ME_ID_INPUT
+         , MAT.BEZEICHNUNG AS BEZEICHNUNG_INPUT
+         , MAT.XCOMMERCIALWEIGHT
+         , MAT.INNENDM
+      FROM PGZ
+      JOIN PGZA
+        ON PGZA.PG_ID = PGZ.PG_ID
+       AND PGZA.LFD_ZEILE = PGZ.LFD_ZEILE
+       AND PGZA.LFD_ZEILE_SUB = PGZ.LFD_ZEILE_SUB
+      JOIN MAT
+        ON MAT.ME_ID = PGZ.ME_ID
+     WHERE PGZ.PG_ID = pio_EK.PG_ID
+       AND PGZ.LFD_ZEILE_SUB > 0
+       AND PGZ.SYS_KZ <> gloDef.SYS_KZ_GELOESCHT
+  ) LOOP
+    
+    FOR i IN 1..vCharsToCheck.COUNT LOOP
+      --Checks for input coil
+      IF vCharsToCheck(i) IN ('IN_COIL_ACTIONS') THEN
+        vCharValue := kmpCharAuxPrx.getMatChar(viPGZA.ME_ID_INPUT,vCharsToCheck(i)).CVALUE;
+      ELSIF vCharsToCheck(i) = 'IN_COIL_WEIGHT' THEN
+        vCharValue := NULLIF(viPGZA.XCOMMERCIALWEIGHT,0);
+      ELSIF vCharsToCheck(i) = 'IN_COIL_INTERNAL_DIAMETER' THEN
+        vCharValue := NULLIF(viPGZA.INNENDM,0);
+      ELSE
+      --Checks for output coils
+        BEGIN
+          SELECT CASE VALUETYPE
+                  WHEN 'C' THEN CVALUE
+                  WHEN 'N' THEN TO_CHAR(NVALUE)
+                  WHEN 'D' THEN TO_CHAR(DVALUE,'YYYY-MM-DD HH24:MI:SS')
+                END AS CHAR_VALUE
+          INTO vCharValue
+          FROM PGROCHAR
+          WHERE PGID = pio_EK.PG_ID
+              AND CHARNAME = vCharsToCheck(i)
+              AND ORDNO = viPGZA.LFD_ZEILE
+              AND ORDNOSUB = viPGZA.LFD_ZEILE_SUB
+              AND PGRONR = viPGZA.LFD_NR_PGZA;
+        EXCEPTION
+          WHEN NO_DATA_FOUND THEN
+            vCharValue := NULL;
+        END;
+      END IF;
+      
+      IF vCharValue IS NULL THEN
+        vErrorInfo := vErrorInfo || '<'||viPGZA.BEZEICHNUNG_INPUT||'>: ' || vCharsToCheck(i) || ';' || GLOTXT.CHAR_NL;
+      END IF;
+    END LOOP;
+ 
+  END LOOP;
+
+  IF vErrorInfo IS NOT NULL THEN
+    gloErr4PrjMD.raisePickSchedMissingData(vErrorInfo);
+  END IF;
+
+  gloLogPrj.traceOut('', LOCATION);
+END checkMandatoryData;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   handleChars4ProcessData
+--
+-- DESCRIPTION: Procedure to create the characteristics for PGZ and PGZA records  
+--
+-- HISTORY:     lgs 2023-11-17 created
+--
+-- ===========================================================================
+PROCEDURE handleChars4ProcessData(
+  pi_Anlage       IN      PG.Anlage%TYPE,
+  pi_P_StatusOld  IN      PG.P_Status%TYPE,
+  pi_P_StatusNew  IN      PG.P_Status%TYPE,
+  pio_EK          IN OUT  gloDefPrj.typEreigniskontextPrj,
+  pio_EAttr_L     IN OUT  gloDef.typEreignisAttr_L
+)
+IS
+  LOCATION                      CONSTANT gloLog.typLocation := PACKNAME||'handleChars4ProcessData';
+  vPGRCharCont                  gloDefDD.typRecGenCharContainer;
+  vPGROCharCont                 gloDefDD.typRecGenCharContainer;
+  vPgPrjRec                     gloDefPrj.typPgPrjRec := NULL;
+BEGIN  
+
+  gloLogPrj.traceIn('Analge/ReqKey <' || pi_Anlage || '/' || pio_EK.PG_ID || '>', LOCATION);
+
+  IF pi_Anlage NOT IN (entAnlagePrx.LINE_SE_CR_PCL1, entAnlagePrx.LINE_EXT_AMDSPL) THEN
+    gloLogPrj.err('Skip processing - line ' || pi_Anlage || ' is not PL',LOCATION);
+    RETURN;
+  END IF;
+
+  -- Get the PG record for the PG_ID
+  entPG.sel(
+    pi_PgId       => pio_EK.PG_ID,
+    pio_PgPrjRec  => vPgPrjRec,
+    pi_ForUpdate  => FALSE,
+    pi_RAISE      => FALSE
+  );
+
+  FOR viPGZ IN (
+    SELECT * FROM PGZ
+    WHERE PGZ.lfd_zeile_sub > 0
+      AND PGZ.SYS_KZ <> gloDef.SYS_KZ_GELOESCHT
+      AND PG_ID = pio_EK.PG_ID
+  ) LOOP  
+
+    -- Get all active PGZA records corresponding the current PGZ record
+    FOR viPGZA IN (
+      SELECT * FROM PGZA
+      WHERE PGZA.PG_ID = viPGZ.PG_ID
+        AND PGZA.LFD_ZEILE = viPGZ.LFD_ZEILE
+        AND PGZA.LFD_ZEILE_SUB = viPGZ.LFD_ZEILE_SUB
+        AND PGZA.SYS_KZ <> gloDef.SYS_KZ_GELOESCHT
+    ) LOOP
+
+      -- Get PGZA Characteristics Container
+      kmpSEMPGChar.getPgROChars (
+        pi_PgId             => viPGZA.PG_ID,
+        pi_OrdNo            => viPGZA.LFD_ZEILE,
+        pi_OrdNoSub         => viPGZA.LFD_ZEILE_SUB,
+        pi_PgRONr           => viPGZA.LFD_NR_PGZA,
+        po_CharCont         => vPGROCharCont
+      );
+
+      L_addChar4ProcessData (
+        pi_PG               => vPgPrjRec.vPG,         
+        pi_PGZ              => viPGZ,
+        pi_PGZA             => viPGZA,
+        pio_PGROCharCont    => vPGROCharCont
+      );
+      
+      -- Save the PGZA characteristics
+      kmpSEMPGChar.savePGROChars (
+        pi_PgId             => viPGZA.PG_ID,
+        pi_OrdNo            => viPGZA.LFD_ZEILE,
+        pi_OrdNoSub         => viPGZA.LFD_ZEILE_SUB,
+        pi_PgRONr           => viPGZA.LFD_NR_PGZA,
+        pi_tChar            => vPGROCharCont.tChars
+      );
+
+    END LOOP; -- PGZA (Output)
+
+  END LOOP; -- PGZ (Input)
+
+  gloLogPrj.traceOut('', LOCATION);
+END handleChars4ProcessData;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   triggerPGProcessDataPES2L2
+--
+-- DESCRIPTION: Procedure to trigger ProcessDataPES2L2 for PG
+--
+-- HISTORY:     lgs 2023-11-17 created
+--
+-- ===========================================================================
+PROCEDURE triggerPGProcessDataPES2L2(
+  pi_Anlage       IN      PG.Anlage%TYPE,
+  pi_P_StatusOld  IN      PG.P_Status%TYPE,
+  pi_P_StatusNew  IN      PG.P_Status%TYPE,
+  pio_EK          IN OUT  gloDefPrj.typEreigniskontextPrj,
+  pio_EAttr_L     IN OUT  gloDef.typEreignisAttr_L
+)
+IS
+  LOCATION                      CONSTANT gloLog.typLocation := PACKNAME||'triggerPGProcessDataPES2L2';
+  vReceiver                     VARCHAR2(100);
+  vProcName                     GLO_ENV.PROCNAME%TYPE;
+BEGIN
+  gloLogPrj.traceIn('Analge/ReqKey <' || pi_Anlage || '/' || pio_EK.PG_ID || '>', LOCATION);
+
+  IF pi_Anlage NOT IN (entAnlagePrx.LINE_SE_CR_PCL1, entAnlagePrx.LINE_EXT_AMDSPL) THEN
+    gloLogPrj.TraceOut('Skip processing - line is not PL',LOCATION);
+    RETURN;
+  END IF;
+
+  -- Get the Receiver for the line from System Parameter
+  vReceiver :=  gloParameterPrj.getPES2L2ReceiverName(
+    pi_Bezug        => pi_Anlage,
+    pi_DefaultBezug => gloParameter.DEFAULT_BEZUG
+  );
+
+  -- Get the Proc Name for the given Receiver
+  SELECT GLO_ENV.PROCNAME INTO vProcName
+  FROM  GLO_ENV
+  WHERE GLO_ENV.NAME  = 'ipcConsumer.receiver'
+    AND GLO_ENV.VALUE = vReceiver
+    AND ROWNUM <=1;
+
+ IF (pi_P_StatusOld IN (entPG.P_STATUS_PROCESSING, entPG.P_STATUS_ACTIVATED, entPG.P_STATUS_FINISHED) AND pi_P_StatusNew = entPG.P_STATUS_INTERRUPTED)
+ THEN
+
+    kmpGGenIPCPESL2Prj.sndProcessDataPES2L2(
+      pi_AckReq          =>  gloDefPESL2.GENERALACKREQ_NEV
+    ,pi_ReqTlgId        => NULL
+    ,pi_Receiver        => vReceiver
+    ,pi_ReqLineId       => pi_ANLAGE
+    ,pi_ReqType         => NULL
+    ,pi_ReqCategory     => gloDefPESL2.PROCDATAREQ_PG
+    ,pi_ReqKey          => pio_EK.PG_ID
+    ,pi_EventCode       => gloDefPESL2.PROCDATAEVENTCODE_DELETE
+    ,pi_Subline         => NULL
+    );
+
+  ELSE
+    
+    -- Call the procedure to send PROCESSDATAPES2L2 telegram
+    gloIPCProcess.Call( 
+      pi_procname      => 'kmpGGenIPCPESL2Prj.sndProcessDataPES2L2'                   -- Procedure Name
+      ,pi_par1         => gloIPCProcess.SetPar(gloDefPESL2.GENERALACKREQ_NEV)         -- AckReq
+      ,pi_par2         => gloIPCProcess.SetPar('')                                    -- ReqTlgId
+      ,pi_par3         => gloIPCProcess.SetPar(vReceiver)                             -- Receiver
+      ,pi_par4         => gloIPCProcess.SetPar(pi_Anlage)                             -- ReqLineId
+      ,pi_par5         => gloIPCProcess.SetPar('')                                    -- ReqType
+      ,pi_par6         => gloIPCProcess.SetPar(gloDefPESL2.PROCDATAREQ_PG)            -- ReqCategory
+      ,pi_par7         => gloIPCProcess.SetPar(pio_EK.PG_ID)                          -- ReqKey
+      ,pi_par8         => gloIPCProcess.SetPar(gloDefPESL2.PROCDATAEVENTCODE_UPDATE)  -- EventCode
+      ,pi_par9         => gloIPCProcess.SetPar('')                                    -- Subline
+      --
+      ,pi_IPCProcessor => vProcName                                                   -- IPCProcessor               
+    );
+  END IF;
+
+  gloLogPrj.traceOut('ProcessDataPES2L2 successfully sent', LOCATION);
+
+EXCEPTION
+  WHEN OTHERS THEN
+    gloLogPrj.detail('Following error occurred while trying to trigger ProcessDataPES2L2:' || SQLERRM, LOCATION);
+
+END triggerPGProcessDataPES2L2;
+
+-- ===========================================================================
+END kmpSEMPgPickledCoilPrx;

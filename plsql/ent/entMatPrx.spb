@@ -1,0 +1,1829 @@
+create or replace PACKAGE BODY
+entMatPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     entMatPrx
+--
+-- DESCRIPTION: Business Logic for action ID VALIDATEWEIGHT
+--
+-- HISTORY:     MAH 2023-06-08 created
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME  						CONSTANT gloLog.typLocation := 'entMatPrx.';
+MATCHAR_PRODDATE_HEAT CONSTANT VARCHAR2(20) := 'HEAT_END_EAF';
+MATCHAR_PRODDATE_SLAB CONSTANT VARCHAR2(20) := 'DATI_SLAB_CUT';
+MATCHAR_PRODDATE_COIL CONSTANT VARCHAR2(20) := 'PRODUCTION_DATI';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+-- =========================================================================
+--
+-- FUNCTION:     isCommercialWeightValid
+--
+-- DESCRIPTION:  Compare Process and Commercial weights, return TRUE if Commercial Weight is valid
+--
+-- =========================================================================
+FUNCTION isCommercialWeightValid (
+  pi_MatPrjRec      IN  gloDefPrj.TypMatprjRec) RETURN BOOLEAN
+IS
+  LOCATION        CONSTANT gloLog.typLocation := PACKNAME||'isCommercialWeightValid';
+  vTolerance               NUMBER := gloparameterprj.getCommercialWeightTolerance;
+  vDiff                    NUMBER;
+  vPercDiff                NUMBER;
+  vValid                   BOOLEAN;
+BEGIN
+  gloLogPrj.traceIn('ME_ID' || pi_MatPrjRec.vMat.ME_ID ||
+                     ' Commercial Weight <' || pi_MatPrjRec.vMat.XCOMMERCIALWEIGHT ||
+                     '> Process Weight <'   || pi_MatPrjRec.vMat.XPROCESSWEIGHT || '>' , LOCATION);
+
+  IF  NVL(pi_MatPrjRec.vMat.XCOMMERCIALWEIGHT,0) = 0 OR
+      NVL(pi_MatPrjRec.vMat.XPROCESSWEIGHT,0) = 0 THEN
+
+    vValid := FALSE;
+  ELSE
+
+    vDiff     := ABS(pi_MatPrjRec.vMat.XCOMMERCIALWEIGHT - pi_MatPrjRec.vMat.XPROCESSWEIGHT);
+    vPercDiff := vDiff/pi_MatPrjRec.vMat.XCOMMERCIALWEIGHT *100;
+    vValid    := vPercDiff <= vTolerance;
+  END IF;
+
+  gloLogPrj.traceOut('Commercial Weight Valid <' || glo.TO_VARCHAR(vValid) || '>', LOCATION);
+
+  RETURN vValid;
+
+END isCommercialWeightValid;
+
+-- =========================================================================
+--
+-- FUNCTION:     isCommercialWeightValid
+--
+-- DESCRIPTION:  Compare Process and Commercial weights, return TRUE if Commercial Weight is valid
+--
+-- =========================================================================
+FUNCTION isCommercialWeightValid (
+  pi_ME_ID      IN  MAT.ME_ID%TYPE) RETURN BOOLEAN
+IS
+  LOCATION        CONSTANT gloLog.typLocation := PACKNAME||'isCommercialWeightValid';
+  vMatPrjRec      gloDefPrj.TypMatprjRec;
+BEGIN
+
+  entMAT.sel(pi_ME_ID, vMatPrjRec);
+
+  RETURN isCommercialWeightValid(vMatPrjRec);
+
+END isCommercialWeightValid;
+
+-- =========================================================================
+--
+-- PROCEDURE:     setLabelPrintedDate
+--
+-- DESCRIPTION:   Set MAT.XDTLABELPRINTED tothe current date
+--
+-- =========================================================================
+PROCEDURE setLabelPrintedDate (
+  pio_MatPrjRec      IN OUT  gloDefPrj.TypMatprjRec,
+  pio_EK             IN OUT  gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'setLabelPrintedDate';
+BEGIN
+  gloLogPRJ.TraceIn('ME_ID' || pio_MatPrjRec.vMat.ME_ID, LOCATION);
+
+  pio_EK.FREIEINFO1 := gloDefPrx.MATEREIGNIS_FREIEINFO_LABELPRINT;
+  IF pio_EK.Subsystem IS NULL THEN
+    pio_EK.Subsystem := gloDefPrx.SUBSYSTEM_LABEL;
+  END IF;
+
+  pio_MatPrjRec.vMat.XDTLABELPRINTED := systimestamp;
+  pio_MatPrjRec.vMat.XFLAGRELABEL := NULL;
+
+  kmpPES.MatAenderung(pio_MatPrjRec, pio_EK);
+
+  gloLogPrj.traceOut(' ', LOCATION);
+
+END setLabelPrintedDate;
+
+-- =========================================================================
+--
+-- PROCEDURE:     existsByName
+--
+-- DESCRIPTION:   Returns TRUE if row exists in MAT
+--
+-- =========================================================================
+FUNCTION existsByName (
+   pi_Bezeichnung      IN   Mat.BEZEICHNUNG%TYPE
+  ) RETURN BOOLEAN
+IS
+  vCount   INTEGER;
+BEGIN
+  SELECT COUNT(*) INTO vCount
+    FROM MAT WHERE BEZEICHNUNG = pi_Bezeichnung;
+
+  RETURN vCount > 0;
+
+END existsByName;
+
+-- =========================================================================
+--
+-- PROCEDURE:     setAPA
+--
+-- DESCRIPTION:   Add material to APA and send SPR-FIP message to Concerto
+-- to communicate the creation of a FIP product.
+--
+-- =========================================================================
+PROCEDURE setAPA (
+  pio_MatPrjRec      IN OUT  gloDefPrj.TypMatprjRec,
+  pio_EK             IN OUT  gloDefPrj.typEreigniskontextPrj,
+  pi_AllowWaitingQD  IN      BOOLEAN := TRUE,
+  pi_APADate         IN      DATE := sysdate
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'setAPA';
+BEGIN
+  gloLogPrj.TraceIn('ME_ID<'||pio_MatPrjRec.vMat.ME_ID||'>', LOCATION);
+
+  IF  pio_MatPrjRec.vMat.XAPADATE IS NULL THEN
+    validateSetApa(pio_MatPrjRec, pi_AllowWaitingQD);
+    pio_EK.FREIEINFO1 := gloDefPrx.MATEREIGNIS_FREIEINFO_SETAPA;
+    pio_MatPrjRec.vMat.XAPADATE := pi_APADATE;
+    kmpPES.MatAenderung(pio_MatPrjRec, pio_EK);
+    sendSPRMsg(pio_MatPrjRec.vMat.ME_ID);
+  END IF;
+
+  gloLogPrj.traceOut(' ', LOCATION);
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:     RemoveAPA
+--
+-- DESCRIPTION:   Remove product from APA and send SPR-Consumptio message to
+-- Concerto to communicate the suppression of a FIP product.
+--
+-- HISTORY:       MAH  2023-06-09 Created
+--
+-- =========================================================================
+PROCEDURE RemoveAPA (
+  pio_MatPrjRec      IN OUT  gloDefPrj.TypMatprjRec,
+  pio_EK             IN OUT  gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'RemoveAPA';
+BEGIN
+  gloLogPrj.TraceIn('ME_ID<'||pio_MatPrjRec.vMat.ME_ID||'>', LOCATION);
+
+  IF  pio_MatPrjRec.vMat.XAPADATE IS NOT NULL THEN
+    validateRemoveApa(pio_MatPrjRec);
+    pio_EK.FREIEINFO1 := gloDefPrx.MATEREIGNIS_FREIEINFO_REMOVEAPA;
+    pio_MatPrjRec.vMat.XAPADATE := NULL;
+    kmpPES.MatAenderung(pio_MatPrjRec, pio_EK);
+    sendSPRMsg(pio_MatPrjRec.vMat.ME_ID);
+  END IF;
+
+  gloLogPrj.traceOut('Apa removed ', LOCATION);
+END;
+-- =========================================================================
+--
+-- PROCEDURE:     validateSetApa
+--
+-- DESCRIPTION:   Business Logic  for action id SETAPA - to Validate adding APA
+--
+-- HISTORY:       MAH  2023-06-06 Created
+--
+-- @param pi_DlgContext        dialog context -> see comment to TypRDlgContext4Metals
+--
+-- @throws none
+-- @throws gloErr4<SYSTEM>.<ExceptionName>
+--          <edit description for exception here>
+--
+-- =========================================================================
+
+PROCEDURE validateSetApa (
+  pi_MatPrjRec       IN OUT  gloDefPrj.TypMatprjRec,
+  pi_AllowWaitingQD  IN      BOOLEAN := TRUE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'validateSetApa';
+  tDefect   tabMatFehler.typTabRow;
+BEGIN
+
+  IF pi_MatPrjRec.vMat.typ != entMat.TYPE_COIL THEN
+    gloerr4dd.raiseError('Cannot set APA. Invalid material type.');
+  /*ELSIF pi_MatPrjRec.vMat.FA_NR IS NULL THEN
+    gloerr4dd.raiseError('Cannot set APA. Unallocated material.');*/
+  ELSIF entFauPES.isReworkOrder(pi_MatPrjRec.vMat.FA_NR) THEN
+    gloerr4dd.raiseError('Cannot set APA. Pending rework detected.');
+  ELSIF pi_MatPrjRec.vMat.FA_NR IS NOT NULL AND entFagPES.getAGTyp2AG( pi_MatPrjRec.vMat.FA_NR, pi_MatPrjRec.vMat.AG_ID ) NOT IN
+  (entAgStammdatenPrx.POSTEPTYPE_FQC, entAgStammdatenPrx.POSTEPTYPE_PAC, entAgStammdatenPrx.POSTEPTYPE_RTS) THEN
+    gloerr4dd.raiseError('Cannot set APA. Pending production step detected.');
+  END IF;
+
+    kmpMatFehlerPES.getActMatFehler(pi_Me_Id => pi_MatPrjRec.vMat.Me_Id, po_MatFehler_L => tDefect);
+    FOR i IN 1..tDefect.COUNT
+    LOOP
+    IF (NOT pi_AllowWaitingQD OR tDefect(i).FehlerTyp != KMPQMQDPRX.TYPE_WAIT4QD) AND tDefect(i).KZSPERRT = glo.FLAG_YES
+    THEN
+      gloerr4dd.raiseError('Cannot set APA. Material has blocking defect.');
+    END IF;
+  END LOOP;
+
+END validateSetApa;
+
+-- =========================================================================
+--
+-- PROCEDURE:     validateRemoveApa
+--
+-- DESCRIPTION:    Business Logic  for action id SETAPA - to Validate removing APA
+--
+-- HISTORY:       MAH  2023-06-06 Created
+--
+-- @param pi_DlgContext        dialog context -> see comment to TypRDlgContext4Metals
+--
+-- @throws none
+-- @throws gloErr4<SYSTEM>.<ExceptionName>
+--          <edit description for exception here>
+--
+-- =========================================================================
+
+PROCEDURE validateRemoveApa (
+  pi_MatPrjRec      IN OUT  gloDefPrj.TypMatprjRec
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'validateRemoveApa';
+BEGIN
+
+  IF  pi_MatPrjRec.vMat.XAPADATE IS NULL THEN
+    gloerr4dd.raiseError('Material not in APA');
+  END IF;
+
+  IF nvl(pi_MatPrjRec.vMat.XOWNER, '-') != gloDefPrx.OWNER_SESTAO THEN
+    gloerr4dd.raiseError('Material cannot be removed as it is not owned by Sestao');
+  END IF;
+
+END validateRemoveApa;
+
+
+-- =========================================================================
+--
+-- PROCEDURE:     sendSPRMsg
+--
+-- DESCRIPTION:   Business Logic to send SPR triggered by APA flag being set
+-- or removed. For sending the messages, we use the Template queue, but then the
+-- management of the message by Sestao code is configured in GLO_IPCDISP.
+--
+-- HISTORY:       zan  2023-06-06 Created
+--
+-- =========================================================================
+PROCEDURE sendSPRMsg (
+	pi_MeId      IN  MAT.ME_ID%TYPE
+)
+IS
+	vMat              MAT%ROWTYPE;
+	vMAT_ST           MAT_ST%ROWTYPE;
+	vMatActionCtx     kmpPES.typMatActionPESCtx;
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'sendSPRMsg';
+BEGIN
+  -- generate and send SPR data
+  tabMat.sel(pi_MeId, vMat);
+  IF kmpCheckPES.isMatAngebunden(vMat) THEN
+    -- generate and send SPR data
+
+    IF vMat.XAPADATE IS NULL THEN
+      -- APA Date removed: communicate to Concerto FIP MAT consumptio
+      vMatActionCtx.MatPrjRecIn_L(1).vMAT.ME_ID := vMat.ME_ID;
+      kmpCTOGenCallPrx.callSendMatConsumption(vMatActionCtx);
+    ELSE
+      -- APA date set: communicate to Concerto new FIP
+      kmpCTOGenCallPrx.callSendrealignMATReinitialize(vMat.ME_ID, kmpCTOGenPrx.SPR_NAME_SET_APA);
+    END IF;
+  ELSE
+      gloLogPrj.trace('Material ME-ID:  ' || vMat.ME_ID||' is not allocated, thus no SPR will be sent', LOCATION);
+  END IF;
+END sendSPRMsg;
+
+-- =========================================================================
+--
+-- FUNCTION:     isFirstOfSequence
+--
+-- DESCRIPTION:   Returns TRUE if material is first of his sequence
+--								If no step id is sent, the one from material record is used.
+-- HISTORY:       calvarez  2024-04-10 Created
+--
+-- =========================================================================
+FUNCTION isFirstOfSequence (
+  pi_MatPrjRec      IN  gloDefPrj.TypMatprjRec,
+  pi_AG_ID					IN 	FAG.AG_ID%TYPE	:= NULL
+)RETURN BOOLEAN
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'isFirstOfSequence';
+  vFirstSeqCoil			PGZ.ME_ID%TYPE;
+  vAgId							FAG.AG_ID%TYPE := NVL(pi_AG_ID, pi_MatPrjRec.vMat.AG_ID);
+  vPgId							PGZ.PG_ID%TYPE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  IF vAgId IS NULL THEN
+    RETURN FALSE;
+  END IF;
+    -- get sequence
+  SELECT MAX(PG_ID)
+  INTO vPgId
+  FROM PGZ
+  WHERE ME_ID = pi_MatPrjRec.vMAT.ME_ID
+    AND AG_ID = vAgId;
+
+  IF vPgId IS NULL THEN
+    RETURN FALSE;
+  ELSE
+    -- get id of first material of sequence
+    SELECT ME_ID
+    INTO vFirstSeqCoil
+    FROM PGZ
+    WHERE PG_ID = vPgId
+      AND PGZTYP = 'M'
+    ORDER BY LFD_ZEILE, LFD_ZEILE_SUB
+    FETCH FIRST ROW ONLY;
+
+  END IF;
+
+  RETURN pi_MatPrjRec.vMat.ME_ID = vFirstSeqCoil;
+  gloLogPrj.traceOut('' , LOCATION);
+
+END isFirstOfSequence;
+
+-- =========================================================================
+--
+-- FUNCTION:     isLastOfSequence
+--
+-- DESCRIPTION:   Returns TRUE if material is last of his sequence
+--								If no step id is sent, the one from material record is used.
+-- HISTORY:       calvarez  2024-04-10 Created
+--
+-- =========================================================================
+FUNCTION isLastOfSequence (
+  pi_MatPrjRec      IN  gloDefPrj.TypMatprjRec,
+  pi_AG_ID					IN 	FAG.AG_ID%TYPE	:= NULL
+)RETURN BOOLEAN
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'isLastOfSequence';
+  vLastSeqCoil			PGZ.ME_ID%TYPE;
+  vAgId							FAG.AG_ID%TYPE := NVL(pi_AG_ID, pi_MatPrjRec.vMat.AG_ID);
+  vPgId							PGZ.PG_ID%TYPE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  IF vAgId IS NULL THEN
+    RETURN FALSE;
+  END IF;
+    -- get sequence
+  SELECT MAX(PG_ID)
+  INTO vPgId
+  FROM PGZ
+  WHERE ME_ID = pi_MatPrjRec.vMAT.ME_ID
+    AND AG_ID = vAgId;
+
+  IF vPgId IS NULL THEN
+    RETURN FALSE;
+  ELSE
+    -- get id of last material of sequence
+    SELECT ME_ID
+    INTO vLastSeqCoil
+    FROM PGZ
+    WHERE PG_ID = vPgId
+      AND PGZTYP = 'M'
+    ORDER BY LFD_ZEILE DESC, LFD_ZEILE_SUB DESC
+    FETCH FIRST ROW ONLY;
+
+  END IF;
+
+  RETURN pi_MatPrjRec.vMat.ME_ID = vLastSeqCoil;
+  gloLogPrj.traceOut('' , LOCATION);
+
+END isLastOfSequence;
+
+-- =========================================================================
+--
+-- FUNCTION:     getHeatGrade
+--
+-- DESCRIPTION:   Returns grade from heat related to material.
+--
+-- HISTORY:       calvarez  2024-04-10 Created
+--
+-- =========================================================================
+FUNCTION getHeatGrade (
+  pi_MatPrjRec      IN  gloDefPrj.TypMatprjRec
+)RETURN XHEAT.HEATGRADE%TYPE
+IS
+  LOCATION 		CONSTANT 	gloLog.typLocation := PACKNAME||'getHeatGrade';
+  vHeatGrade            XHEAT.HEATGRADE%TYPE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  IF pi_MatPrjRec.vMAT.HEATNO IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT MAX(HEATGRADE)
+    INTO vHeatGrade
+    FROM XHEAT
+    WHERE HEATID = pi_MatPrjRec.vMAT.HEATNO;
+
+  RETURN vHeatGrade;
+  gloLogPrj.traceOut('' , LOCATION);
+
+END getHeatGrade;
+
+-- =========================================================================
+--
+-- FUNCTION:    checkMatQuantity
+--
+-- DESCRIPTION:  validates the quantity of the material provided in msg
+--               LocationChangeRcv
+--
+-- HISTORY:      apatra 2023-10-24 created this function
+--
+--
+-- @throws       gloErr4ERP
+--
+-- =========================================================================
+FUNCTION checkMatQuantity(
+  pi_ME_ID                      IN     MAT.ME_ID%TYPE
+ ,pi_Quantity                   IN     MAT.GEW%TYPE
+)
+RETURN  BOOLEAN
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'checkMatQuantity';
+  vMat_Act          MAT%ROWTYPE;
+  vBOOL             BOOLEAN := FALSE;
+
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  tabMat.sel(pi_ME_ID, vMat_Act);
+
+  IF vMat_Act.GEW != pi_Quantity
+  THEN
+  vBOOL   := TRUE;
+  END IF;
+
+  IF vBOOL THEN
+  gloErr4ERP.raiseERPError('Quantity change request is not supported!');
+  ELSE
+  gloLogPrj.traceOut('', LOCATION);
+  END IF;
+
+  RETURN (vBOOL);
+
+  gloLogPrj.traceOut('', LOCATION);
+
+END checkMatQuantity;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getProductionStatus
+--
+-- DESCRIPTION: Returns a production status code:
+--     - X (scrap):					MAT is booked out with Quality disposition 3A
+--     - A (Accepted):			Accepted 1A = has PO, has no blocking defects and coil disposition is 1A
+--                          Accepted 2A = has no blocking defects and coil disposition is 2A (can
+--                          be allocated or not)
+--		 - P (Pending):				MAT has blocking defects unsettled.
+--     - J (Out of Order):  Does not have PO and is 1A
+--                          OR does not have PO and has blocking defects.
+--
+-- HISTORY:     aperez 2024-07-02 created
+--
+-- @param		pi_mat		MAT to be checked
+-- @return	Production status as described above.
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getProductionStatus (
+  pi_me_id		IN	MAT.ME_ID%TYPE)
+RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getProductionStatus';
+  vStatus		VARCHAR2(1) := NULL;
+  vMat			MAT%ROWTYPE;
+BEGIN
+  IF tabMat.Exist(pi_me_id) THEN
+    tabMat.sel(pi_me_id, vMat);
+    vStatus := getProductionStatus(vMat);
+
+  ELSE
+    gloLogPrj.Err('MAT ID ' || pi_me_id || ' not found in table MAT');
+  END IF;
+
+  return vStatus;
+END getProductionStatus;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    getProductionStatus
+--
+-- DESCRIPTION: Returns a production status code:
+--     - X (scrap):					MAT is booked out with Quality disposition 3A
+--     - A (Accepted):			Accepted 1A = has PO, has no blocking defects and coil disposition is 1A
+--                          Accepted 2A = has no blocking defects and coil disposition is 2A (can
+--                          be allocated or not)
+--		 - P (Pending):				MAT has blocking defects unsettled.
+--     - J (Out of Order):  Does not have PO and is 1A
+--                          OR does not have PO and has blocking defects.
+--
+-- HISTORY:     aperez 2024-07-02 created
+--
+-- @param		pi_mat		MAT to be checked
+-- @return	Production status as described above.
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getProductionStatus (
+  pi_mat		IN	MAT%ROWTYPE)
+RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getProductionStatus';
+  vStatus		VARCHAR2(1) := NULL;
+  vHasPO    BOOLEAN;
+  vHasBlockingDefects BOOLEAN;
+  vCoilDisp MAT.BEWERTUNGTECHNISCH%TYPE;
+
+BEGIN
+  IF pi_mat.ME_ID IS NULL THEN
+    gloLogPrj.Err('MAT cannot be NULL.');
+
+  ELSE
+    -- Initialize variables for checking conditions
+    vHasPO              := CASE WHEN pi_mat.FA_NR IS NULL THEN FALSE ELSE TRUE END;
+    vHasBlockingDefects := entMatFehlerPrx.hasBlockingDefectOfType(pi_mat.ME_ID);
+    vCoilDisp           := pi_mat.BEWERTUNGTECHNISCH;
+
+    IF vCoilDisp = kmpQMQDPrx.DOWNGRADE_3A THEN
+      vStatus := PRODUCTION_STATUS_SCRAP;
+
+    ELSIF vCoilDisp = kmpQMQDPrx.DOWNGRADE_2A AND NOT vHasBlockingDefects THEN
+      vStatus := PRODUCTION_STATUS_ACCEPTED; -- Accepted 2ª
+
+    ELSIF vCoilDisp = kmpQMQDPrx.DOWNGRADE_1A AND NOT vHasBlockingDefects AND vHasPO THEN
+      vStatus := PRODUCTION_STATUS_ACCEPTED; -- Accepted 1ª
+
+    ELSIF vHasPO AND vHasBlockingDefects THEN
+      -- MAT has blocking defects unsettled
+      vStatus := PRODUCTION_STATUS_PENDING;
+
+    ELSIF NOT vHasPO AND vCoilDisp = kmpQMQDPrx.DOWNGRADE_1A THEN
+      vStatus := PRODUCTION_STATUS_UNALLOCATED;
+
+    ELSIF NOT vHasPO AND vHasBlockingDefects THEN
+      vStatus := PRODUCTION_STATUS_UNALLOCATED;
+
+    END IF;
+  END IF;
+
+  return vStatus;
+END getProductionStatus;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getHeatShift
+--
+-- DESCRIPTION: Returns shif id in which heat arrived to secondary treatment
+--
+-- HISTORY:     calvarez 2024-08-19 created
+--
+-- @param		pi_mat		MAT to be checked
+-- @return         		Shif id.
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getHeatShift (
+  pi_me_id		IN	MAT.ME_ID%TYPE)
+RETURN PRODUCTIONJOURNAL.SHIFTID%TYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getHeatShift';
+  vShiftID					 PRODUCTIONJOURNAL.SHIFTID%TYPE;
+BEGIN
+  gloLogPrj.traceIn('ME_ID: ' || pi_me_id, LOCATION);
+
+   SELECT SHIFTID INTO vShiftID FROM PRODUCTIONJOURNAL WHERE  ME_IDINPUT = (SELECT HEATNO FROM MAT WHERE ME_ID = pi_me_id)
+  AND ROWNUM = 1 Order by PJID DESC;
+
+  RETURN vShiftID;
+  gloLogPrj.traceOut('', LOCATION);
+END getHeatShift;
+-- ===========================================================================
+--
+-- FUNCTION:    getInvoicedStatus
+--
+-- DESCRIPTION: Returns 'Y' if coil invoiced date exists
+--
+-- HISTORY:     calvarez 2024-09-23 created
+--
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getInvoicedStatus (
+  pi_me_id    IN  MAT.ME_ID%TYPE)
+RETURN VARCHAR2
+IS
+  LOCATION      CONSTANT gloLog.typLocation := PACKNAME||'getInvoicedStatus';
+  vIsInvoiced   VARCHAR2(1);
+BEGIN
+  --gloLogPrj.traceIn('ME_ID: ' || pi_me_id, LOCATION);
+
+   SELECT DECODE( COUNT(*), 1, 'Y', 'N') INTO vIsInvoiced FROM MATCHAR WHERE ME_ID = pi_me_id AND CHARNAME = 'INVOICED';
+
+  RETURN vIsInvoiced;
+  gloLogPrj.traceOut('', LOCATION);
+END	getInvoicedStatus;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    getProductionDate
+--
+-- DESCRIPTION: Gets the production date of a MAT:
+--   - If it is a heat, it is the MATCHAR HEAT_END_EAF.
+--   - If it is a slab, it is the MATCHAR DATI_SLAB_CUT.
+--   - if it is an HR coil, it corresponds to the Rolling day.
+--   - If it is a pickled coil, it corresponds to the pickling date.
+--
+-- HISTORY:     aperez 2024-09-26 created
+--
+-- @param pi_me_id	MAT to check.
+-- @return          Production Date. NULL if not a coil, material type not found,
+-- 									or rolling/pickling event not found.
+--
+-- ===========================================================================
+FUNCTION getProductionDate (
+  pi_mat	IN	MAT%ROWTYPE)
+RETURN DATE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getProductionDate';
+  vProdDate	      DATE;
+  vManualProdDate DATE;
+BEGIN
+  IF pi_mat.ME_ID IS NULL THEN
+    vProdDate := NULL;
+
+  ELSIF pi_mat.TYP = entMat.TYPE_HEAT THEN
+    vProdDate := kmpCharAuxPrx.getMatChar(pi_mat.ME_ID, MATCHAR_PRODDATE_HEAT).DVALUE;
+
+  ELSIF pi_mat.TYP = entMat.TYPE_SLAB THEN
+    vProdDate := kmpCharAuxPrx.getMatChar(pi_mat.ME_ID, MATCHAR_PRODDATE_SLAB).DVALUE;
+
+  ELSIF pi_mat.TYP = entMat.TYPE_COIL THEN
+    vProdDate := kmpCharAuxPrx.getMatChar(pi_mat.ME_ID, MATCHAR_PRODDATE_COIL).DVALUE;
+
+    -- MESSE-640: production date of cut coils produced manually via the Office GUI
+    -- is read from the production journal.
+    IF pi_mat.ERPMATERIALNR = gloDefPrx.PICKLED_MATERIAL THEN
+      BEGIN
+        SELECT  E.DTENDE
+        INTO    vManualProdDate
+        FROM    MATEREIGNIS E
+        WHERE   METYP = GLODEFPES.METYP_ENTSTEHUNG--'Entstehung'
+            AND SUBTYP = GLODEF.SUBTYP_PRODUKTION --'Produktion'
+            AND SUBSYSTEM = GLODEFPRJ.SUBSYSTEM_OFFICE --'OFFICE'
+            AND CANCELLEDBY IS NULL
+            AND MATBEZEICHNUNG = pi_mat.BEZEICHNUNG;
+        EXCEPTION
+          WHEN NO_DATA_FOUND THEN
+            null;
+      END;
+      vProdDate := NVL(vManualProdDate,vProdDate);
+    END IF;
+
+	ELSE
+		-- Any other cases not considered above return empty production date.
+		vProdDate := NULL;
+	END IF;
+
+  RETURN vProdDate;
+
+END getProductionDate;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getProductionDate
+--
+-- DESCRIPTION: Gets the production date of a MAT:
+--   - If it is a heat, it is the MATCHAR HEAT_END_EAF.
+--   - If it is a slab, it is the MATCHAR DATI_SLAB_CUT.
+--   - if it is an HR coil, it corresponds to the Rolling day.
+--   - If it is a pickled coil, it corresponds to the pickling date.
+--
+-- HISTORY:     aperez 2024-09-26 created
+--
+-- @param pi_me_id	MAT to check.
+-- @return          Production Date. NULL if not a coil, material type not found,
+-- 									or rolling/pickling event not found.
+--
+-- ===========================================================================
+FUNCTION getProductionDate (
+  pi_me_id  IN  MAT.ME_ID%TYPE)
+RETURN DATE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getProductionDate';
+  vMat      MAT%ROWTYPE;
+BEGIN
+  tabMat.sel(pi_me_id, vMat, pi_raise => FALSE);
+
+  RETURN getProductionDate(vMat);
+
+END getProductionDate;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getLabelDate
+--
+-- DESCRIPTION: Gets the date to be printed on a coil's label
+--
+-- HISTORY:     mzietara 2024-10-30 created
+--
+-- @param       pi_mat - MAT to check.
+-- @return
+--
+-- ===========================================================================
+FUNCTION getLabelDate (
+  pi_mat	IN	MAT%ROWTYPE
+) RETURN DATE
+IS
+  LOCATION        CONSTANT gloLog.typLocation := PACKNAME||'getLabelDate';
+  vLabelDate      DATE;
+  vAcceptanceDate DATE;
+  vAllocationDate DATE;
+  vProductionDate DATE := getProductionDate(pi_mat);
+BEGIN
+  gloLogPrj.traceIn('pi_mat.ME_ID <'||pi_mat.ME_ID||'>', LOCATION);
+
+  IF NOT entMatFehlerPrx.hasActiveDefect(pi_mat.ME_ID) THEN
+    SELECT MAX(DTERLEDIGUNG) AS FinalSettlmentDate
+    INTO vAcceptanceDate
+    FROM MATFEHLER
+    WHERE ME_ID = '0990570101C'
+      AND FEHLERMANDANT = GLODEFGPQSPWAMTMPL.FEHLERMANDANT_RD4PSI;
+  END IF;
+
+  SELECT MAX(DTENDE) AS AllocationDate
+  INTO vAllocationDate
+  FROM MATEREIGNIS
+   WHERE ME_ID = '0990570101C'
+    AND METYP = gloDefPES.METYP_ANBINDEN;
+
+  gloLogPrj.trace('vAcceptanceDate <'|| TO_CHAR(vAcceptanceDate,'YYYY-MM-DD HH24:MI:SS')||'>', LOCATION);
+  gloLogPrj.trace('vAllocationDate <'|| TO_CHAR(vAllocationDate,'YYYY-MM-DD HH24:MI:SS')||'>', LOCATION);
+  gloLogPrj.trace('vProductionDate <'|| TO_CHAR(vProductionDate,'YYYY-MM-DD HH24:MI:SS')||'>', LOCATION);
+
+  SELECT GREATEST(
+      NVL(vAcceptanceDate,vProductionDate)
+     ,NVL(vAllocationDate,vProductionDate)
+     ,vProductionDate)
+  INTO vLabelDate
+  FROM DUAL;
+
+  gloLogPrj.traceOut(TO_CHAR(vLabelDate, 'YYYY-MM-DD HH24:MI:SS'), LOCATION);
+  RETURN vLabelDate;
+END getLabelDate;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getLabelDate
+--
+-- DESCRIPTION: Gets the date to be printed on a coil's label
+--
+-- HISTORY:     mzietara 2024-10-30 created
+--
+-- @param       pi_me_id - ME_ID of the coil
+-- @return
+--
+-- ===========================================================================
+FUNCTION getLabelDate (
+  pi_me_id    IN  MAT.ME_ID%TYPE
+) RETURN DATE
+IS
+  LOCATION        CONSTANT gloLog.typLocation := PACKNAME||'getLabelDate';
+  vMat            MAT%ROWTYPE;
+BEGIN
+  tabMat.sel(pi_me_id, vMat, pi_raise => FALSE);
+  RETURN getLabelDate(vMat);
+END getLabelDate;
+-- ===========================================================================
+--
+-- FUNCTION:    isHireworkCoil
+--
+-- DESCRIPTION: This function checks if this is a hirework coil and returns
+-- a Y/N char. Hireworks coils are coils that do not belong to Sestao
+-- plant but rather to another AM plant (Asturias for instance) and are sent
+-- to Sestao for pickling. Currently, they are identified because the second
+-- character or their LOCAL name is a Z.
+-- This applies only for coils.
+--
+-- HISTORY:     aperez 2024-09-26 created
+--
+-- @param pi_mat   MAT container to check
+-- @return         Y if this is a hirework coil. N in any other case.
+--
+-- ===========================================================================
+FUNCTION isHireworkCoil(
+  pi_mat	IN	MAT%ROWTYPE
+)
+RETURN VARCHAR2
+IS
+  LOCATION  	CONSTANT gloLog.typLocation := PACKNAME||'isHireworkCoil';
+  vIsHirework	VARCHAR2(1) := glo.FLAG_NO;
+BEGIN
+  --gloLogPrj.TraceIn('', LOCATION);
+  IF pi_mat.ME_ID IS NOT NULL AND pi_mat.TYP = entMat.TYPE_COIL AND pi_mat.BEZEICHNUNG LIKE '_Z%' THEN
+    vIsHirework := glo.FLAG_YES;
+  ELSE
+    vIsHirework := glo.FLAG_NO;
+  END IF;
+
+  --gloLogPrj.TraceOut('MAT <' || pi_mat.BEZEICHNUNG ||'> is Hirework: <' || vIsHirework || '>', LOCATION);
+  RETURN vIsHirework;
+
+END isHireworkCoil;
+
+-- ===========================================================================
+--
+-- FUNCTION:    isHireworkCoil
+--
+-- DESCRIPTION: This function checks if this is a hirework coil and returns
+-- a Y/N char. Hireworks coils are coils that do not belong to Sestao
+-- plant but rather to another AM plant (Asturias for instance) and are sent
+-- to Sestao for pickling. Currently, they are identified because the second
+-- character or their LOCAL name is a Z.
+-- This applies only for coils.
+--
+-- HISTORY:     aperez 2024-09-26 created
+--
+-- @param pi_me_id Internal ID of the MAT to be checked.
+-- @return         Y if this is a hirework coil. N in any other case.
+--
+-- ===========================================================================
+FUNCTION isHireworkCoil (
+  pi_me_id	IN	MAT.ME_ID%TYPE)
+RETURN VARCHAR2
+IS
+  LOCATION  	CONSTANT gloLog.typLocation := PACKNAME||'isHireworkCoil';
+  vMat				MAT%ROWTYPE;
+BEGIN
+  tabMat.sel(pi_me_id, vMat, pi_raise => FALSE);
+  RETURN isHireworkCoil(vMat);
+
+END isHireworkCoil;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getQuality
+--
+-- DESCRIPTION: Gets quality related to given material CLASE CALIDAD.
+--
+-- HISTORY:     calvarez 2024-10-02 created
+--
+--
+-- ===========================================================================
+FUNCTION getQuality (
+  pi_ME_ID	IN	MAT.ME_ID%TYPE)
+RETURN VARCHAR2
+IS
+  LOCATION  	CONSTANT gloLog.typLocation := PACKNAME||'getQuality';
+  vQuality		VARCHAR2(40 CHAR);
+BEGIN
+  gloLogPrj.traceIn('ME_ID: ' || pi_ME_ID, LOCATION);
+
+  SELECT MAX(QUALITY) INTO vQuality
+  FROM XCLASECALIDAD2QUALITY C2Q, MAT M
+  WHERE C2Q.CLASECALIDAD = M.XCALIDAD AND M.ME_ID = pi_ME_ID;
+
+  RETURN vQuality;
+
+  gloLogPrj.traceOut('Quality: ' || vQuality , LOCATION);
+END getQuality;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getQualityName
+--
+-- DESCRIPTION: Gets quality related to given material CLASE CALIDAD.
+--
+-- HISTORY:     calvarez 2024-10-02 created
+--
+--
+-- ===========================================================================
+FUNCTION getQualityName (
+  pi_ME_ID	IN	MAT.ME_ID%TYPE)
+RETURN VARCHAR2
+IS
+  LOCATION  	CONSTANT gloLog.typLocation := PACKNAME||'getQualityName';
+  vQuality		VARCHAR2(40 CHAR);
+BEGIN
+  gloLogPrj.traceIn('ME_ID: ' || pi_ME_ID, LOCATION);
+
+  SELECT MAX(QUALITYNAME) INTO vQuality
+  FROM XCLASECALIDAD2QUALITY C2Q, MAT M
+  WHERE C2Q.CLASECALIDAD = M.XCALIDAD AND M.ME_ID = pi_ME_ID;
+
+  RETURN vQuality;
+
+  gloLogPrj.traceOut('Quality Name: ' || vQuality , LOCATION);
+END getQualityName;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getShipmentDate
+--
+-- DESCRIPTION: Gets the shipment date of a MAT. Currently it just returns the
+-- field MAT.DTBOOKEDOUT, but this method was created because at one point of the
+-- project the Shipment date was more complicated to get than that.
+--
+-- HISTORY:     aperez 2024-10-03 created
+--
+-- @param pi_mat   MAT container to check
+-- @return         Shipment date if coil shipped, else null.
+--
+-- ===========================================================================
+FUNCTION getShipmentDate(
+  pi_mat MAT%ROWTYPE
+)
+RETURN DATE
+IS
+BEGIN
+  RETURN pi_mat.DTBOOKEDOUT;
+END;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:    getShipmentDate
+--
+-- DESCRIPTION: Gets the shipment date of a MAT. Currently it just returns the
+-- field MAT.DTBOOKEDOUT, but this method was created because at one point of the
+-- project the Shipment date was more complicated to get than that.
+--
+-- HISTORY:     aperez 2024-10-03 created
+--
+-- @param pi_me_id Internal ID of the MAT to be checked.
+-- @return         Shipment date if coil shipped, else null.
+--
+-- ===========================================================================
+FUNCTION getShipmentDate(
+  pi_ME_ID	IN	MAT.ME_ID%TYPE
+)
+RETURN DATE
+IS
+  vMat MAT%ROWTYPE;
+BEGIN
+  tabMat.sel(pi_me_id, vMat, pi_raise => FALSE);
+  RETURN getShipmentDate(vMat);
+END;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getLastProdStepTyp
+--
+-- DESCRIPTION: Gets last production step type, it ignores rework POSteps
+--
+-- HISTORY:     calvarez 2024-10-07 created
+--
+--
+-- ===========================================================================
+FUNCTION getLastProdStepTyp(
+  pi_ME_ID	IN	MAT.ME_ID%TYPE
+)
+RETURN ANLAGE.ANLAGENART%TYPE
+IS
+vAnlagenart		ANLAGE.ANLAGENART%TYPE;
+BEGIN
+
+  SELECT ANLAGENART INTO vAnlagenart
+  FROM MATEVENT_VD MVD, ANLAGE A
+  WHERE  MVD.ANLAGE = A.ANLAGE
+     AND MVD.METYP = 'Bearbeitung'
+     AND MVD.GRUNDPRJ IS NULL
+     AND kmpQMQDPrx.isReworkOrder(MVD.FA_NR) = 'N'
+   ORDER BY MVD.EREIGNISID DESC
+   FETCH FIRST ROW ONLY;
+
+  RETURN vAnlagenart;
+EXCEPTION WHEN NO_DATA_FOUND THEN
+  RETURN NULL;
+END;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getTundishSeqId
+--
+-- DESCRIPTION: Returns the Tundish sequence ID of a MAT.
+--   - For Heats, we read it directly from the table XHEAT
+--   - For Slabs, we join MAT to PGZ to XHEAT
+--   - For HR Coils, we join MAT to PGZA to XHEAT.
+--   - For pickled coils, we recover the HR coil from column MAT.XHRCOIL and then
+--     we join to PGZA and to XHEAT.
+--
+-- HISTORY:     aperez 2024-10-31 created
+--
+-- @param pi_me_id Internal ID of the MAT to be checked.
+-- @return         Tundish sequence ID for the MAT
+--
+-- ===========================================================================
+FUNCTION getTundishSeqId (
+	pi_me_id		IN	MAT.ME_ID%TYPE)
+RETURN XHEAT.TUNDISHSEQID%TYPE
+IS
+	LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getTundishSeqId';
+	vTundish	XHEAT.TUNDISHSEQID%TYPE;
+	vMat			MAT%ROWTYPE;
+BEGIN
+
+	tabMat.sel(pi_me_id, vMat, pi_raise => FALSE);
+
+	IF vMat.ME_ID IS NULL THEN
+		vTundish := NULL;
+
+	ELSIF vMat.TYP = entMat.TYPE_HEAT THEN
+		SELECT MAX(TUNDISHSEQID)
+		INTO vTundish
+		FROM XHEAT
+		WHERE ME_ID = pi_me_id;
+
+	ELSIF vMat.TYP = entMat.TYPE_SLAB THEN
+		SELECT MAX(TUNDISHSEQID)
+		INTO vTundish
+		FROM MAT
+		INNER JOIN PGZ ON PGZ.ME_ID = MAT.ME_ID AND PGZ.FA_NR = MAT.FA_NR AND PGZ.AG_ID = MAT.AG_ID
+		INNER JOIN XHEAT ON PGZ.PG_ID = XHEAT.PG_ID
+		WHERE MAT.ME_ID = pi_me_id;
+
+	ELSIF vMat.TYP = entMat.TYPE_COIL AND vMat.ERPMATERIALNR = gloDefPrx.HR_MATERIAL THEN
+		SELECT MAX(TUNDISHSEQID)
+		INTO vTundish
+		FROM MAT
+		INNER JOIN PGZA ON PGZA.ME_ID = MAT.ME_ID
+		INNER JOIN XHEAT ON PGZA.PG_ID = XHEAT.PG_ID
+		WHERE MAT.ME_ID = pi_me_id;
+
+	ELSIF vMat.TYP = entMat.TYPE_COIL AND vMat.ERPMATERIALNR = gloDefPrx.PICKLED_MATERIAL THEN
+		SELECT MAX(TUNDISHSEQID)
+		INTO vTundish
+		FROM MAT
+		INNER JOIN MAT MAT_HR ON MAT.XHRCOILID = MAT_HR.BEZEICHNUNG
+		INNER JOIN PGZA ON PGZA.ME_ID = MAT_HR.ME_ID
+		INNER JOIN XHEAT ON PGZA.PG_ID = XHEAT.PG_ID
+		WHERE MAT.ME_ID = pi_me_id;
+
+	ELSE
+		vTundish := NULL;
+	END IF;
+
+	RETURN vTundish;
+END getTundishSeqId;
+-- =========================================================================
+--
+-- FUNCTION:    isDeallocated
+--
+-- DESCRIPTION: Returns 'Y' if the material is deallocated, else 'N'.
+--							Rework order does not count as allocated.
+--
+-- HISTORY:     calvarez 2024-11-22 created
+--
+--
+-- ===========================================================================
+FUNCTION isDeallocated(
+	pi_ME_ID	IN	MAT.ME_ID%TYPE
+)
+RETURN VARCHAR2
+IS
+	LOCATION  CONSTANT  gloLog.typLocation := PACKNAME||'isDeallocated';
+  vMAT                MAT%ROWTYPE;
+  vFAU                FAU%ROWTYPE;
+BEGIN
+  gloLogPrj.traceIn('ME_ID='||pi_ME_ID, LOCATION);
+  tabMat.sel(pi_ME_ID, vMAT);
+  tabFAU.sel(vMAT.FA_NR, vFAU, pi_raise => FALSE);
+  IF vMAT.FA_NR IS NULL
+  OR (entFAUPES.isReworkOrder(vFAU.FA_NR) AND vFAU.FA_NR = vFAU.MASTERPOID) THEN
+    RETURN 'Y';
+  END IF;
+  RETURN 'N';
+END isDeallocated;
+
+-- ===========================================================================
+--
+-- FUNCTION:    isCoilToBeCutOnPicklingLine
+--
+-- DESCRIPTION: Checking if cutting flag (IsPickedAsDouble) has been provided
+--              for ESM message and stored in MATCHAR table (on related slab)
+--
+-- HISTORY:     mzietara 2024-11-26 created
+--
+-- @pi_Mat      mat record of coil to be checked
+-- @return      TRUE  - IsPickedAsDouble is sent with value 'Y'
+--              FALSE - otherwise
+--
+-- ===========================================================================
+FUNCTION isCoilToBeCutOnPicklingLine (
+  pi_Mat         IN      MAT%ROWTYPE)
+RETURN BOOLEAN
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'isCoilToBeCutOnPicklingLine';
+  vRet      BOOLEAN := FALSE;
+BEGIN
+  gloLogPrj.traceIn('Coil Id <'||pi_Mat.BEZEICHNUNG||'>', LOCATION);
+
+  IF kmpCharAuxPrx.getMatChar(entMAT.getME_ID4LocalId(pi_Mat.XSLABID), gloDefPrx.ESM_CUT_FLAG).CVALUE = glo.FLAG_YES THEN
+    vRet := TRUE;
+  END IF;
+
+  gloLogPrj.traceOut(gloTxt.BoolToString(vRet), LOCATION);
+  RETURN vRet;
+END isCoilToBeCutOnPicklingLine;
+
+FUNCTION L_getMatDataUsingMatGeomData (
+  pi_MatGeoData  IN       gloDefPES.typMatGeometrie)
+RETURN MAT%ROWTYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_getMatDataUsingMatGeomData';
+  vMat      MAT%ROWTYPE;
+BEGIN
+    vMat.Breite       := pi_MatGeoData.Breite;
+    vMat.Dicke        := pi_MatGeoData.Dicke;
+    vMat.Laenge       := pi_MatGeoData.Laenge;
+    vMat.Gew          := pi_MatGeoData.Gew;
+    vMat.Dichte       := pi_MatGeoData.Dichte;
+    vMat.Diagonale    := pi_MatGeoData.Diagonale;
+    vMat.InnenDM      := pi_MatGeoData.InnenDM;
+    vMat.Anz_Stuecke  := pi_MatGeoData.Anz_Stuecke;
+    vMat.Typ          := pi_MatGeoData.Typ;
+    RETURN vMat;
+END L_getMatDataUsingMatGeomData;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getCoilExternalDiameter
+--
+-- DESCRIPTION: Calculation of external diameter based on weight, width,
+--              inner diameter and density
+--
+-- HISTORY:     mzietara 2024-12-10 created
+--
+-- @pi_Mat      mat record of coil to calculate the external diameter
+-- @return
+--
+-- ===========================================================================
+FUNCTION getCoilExternalDiameter (
+  pi_Mat         IN       MAT%ROWTYPE,
+  pi_Density     IN       NUMBER := gloParameterPrj.GETDENSITYDEFAULT)
+RETURN MAT.DIAGONALE%TYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getCoilExternalDiameter';
+BEGIN
+  RETURN ROUND(1000 * SQRT((4 * pi_Mat.GEW / (gloMath.PI * pi_Mat.BREITE * pi_Density))
+                                + POWER(pi_Mat.InnenDM * 0.001, 2)));
+END getCoilExternalDiameter;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getCoilExternalDiameter
+--
+-- DESCRIPTION: Calculation of external diameter - overloaded function
+--
+-- HISTORY:     mzietara 2024-12-10 created
+--
+-- @pi_Mat      mat geo data
+-- @return
+--
+-- ===========================================================================
+FUNCTION getCoilExternalDiameter (
+  pi_MatGeoData  IN       gloDefPES.typMatGeometrie,
+  pi_Density     IN       NUMBER := gloParameterPrj.GETDENSITYDEFAULT)
+RETURN MAT.DIAGONALE%TYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getCoilExternalDiameter';
+  vMat      MAT%ROWTYPE;
+BEGIN
+  vMat := L_getMatDataUsingMatGeomData(pi_MatGeoData);
+  RETURN getCoilExternalDiameter(vMat,pi_Density);
+END getCoilExternalDiameter;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getCoilLength
+--
+-- DESCRIPTION: Calculation of length based on weight, width and thickness
+--
+-- HISTORY:     mzietara 2024-12-10 created
+--
+-- @pi_Mat      mat record of coil to calculate the length
+-- @return
+--
+-- ===========================================================================
+FUNCTION getCoilLength (
+  pi_Mat         IN       MAT%ROWTYPE,
+  pi_Density     IN       NUMBER := gloParameterPrj.GETDENSITYDEFAULT)
+RETURN MAT.LAENGE%TYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getCoilLength';
+BEGIN
+  RETURN ROUND(pi_Mat.GEW / (pi_Mat.BREITE * pi_Mat.DICKE * pi_Density * 0.000001));
+END getCoilLength;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getCoilLength
+--
+-- DESCRIPTION: Calculation of length based on weight, width and thickness
+--
+-- HISTORY:     mzietara 2024-12-10 created
+--
+-- @pi_Mat      mat geo data
+-- @return
+--
+-- ===========================================================================
+FUNCTION getCoilLength (
+  pi_MatGeoData  IN       gloDefPES.typMatGeometrie,
+  pi_Density     IN       NUMBER := gloParameterPrj.GETDENSITYDEFAULT)
+RETURN MAT.DIAGONALE%TYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getCoilLength';
+  vMat      MAT%ROWTYPE;
+BEGIN
+  vMat := L_getMatDataUsingMatGeomData(pi_MatGeoData);
+  RETURN getCoilLength(vMat,pi_Density);
+END getCoilLength;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getMatAtReferenceDate
+--
+-- DESCRIPTION: Gets MAT info from MAT or MATHIST table depending on the date
+-- provided as input parameter. In any case, we return a MAT%ROWTYPE variable.
+--
+-- HISTORY:     aperez 2024-12-23 created
+--
+-- @pi_me_id    MAT ID
+-- @pi_ref_date Reference date
+-- @return      MAT info
+--
+-- ===========================================================================
+FUNCTION getMatAtReferenceDate(
+  pi_me_id    IN  MAT.ME_ID%TYPE,
+  pi_ref_date IN  DATE
+)
+RETURN MAT%ROWTYPE
+IS
+    vCreationDate DATE;
+    vMatHist      MATHIST%ROWTYPE;
+    vMat          MAT%ROWTYPE;
+BEGIN
+    SELECT *
+    INTO vMatHist
+    FROM MATHIST
+    WHERE ME_ID = pi_me_id
+        AND VALIDFROM <= pi_ref_date
+        AND pi_ref_date <= VALIDTO;
+
+    -- "Translate" to MAT type
+    vMat := entMatPes.getMat2MatHistId(pi_me_id, vMatHist.MATHISTID);
+    gloLogPrj.Dbg('Mat found in hist (MATHISTID = ' || vMatHist.MATHISTID || ').');
+    RETURN vMat;
+
+EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+        gloLogPrj.Dbg('Mat not found');
+
+        SELECT MIN(VALIDFROM) INTO vCreationDate FROM MATHIST WHERE ME_ID = pi_me_id;
+        IF vCreationDate > pi_ref_date THEN
+            dbms_output.put_line('COIL did not exist at [' || TO_CHAR(pi_ref_date, 'YYYY-MM-DD HH24:MI:SS') || ']. Returning null.');
+        ELSE
+            dbms_output.put_line('Coil information at ' || TO_CHAR(pi_ref_date, 'YYYY-MM-DD HH24:MI:SS') || ' corresponds to current.');
+            SELECT * INTO vMat FROM MAT WHERE ME_ID = pi_me_id;
+        END IF;
+
+        RETURN vMat;
+END getMatAtReferenceDate;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getOutputWeightProduction
+--
+-- DESCRIPTION: Gets MAT weight and the 'REWORK_WEIGHT' from POSTEPCHAR table
+-- and calculate the expected output weight to show in the Production screens
+-- for Production Pickling group lines and wharehouse line (scrapWeight in this case)
+--
+-- HISTORY:     sbarreras 2024-12-24 created
+--
+-- @pi_me_id    MAT ID
+-- @pi_fa_nr    FA_NR
+-- @pi_postep   AG_ID
+-- @pi_line     possible values: 'PKL' for pickling group and 'WHS' for wharehouse
+-- @return      calculated output weight
+--
+-- ===========================================================================
+FUNCTION getOutputWeightProduction(
+  pi_me_id    IN  MAT.ME_ID%TYPE,
+  pi_fa_nr    IN  FAG.FA_NR%TYPE,
+	pi_postep   IN  FAG.AG_ID%TYPE,
+	pi_line     IN  VARCHAR2
+)
+RETURN NUMBER
+IS
+    vGew          MAT.GEW%TYPE;
+    vRewGew       POSTEPCHAR.NVALUE%TYPE;
+    retGew        POSTEPCHAR.NVALUE%TYPE;
+BEGIN
+
+    BEGIN
+      SELECT GEW
+      INTO vGew
+      FROM MAT
+      WHERE ME_ID = pi_me_id;
+    EXCEPTION
+      WHEN NO_DATA_FOUND THEN
+          gloErr4PES.raiseMatNotExist(pi_ME_ID);
+    END;
+
+    BEGIN
+      SELECT NVALUE
+      INTO vRewGew
+      FROM POSTEPCHAR
+      WHERE POID     = pi_fa_nr
+        AND POSTEPID = pi_postep
+        AND CHARNAME = 'REWORK_WEIGHT';
+    EXCEPTION
+      WHEN NO_DATA_FOUND THEN
+        vRewGew := 0;
+    END;
+
+    CASE pi_line
+      WHEN 'PKL' THEN retGew := vGew - vRewGew;
+      WHEN 'WHS' THEN retGew := vRewGew;
+      ELSE retGew := 0;
+    END CASE;
+
+    return retGew;
+
+END getOutputWeightProduction;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getOutputWidthProduction
+--
+-- DESCRIPTION: Gets MAT width and the 'REWORK_TRIM' from POSTEPCHAR table
+-- and calculate the expected output width to show in the Production screens
+-- for Production Pickling group lines
+--
+-- HISTORY:     sbarreras 2025-01-13 created
+--
+-- @pi_me_id    MAT ID
+-- @pi_fa_nr    FA_NR
+-- @pi_postep   AG_ID
+-- @return      calculated output width
+--
+-- ===========================================================================
+FUNCTION getOutputWidthProduction(
+  pi_me_id    IN  MAT.ME_ID%TYPE,
+  pi_fa_nr    IN  FAG.FA_NR%TYPE,
+	pi_postep   IN  FAG.AG_ID%TYPE
+)
+RETURN NUMBER
+IS
+    vBreite       MAT.BREITE%TYPE;
+    vRewBreite    POSTEPCHAR.NVALUE%TYPE;
+
+BEGIN
+
+    BEGIN
+      SELECT BREITE
+      INTO vBreite
+      FROM MAT
+      WHERE ME_ID = pi_me_id;
+    EXCEPTION
+      WHEN NO_DATA_FOUND THEN
+          gloErr4PES.raiseMatNotExist(pi_ME_ID);
+    END;
+
+    BEGIN
+      SELECT NVALUE
+      INTO vRewBreite
+      FROM POSTEPCHAR
+      WHERE POID     = pi_fa_nr
+        AND POSTEPID = pi_postep
+        AND CHARNAME = 'REWORK_TRIM';
+    EXCEPTION
+      WHEN NO_DATA_FOUND THEN
+        vRewBreite := 0;
+    END;
+
+    return (vBreite - vRewBreite);
+
+END getOutputWidthProduction;
+
+-- ===========================================================================
+--
+-- FUNCTION:    isQualityFlagMarked
+--
+-- DESCRIPTION: checks if one of the quality flags (AutoControl or QualityTech) is marked as checked
+--
+-- HISTORY:     mzietara 2025-01-13 created
+--
+-- @param pi_ME_ID - material ID
+-- @return         ...
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION isQualityFlagMarked (
+  pi_ME_ID                  IN      MAT.ME_ID%TYPE
+)
+RETURN BOOLEAN
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'isQualityFlagMarked';
+  vIlotID           INSPECTIONLOT.INSPECTIONLOTID%TYPE;
+  vAutoControlTech  INSPECTIONLOTCH.CURRENTVALUE%TYPE;
+  vQualityTech      INSPECTIONLOTCH.CURRENTVALUE%TYPE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  BEGIN
+    SELECT INSPECTIONLOTID
+    INTO vIlotID
+    FROM MAT M, XMAT_QD QD, SAMP_MAT,TESTINSTRUCTIONHEAD TIHEAD ,INSPECTIONLOT
+    WHERE 1=1
+      AND M.ME_ID = QD.ME_ID(+)
+      AND QD.SELFCON_SAMP_IDENT = SAMP_MAT.SAMP_IDENT(+)
+      AND SAMP_MAT.SAMPMATID = TIHEAD.SAMPMATID
+      AND INSPECTIONLOT.REFTYPE = 'TEST'
+      AND INSPECTIONLOT.REFKEY = TIHEAD.TESTINSTRUCTIONID
+      AND M.ME_ID = pi_ME_ID;
+  EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+      RETURN FALSE;
+  END;
+
+  vAutoControlTech  := kmpQMInspectionPesPrx.getILotValueChar(vIlotID, 'AutoControlTech');
+  vQualityTech      := kmpQMInspectionPesPrx.getILotValueChar(vIlotID, 'QualityTech');
+
+  gloLogPrj.traceOut('vAutoControlTech <'||vAutoControlTech||'>, vQualityTech <'||vQualityTech||'>', LOCATION);
+  RETURN NVL(vAutoControlTech = glo.FLAG_YES,FALSE) OR NVL(vQualityTech = glo.FLAG_YES,FALSE);
+
+END isQualityFlagMarked;
+
+-- ===========================================================================
+--
+-- FUNCTION:    isCutCoil
+--
+-- DESCRIPTION: Checks if a coil is the child of a bigger coil, this is, if it
+-- was created as a result of cutting a mother coil.
+-- For this purpose, we check the genealogy of the coil, and try to find another
+-- coil that has a different name but the same ERP Material NR.
+--
+-- HISTORY:     aperez 2025-01-08 created
+--              aperez 2025-01-10 Moved to entMatPrx
+--
+-- @param pi_me_id  ME_ID of the coil to be checked.
+-- @return          Y or N
+--
+-- ===========================================================================
+FUNCTION isCutCoil (
+  pi_me_id    IN  MAT.ME_ID%TYPE)
+RETURN VARCHAR2
+IS
+  LOCATION    CONSTANT gloLog.typLocation := PACKNAME||'isCutCoil';
+  vMat        MAT%ROWTYPE;
+  vCount      INTEGER;
+  vIsCutCoil  VARCHAR2(1) := glo.FLAG_NO;
+BEGIN
+  tabMat.sel(pi_me_id, vMat, pi_raise => FALSE);
+
+  IF vMat.ME_ID IS NULL OR vMat.TYP <> entMat.TYPE_COIL THEN
+    vIsCutCoil := glo.FLAG_NO;
+
+  ELSE
+    SELECT COUNT(DISTINCT  MAT.BEZEICHNUNG)
+    INTO vCount
+    FROM
+        kmpMgAncestor.getAllMGAncestors(vMat.MGNODEID) ANCESTORS
+        INNER JOIN MG_NODE ON ANCESTORS.NODEIDANC = MG_NODE.NODEID
+        INNER JOIN MAT ON MAT.ME_ID = MG_NODE.MESMATID
+    WHERE
+        MAT.TYP = entMat.TYPE_COIL
+        AND MAT.ERPMATERIALNR = vMat.ERPMATERIALNR
+        AND MAT.BEZEICHNUNG <> vMat.BEZEICHNUNG;
+
+    IF vCount >= 1 THEN
+      vIsCutCoil := glo.FLAG_YES;
+    ELSE
+      vIsCutCoil := glo.FLAG_NO;
+    END IF;
+  END IF;
+
+  RETURN vIsCutCoil;
+END isCutCoil;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getParentOfCutCoil
+--
+-- DESCRIPTION: For a given cut coil, searches the parent coil, this is, the closest
+-- coil in the genealogy that has a different name but the same ERP Material NR.
+--
+-- HISTORY:     aperez 2025-01-14 created
+--
+-- @param   pi_me_id  ME_ID of the coil to be checked.
+-- @return  Parent coil found.
+--
+-- ===========================================================================
+FUNCTION getParentOfCutCoil(
+  pi_me_id    IN  MAT.ME_ID%TYPE)
+RETURN MAT%ROWTYPE
+IS
+  LOCATION    CONSTANT gloLog.typLocation := PACKNAME||'getParentOfCutCoil';
+  vChild      MAT%ROWTYPE;
+  vParent     MAT%ROWTYPE;
+BEGIN
+  tabMat.sel(pi_me_id, vChild);
+
+  FOR vAncestorMat IN (
+    SELECT MAT_MOTHER.*
+    FROM MG_ANCESTOR ANC
+    INNER JOIN MG_NODE ON ANC.NODEIDANC = MG_NODE.NODEID
+    INNER JOIN MAT MAT_MOTHER ON MAT_MOTHER.ME_ID = MG_NODE.MESMATID
+    WHERE
+        ANC.NODEIDCHILD = vChild.MGNODEID
+    ORDER BY GENERATIONCOUNT -- Sort by closest to farthest ancestor (from coil to heat)
+  ) LOOP
+    gloLogPrj.Dbg('Candidate parent: ' || vAncestorMat.BEZEICHNUNG
+                  || '; TYP = ' || vAncestorMat.TYP
+                  || '; ERPMATERIALNR = ' || vAncestorMat.ERPMATERIALNR
+                  || '; ME_ID = ' || vAncestorMat.ME_ID
+                  );
+    IF vAncestorMat.TYP = entMat.TYPE_COIL
+        AND vAncestorMat.ERPMATERIALNR = vChild.ERPMATERIALNR
+        AND vAncestorMat.BEZEICHNUNG <> vChild.BEZEICHNUNG THEN
+      vParent := vAncestorMat;
+      EXIT;
+    END IF;
+  END LOOP;
+
+  RETURN vParent;
+END getParentOfCutCoil;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getChildrenOfCoil
+--
+-- DESCRIPTION: For a given coil, searches the children coils, these are, the closest
+-- coils in the genealogy that have a different name
+--
+-- HISTORY:     mzietara 2025-04-08 created
+--
+-- @param   pi_me_id  ME_ID of the coil to be checked.
+-- @return  Children coils found.
+--
+-- ===========================================================================
+FUNCTION getChildrenOfCoil(
+  pi_me_id    IN  MAT.ME_ID%TYPE)
+RETURN gloDefPrj.TypMatprjRec_L
+IS
+  LOCATION    CONSTANT gloLog.typLocation := PACKNAME||'getParentOfCutCoil';
+  vParent     MAT%ROWTYPE;
+  vChildren   gloDefPrj.TypMatprjRec_L;
+  vIdx        INTEGER := 0;
+BEGIN
+  tabMat.sel(pi_me_id, vParent);
+
+  FOR vAncestorMat IN (
+    SELECT DISTINCT MAT_CHILDREN.*
+    FROM MG_ANCESTOR ANC
+    INNER JOIN MG_NODE ON ANC.NODEIDCHILD = MG_NODE.NODEID
+    INNER JOIN MAT MAT_CHILDREN ON MAT_CHILDREN.ME_ID = MG_NODE.MESMATID
+    WHERE ANC.NODEIDANC IN (SELECT NODEID FROM MG_NODE WHERE MESMATNAME = vParent.BEZEICHNUNG)
+        AND MAT_CHILDREN.BEZEICHNUNG != vParent.BEZEICHNUNG
+        AND MAT_CHILDREN.TYP = entMat.TYPE_COIL
+    ORDER BY MAT_CHILDREN.XPRODTIME
+    )
+  LOOP
+    vIdx := vIdx + 1;
+    gloLogPrj.Dbg('Child found: ' || vAncestorMat.BEZEICHNUNG);
+    vChildren(vIdx).vMat := vAncestorMat;
+  END LOOP;
+
+  RETURN vChildren;
+END getChildrenOfCoil;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getOilingCode
+--
+-- DESCRIPTION: Returns oiling code
+--
+-- HISTORY:     calvarez 2025-01-30 created
+--
+-- @param 	pi_me_id  ME_ID of the coil to be checked.
+--
+-- ===========================================================================
+FUNCTION getOilingCode(
+  pi_me_id    IN  MAT.ME_ID%TYPE)
+RETURN PGROCHAR.CVALUE%TYPE
+IS
+  LOCATION    CONSTANT  gloLog.typLocation := PACKNAME||'getOilingCode';
+
+  vMAT                  MAT%ROWTYPE;
+
+  vOilingCode           PGROCHAR.CVALUE%TYPE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  tabMat.sel(pi_me_id, vMAT);
+
+  SELECT MAX(CVALUE)  INTO vOilingCode FROM MATCHAR WHERE CHARNAME = 'CODE_OF_OIL' AND ME_ID = vMAT.ME_ID;
+
+  IF vOilingCode IS NOT NULL THEN
+
+    RETURN vOilingCode;
+
+  ELSIF glo.equals(vMAT.ERPMATERIALNR, gloDefPrx.HR_MATERIAL) THEN
+
+    SELECT MAX(PGRC.CVALUE)
+     INTO vOilingCode
+    FROM PGZ, PGROCHAR PGRC
+    WHERE PGZ.PG_ID = PGRC.PGID
+     AND PGZ.ME_ID = pi_me_id
+     AND PGRC.CHARNAME = 'CODE_OF_OIL';
+
+  ELSIF glo.equals(vMAT.ERPMATERIALNR, gloDefPrx.PICKLED_MATERIAL) THEN
+
+    SELECT MAX(PGRC.CVALUE)
+     INTO vOilingCode
+    FROM PGZA, PGROCHAR PGRC
+    WHERE PGZA.PG_ID = PGRC.PGID
+     AND PGZA.ME_ID = pi_me_id
+     AND PGRC.CHARNAME = 'CODE_OF_OIL';
+
+  END IF;
+
+  RETURN vOilingCode;
+  gloLogPrj.traceOut('', LOCATION);
+
+END getOilingCode;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getCoilXCarb
+--
+-- DESCRIPTION: Returns oiling code
+--
+-- HISTORY:     calvarez 2025-01-30 created
+--
+-- @param 	pi_me_id  ME_ID of the coil to be checked.
+--
+-- ===========================================================================
+FUNCTION getCoilXCarb(
+  pi_me_id    IN  MAT.ME_ID%TYPE)
+RETURN XVLXCARB.XCARBTYP%TYPE
+IS
+  LOCATION    CONSTANT  gloLog.typLocation := PACKNAME||'getCoilXCarb';
+
+  vScrap      NUMBER;
+
+  vXCARBTYP   XVLXCARB.XCARBTYP%TYPE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  vScrap := kmpQMQDPrx.getMatCharValue(pi_me_id, 'SCRAP_PERCENTAGE').NVALUE;
+
+  SELECT XCARBTYP INTO vXCARBTYP
+  FROM XVLXCARB
+  WHERE NVL(SCRAP, 0) <= NVL(vScrap, 0)
+  ORDER BY PRIORITY ASC
+  FETCH FIRST ROW ONLY;
+
+  RETURN vXCARBTYP;
+  gloLogPrj.traceOut('', LOCATION);
+
+END getCoilXCarb;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getProgramPickledNo
+--
+-- DESCRIPTION: Returns programmed pickled number
+--
+-- HISTORY:     calvarez 2025-01-30 created
+--
+-- @param 	pi_me_id  ME_ID of the coil to be checked.
+--
+-- ===========================================================================
+FUNCTION getProgramPickledNo(
+  pi_me_id    IN  MAT.ME_ID%TYPE)
+RETURN NUMBER
+IS
+  LOCATION    CONSTANT  gloLog.typLocation := PACKNAME||'getProgramPickledNo';
+
+  vMAT                  MAT%ROWTYPE;
+
+  vProgramPickledNo     NUMBER;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  tabMat.sel(pi_me_id, vMAT);
+
+  IF glo.equals(vMAT.ERPMATERIALNR, gloDefPrx.HR_MATERIAL) THEN
+
+    SELECT MAX(POS)
+     INTO vProgramPickledNo
+    FROM PGZ
+    WHERE PGZ.ME_ID = vMAT.ME_ID
+    AND PGZ.FA_NR = vMAT.FA_NR
+    AND entFagPES.getAGTyp2AG(PGZ.FA_NR, PGZ.AG_ID) = entAgStammdatenPrx.POSTEPTYPE_PL
+    AND PGZ.ANLAGE = entAnlagePrx.LINE_SE_CR_PCL1;
+
+  ELSIF glo.equals(vMAT.ERPMATERIALNR, gloDefPrx.PICKLED_MATERIAL) THEN
+
+    SELECT MAX(PGZ.POS)
+     INTO vProgramPickledNo
+    FROM PGZ, PGZA
+    WHERE PGZ.PG_ID = PGZA.PG_ID
+    AND PGZ.LFD_ZEILE = PGZA.LFD_ZEILE
+    AND PGZ.LFD_ZEILE_SUB = PGZA.LFD_ZEILE_SUB
+    AND PGZA.ME_ID = vMAT.ME_ID
+    AND PGZ.FA_NR = vMAT.FA_NR
+    AND entFagPES.getAGTyp2AG(PGZ.FA_NR, PGZ.AG_ID) = entAgStammdatenPrx.POSTEPTYPE_PL
+    AND PGZ.ANLAGE = entAnlagePrx.LINE_SE_CR_PCL1;
+
+  END IF;
+
+  RETURN vProgramPickledNo;
+  gloLogPrj.traceOut('', LOCATION);
+
+END getProgramPickledNo;
+
+-- ===========================================================================
+--
+-- FUNCTION:    isQualityFlagMarkedCHAR
+--
+-- DESCRIPTION: checks if one of the quality flags (AutoControl or QualityTech) is marked as checked
+--
+-- HISTORY:     ms 2025-04-17 created
+--
+-- @param pi_ME_ID - material ID
+-- @return         ...
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION isQualityFlagMarkedCHAR (
+  pi_ME_ID                  IN      MAT.ME_ID%TYPE
+)
+RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'isQualityFlagMarkedCHAR';
+  vIlotID           INSPECTIONLOT.INSPECTIONLOTID%TYPE;
+  vAutoControlTech  INSPECTIONLOTCH.CURRENTVALUE%TYPE;
+  vQualityTech      INSPECTIONLOTCH.CURRENTVALUE%TYPE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  BEGIN
+    SELECT INSPECTIONLOTID
+    INTO vIlotID
+    FROM MAT M, XMAT_QD QD, SAMP_MAT,TESTINSTRUCTIONHEAD TIHEAD ,INSPECTIONLOT
+    WHERE 1=1
+      AND M.ME_ID = QD.ME_ID(+)
+      AND QD.SELFCON_SAMP_IDENT = SAMP_MAT.SAMP_IDENT(+)
+      AND SAMP_MAT.SAMPMATID = TIHEAD.SAMPMATID
+      AND INSPECTIONLOT.REFTYPE = 'TEST'
+      AND INSPECTIONLOT.REFKEY = TIHEAD.TESTINSTRUCTIONID
+      AND M.ME_ID = pi_ME_ID;
+  EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+      RETURN 'FALSE';
+  END;
+
+  vAutoControlTech  := kmpQMInspectionPesPrx.getILotValueChar(vIlotID, 'AutoControlTech');
+  vQualityTech      := kmpQMInspectionPesPrx.getILotValueChar(vIlotID, 'QualityTech');
+
+  gloLogPrj.traceOut('vAutoControlTech <'||vAutoControlTech||'>, vQualityTech <'||vQualityTech||'>', LOCATION);
+  IF ((vAutoControlTech = glo.FLAG_YES) OR (vQualityTech = glo.FLAG_YES))
+  THEN RETURN 'TRUE';
+  ELSE RETURN 'FALSE';
+  END IF;
+
+END isQualityFlagMarkedCHAR;
+
+END entMatPrx;--

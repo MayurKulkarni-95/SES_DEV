@@ -1,0 +1,549 @@
+create or replace PACKAGE BODY
+-- (PRJ) last update $Author: adixit $ $Date: 2023-10-13 11:55:16 +0530 (Fri, 13 Oct 2023) $ $Revision: 1185 $
+-- (STD) last update #Author: NLacoste # #Date: 2022-01-18 15:26:07 +0100 (Di, 18 Jan 2022) # #Revision: 189967 #
+kmpSEMPgPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2004 PSI-BT
+--
+-- PACKAGE:      kmpSEMPgPrx
+--
+-- BESCHREIBUNG: Projektspezifische Verwaltung von Programmen
+--
+-- DESCRIPTION: Project specific management of line schedules (PG)
+--
+-- PARAMETER:    for PGStateChange operations are used:
+--   pi_Anlage             - line of program
+--   pi_P_StatusOld        - old (= current) state of program
+--   pi_P_StatusNew        - new state of program to be set
+--   pio_EK                - data of event from client, e.g. PG_ID, SubSystem
+--                            'Ausloeser' must be filled
+--   pio_EAttr_L           - more of event data from client
+--
+-- HISTORY:     mme 27.04.2004 Erstellung
+--               gs  04.04.08 outsourced gloDefPESPrj->gloDefPrj
+--               gs  07.04.08 outsourced entSEMPgz. -> entPGZ, entPGPES->entPG
+--               hau 22.12.08 gloDefPES->gloDefPgPES
+--               spo 20.01.09 sample planning added in Freigeben and CancelFreigeben
+--               hau 02.12.09 use PGStateChange/-Handler (Rel. 4.06)
+--               hau 18.12.09 all pre and post handler for PGStateChange
+--                            without implementation deleted, if needed they
+--                            must be created by the project
+--               hau 21.12.09 interface to call calcP_Status2PG reduced to
+--                             pi_PG and po_P_STATUS (no event context now)
+--               gro 2012-03-13 renamed from kmpPgPESprj, moved to SEM
+--
+-- NAME CONVENTION for PGStateChange pre and post handler:
+--                - prePGxxx or postPGxxx: for a general pre or post handler
+--                  with xxx describing the new line sequence P_STATUS
+--                - prePGxxx2yyy or postPGxxx2yyy for a specific pre or post
+--                  handler with xxx describing the old (from) and yyy
+--                  describing the new (to) line sequence P_STATUS
+--
+-- ===========================================================================
+--
+-- Lokale Konstanten
+-- -----------------
+PACKNAME CONSTANT gloLog.typLocation := 'kmpSEMPgPrx.';
+--
+--
+-- Lokale Prozeduren
+-- -----------------
+--
+-- Lokale Typen
+-- ------------
+--
+-- ===========================================================================
+--
+-- PROCEDURE:   checkPGFreigeben
+--
+-- DESCRIPTION: project specific check to determine if a PG can be released,
+--              e.g. it might not be ok if the PG has no material items
+--              assigend to it.
+--
+-- EXCEPTIONS:  PES/PGAendernPStatus
+--
+-- HISTORY:     mme 30.10.2007 First creation
+--
+-- ===========================================================================
+PROCEDURE checkPGFreigeben (
+  pi_Anlage       IN      PG.Anlage%TYPE,
+  pi_P_StatusOld  IN      PG.P_Status%TYPE,
+  pi_P_StatusNew  IN      PG.P_Status%TYPE,
+  pio_EK          IN OUT  gloDefPrj.typEreigniskontextPrj,   --> PG_ID, SubSystem
+  pio_EAttr_L     IN OUT  gloDef.typEreignisAttr_L
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'checkPGFreigeben';
+  vCount          INTEGER;
+BEGIN
+
+  SELECT COUNT(*) INTO vCount 
+    FROM PGZA 
+   WHERE PG_ID = pio_EK.PG_ID
+     AND FA_NR_TGT IS NULL;
+
+  IF vCount > 0 THEN
+    GloErr4SEM.RaisePGAendernPStatus(
+        pi_PG_ID    => pio_EK.PG_ID,
+        pi_P_STATUS => tabVLPGP_STATUS.packDISPLAYTEXT(pi_P_StatusNew),
+        pi_REASON   => 'Dummy Order rows have not processed in OD');
+  END IF;
+
+END checkPGFreigeben;
+-- ===========================================================================
+--
+-- PROCEDURE:    L_setFirstCase
+--
+-- DESCRIPTION:  Inserts values in PGRCHAR for last coil of first tundish
+--               and first coil of second one.
+--
+-- EXCEPTIONS:   none
+--
+-- HISTORY:      calvarez   26.09.2023 created
+--
+--==========================================================================
+PROCEDURE L_setFirstCase(
+  pi_prevOrdNo          IN            PGZ.LFD_ZEILE%TYPE,
+  pi_postOrdNo          IN            PGZ.LFD_ZEILE%TYPE,
+  pi_PGRCHAR            IN OUT        PGRCHAR%ROWTYPE
+) 
+IS
+BEGIN
+-- last coil first cast
+  pi_PGRCHAR.ORDNO := pi_prevOrdNo;
+  SELECT MAX(LFD_ZEILE_SUB) INTO pi_PGRCHAR.ORDNOSUB FROM PGZ WHERE PG_ID = pi_PGRCHAR.PGID AND LFD_ZEILE = pi_prevOrdNo AND PGZTYP = 'M'; 
+  tabPGRCHAR.upd(pi_PGRCHAR, TRUE);
+
+-- first coil second cast
+  pi_PGRCHAR.ORDNO := pi_postOrdNo;
+  SELECT MIN(LFD_ZEILE_SUB) INTO pi_PGRCHAR.ORDNOSUB FROM PGZ WHERE PG_ID = pi_PGRCHAR.PGID AND LFD_ZEILE = pi_postOrdNo AND PGZTYP = 'M';
+  
+  tabPGRCHAR.upd(pi_PGRCHAR, TRUE);
+
+END L_setFirstCase;
+-- =========================================================================
+--
+-- PROCEDURE:    L_setThirdCase
+--
+-- DESCRIPTION:  Inserts values in PGRCHAR for two last coils of first tundish
+--               and two first coils of second one.
+--
+-- EXCEPTIONS:   none
+--
+-- HISTORY:      calvarez   26.09.2023 created
+--
+--==========================================================================
+PROCEDURE L_setThirdCase(
+  pi_prevOrdNo          IN            PGZ.LFD_ZEILE%TYPE,
+  pi_postOrdNo          IN            PGZ.LFD_ZEILE%TYPE,
+  pi_PGRCHAR            IN OUT        PGRCHAR%ROWTYPE
+
+) 
+IS
+BEGIN
+-- last coil first cast
+  pi_PGRCHAR.ORDNO := pi_prevOrdNo;
+  SELECT MAX(LFD_ZEILE_SUB) INTO pi_PGRCHAR.ORDNOSUB FROM PGZ WHERE PG_ID = pi_PGRCHAR.PGID AND LFD_ZEILE = pi_prevOrdNo AND PGZTYP = 'M'; 
+  tabPGRCHAR.upd(pi_PGRCHAR, TRUE);
+
+-- second last coil first cast
+  IF tabPGZ.exist(pi_PGRCHAR.PGID, pi_PGRCHAR.ORDNO, pi_PGRCHAR.ORDNOSUB - 1) AND pi_PGRCHAR.ORDNOSUB > 1
+  THEN
+    pi_PGRCHAR.ORDNOSUB := pi_PGRCHAR.ORDNOSUB - 1 ;
+    tabPGRCHAR.upd(pi_PGRCHAR, TRUE);
+  END IF;
+
+-- first coil second cast
+  pi_PGRCHAR.ORDNO := pi_postOrdNo;
+  SELECT MIN(LFD_ZEILE_SUB) INTO pi_PGRCHAR.ORDNOSUB FROM PGZ WHERE PG_ID = pi_PGRCHAR.PGID AND LFD_ZEILE = pi_postOrdNo AND PGZTYP = 'M'; 
+  tabPGRCHAR.upd(pi_PGRCHAR, TRUE);
+
+-- second coil second cast
+  IF tabPGZ.exist(pi_PGRCHAR.PGID, pi_PGRCHAR.ORDNO, pi_PGRCHAR.ORDNOSUB + 1) 
+  THEN
+    pi_PGRCHAR.ORDNOSUB := pi_PGRCHAR.ORDNOSUB + 1 ;
+    tabPGRCHAR.upd(pi_PGRCHAR, TRUE);
+  END IF;
+
+END L_setThirdCase;
+-- =========================================================================
+--
+-- PROCEDURE:    L_setFourthCase
+--
+-- DESCRIPTION:  Inserts values in PGRCHAR for two last coils of first tundish
+--               and all coils of second one.
+--
+-- EXCEPTIONS:   none
+--
+-- HISTORY:      calvarez   26.09.2023 created
+--
+--==========================================================================
+PROCEDURE L_setFourthCase(
+  pi_prevOrdNo          IN            PGZ.LFD_ZEILE%TYPE,
+  pi_postOrdNo          IN            PGZ.LFD_ZEILE%TYPE,
+  pi_PGRCHAR            IN OUT        PGRCHAR%ROWTYPE
+
+) 
+IS
+BEGIN
+
+-- last coil first cast
+  pi_PGRCHAR.ORDNO := pi_prevOrdNo;
+  SELECT MAX(LFD_ZEILE_SUB) INTO pi_PGRCHAR.ORDNOSUB FROM PGZ WHERE PG_ID = pi_PGRCHAR.PGID AND LFD_ZEILE = pi_prevOrdNo AND PGZTYP = 'M'; 
+  tabPGRCHAR.upd(pi_PGRCHAR, TRUE);
+
+-- second last coil first cast
+  IF tabPGZ.exist(pi_PGRCHAR.PGID, pi_PGRCHAR.ORDNO, pi_PGRCHAR.ORDNOSUB - 1) AND pi_PGRCHAR.ORDNOSUB > 1
+  THEN
+    pi_PGRCHAR.ORDNOSUB := pi_PGRCHAR.ORDNOSUB - 1 ;
+    tabPGRCHAR.upd(pi_PGRCHAR, TRUE);
+  END IF;
+
+-- all coils second cast
+  pi_PGRCHAR.ORDNO := pi_postOrdNo;
+  FOR CR IN (SELECT LFD_ZEILE_SUB FROM PGZ WHERE PG_ID = pi_PGRCHAR.PGID AND LFD_ZEILE = pi_postOrdNo AND PGZTYP = 'M')
+  LOOP
+    pi_PGRCHAR.ORDNOSUB := CR.LFD_ZEILE_SUB;
+    tabPGRCHAR.upd(pi_PGRCHAR, TRUE);
+
+  END LOOP;
+
+END L_setFourthCase;
+-- =========================================================================
+--
+-- PROCEDURE:    setPendingCoilsByGradeMix
+--
+-- DESCRIPTION:  Determine which slabs are affected by a grade transition between tundishes
+--                and set PGRCHAR 'MIXED_COIL' values according to it
+--
+-- EXCEPTIONS:   none
+--
+-- HISTORY:      calvarez   26.09.2023 created
+--
+--==========================================================================
+PROCEDURE setPendingCoilsByGradeMix(
+  pi_sequence                     IN        PG.PG_ID%TYPE
+) 
+IS
+vPrevGrade          XHEAT.HEATGRADE%TYPE := '';
+vPrevOrdNo          PGZ.LFD_ZEILE%TYPE   := 0;
+vPendingCoils       XCASTGRADETRANSITION.COILSTOBLOCK%TYPE;
+vPGRCHAR            PGRCHAR%ROWTYPE;
+BEGIN
+-- common columns
+  vPGRCHAR.PGID := pi_sequence;
+  vPGRCHAR.CHARNAME := 'MIXED_COIL';
+  vPGRCHAR.VALUETYPE := 'C';
+  vPGRCHAR.CVALUE := 'Y';
+  FOR CR IN ( SELECT * FROM XHEAT WHERE PG_ID = pi_sequence order by TUNDISHSEQID, LFD_ZEILE)
+  LOOP
+    IF vPrevGrade != CR.HEATGRADE 
+    THEN
+      SELECT MAX(COILSTOBLOCK) INTO vPendingCoils 
+        FROM XCASTGRADETRANSITION 
+        WHERE FIRSTGRADE = vPrevGrade 
+          AND SECONDGRADE = CR.HEATGRADE ;
+
+      CASE vPendingCoils
+        WHEN '1' THEN L_setFirstCase(vPrevOrdNo, CR.LFD_ZEILE, vPGRCHAR);
+        WHEN '2' THEN L_setFirstCase(vPrevOrdNo, CR.LFD_ZEILE, vPGRCHAR);
+        WHEN '4' THEN L_setThirdCase(vPrevOrdNo, CR.LFD_ZEILE, vPGRCHAR);
+        WHEN 'C' THEN L_setFourthCase(vPrevOrdNo, CR.LFD_ZEILE, vPGRCHAR);
+      END CASE;
+    END IF;
+    vPrevGrade := CR.HEATGRADE;
+    vPrevOrdNo := CR.LFD_ZEILE;
+  END LOOP;
+  COMMIT;
+END setPendingCoilsByGradeMix;
+-- ===========================================================================
+--
+-- PROCEDURE:   L_addChar
+--
+-- DESCRIPTION: Add char to container
+--
+-- HISTORY:     adi 2023-10-03 updated
+-- ===========================================================================
+PROCEDURE L_addChar (
+  pio_CharCont      IN OUT NOCOPY GLODEFDD.TYPRECGENCHARCONTAINER,
+  pi_CharName       IN     PGRCHAR.CHARNAME%TYPE,
+  pi_Value          IN     PGRCHAR.CVALUE%TYPE,
+  pi_ValueType      IN     PGRCHAR.VALUETYPE%TYPE := ENTDDGENERICCHAR.VALUETYPE_STRING
+)
+IS
+  vChar           TypRGenericChar;
+BEGIN
+
+  vChar := new TypRGenericChar();
+  vChar.CHARNAME  := pi_CharName;
+  vChar.VALUETYPE := pi_ValueType;
+ 
+  -- Check the Value Type
+  CASE pi_ValueType
+
+  -- When the characteristic value type is String
+  WHEN ENTDDGENERICCHAR.VALUETYPE_STRING THEN
+    vChar.CVALUE    := pi_Value;
+
+  -- When the characteristic value type is Number
+  WHEN ENTDDGENERICCHAR.VALUETYPE_NUMBER THEN
+    vChar.NVALUE    := TO_NUMBER(pi_Value);
+
+  -- When the characteristic value type is Date
+  WHEN ENTDDGENERICCHAR.VALUETYPE_DATE THEN
+    vChar.DVALUE    := TO_DATE(pi_Value);
+
+  ELSE
+    vChar.CVALUE    := pi_Value;
+
+  END CASE;
+  
+  entDDGenericChar.addCharRec(
+      pio_CharCont        => pio_CharCont,
+      pi_CharRec          => vChar
+    );
+
+END L_addChar;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_addChar4ProcessData
+--
+-- DESCRIPTION: Add chars which requried for Process Data telegram
+--
+-- HISTORY:     adi 2023-09-25 created
+-- ===========================================================================
+PROCEDURE L_addChar4ProcessData (
+  pio_PGRCharCont     IN OUT NOCOPY GLODEFDD.TYPRECGENCHARCONTAINER,
+  pio_PGROCharCont    IN OUT NOCOPY GLODEFDD.TYPRECGENCHARCONTAINER,
+  pi_Pg               IN            PG%ROWTYPE,
+  pi_Pgr              IN            PGZ%ROWTYPE,
+  pi_PgRO             IN            PGZA%ROWTYPE,
+  pi_Heat             IN            XHEAT%ROWTYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation     := PACKNAME||'L_addChar4ProcessData';
+  vSValueType        PGRCHAR.VALUETYPE%TYPE := ENTDDGENERICCHAR.VALUETYPE_STRING; -- String Value Type
+  vNValueType        PGRCHAR.VALUETYPE%TYPE := ENTDDGENERICCHAR.VALUETYPE_NUMBER; -- Number Value Type
+  vDValueType        PGRCHAR.VALUETYPE%TYPE := ENTDDGENERICCHAR.VALUETYPE_DATE;   -- Date Value Type
+  vFAU               FAU%ROWTYPE;
+  vCCFAG             FAG%ROWTYPE;
+  vHRFAG             FAG%ROWTYPE;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  BEGIN
+    
+    -- Get the FAU record
+    tabFAU.sel(pi_Pgr.FA_NR, vFAU, FALSE, FALSE);
+
+    -- Get the FAG record for CC AGTYP
+    SELECT * INTO vCCFAG
+    FROM  FAG
+    WHERE FAG.FA_NR =  vFAU.FA_NR
+      AND FAG.AGTYP = 'CC';
+    
+    -- Get the FAG record for HR AGTYP
+    SELECT * INTO vHRFAG
+    FROM  FAG
+    WHERE FAG.FA_NR =  vFAU.FA_NR
+      AND FAG.AGTYP = 'HR';
+
+  EXCEPTION
+  WHEN OTHERS THEN
+    gloLogPrj.detail('Error while fetching FAU/FAG record for FA_NR : <'|| pi_Pgr.FA_NR
+      ||'>', LOCATION
+    );     
+  END;
+
+  -- Add PGZ Characteristics
+  L_addChar(pio_PGRCharCont, 'PLAN_SEQU_ID'      , pi_Pg.PG_ID               ,vSValueType);
+  L_addChar(pio_PGRCharCont, 'PLAN_HEAT_POS'     , pi_Heat.HEATPOSITION      ,vNValueType);
+  L_addChar(pio_PGRCharCont, 'PLAN_STEELGRADE'   , pi_Heat.HEATGRADE         ,vSValueType);
+  L_addChar(pio_PGRCharCont, 'PLAN_HEAT_WEIGHT'  , pi_Heat.HEATWEIGHT        ,vNValueType);
+  L_addChar(pio_PGRCharCont, 'PLAN_HEAT_DELIVER' , SYSDATE                   ,vDValueType);
+  L_addChar(pio_PGRCharCont, 'PLAN_HEAT_START'   , SYSDATE                   ,vDValueType);
+  L_addChar(pio_PGRCharCont, 'PLAN_HEAT_END'     , SYSDATE                   ,vDValueType);
+
+  -- Add PGZA Characteristics
+  L_addChar(pio_PGROCharCont, 'PLAN_SEQU_ID'     , pi_PgRO.PG_ID             ,vSValueType);
+  L_addChar(pio_PGROCharCont, 'PLAN_HEAT_POS'    , pi_Heat.HEATPOSITION      ,vNValueType);
+  L_addChar(pio_PGROCharCont, 'PLAN_SLAB_POS'    , pi_PgRO.LFD_ZEILE_SUB     ,vNValueType);
+  L_addChar(pio_PGROCharCont, 'PROD_ORDER_ID'    , pi_PgRO.FA_NR_TGT         ,vSValueType);
+  L_addChar(pio_PGROCharCont, 'FLAG_CROP'        , 'N'                       ,vSValueType); -- Need to check
+  L_addChar(pio_PGROCharCont, 'FLAG_SAMPLE'      , 'N'                       ,vSValueType); -- Need to check
+  L_addChar(pio_PGROCharCont, 'SMPL_CODE_FM'     , '0'                       ,vNValueType); -- Need to check
+
+  L_addChar(pio_PGROCharCont, 'PROD_ORDER_ID'    , vFAU.FA_NR                ,vSValueType);
+  L_addChar(pio_PGROCharCont, 'USAGE_CODE'       , 'U'                       ,vSValueType);
+  L_addChar(pio_PGROCharCont, 'PLAN_STEELGRADE'  , vFAU.GRADE                ,vSValueType);
+  L_addChar(pio_PGROCharCont, 'PLAN_QUAL_CODE'   , vFAU.QGRADE               ,vSValueType);
+  L_addChar(pio_PGROCharCont, 'TOTAL_AMOUNT'     , vFAU.AGEW_SOLL            ,vNValueType);
+  L_addChar(pio_PGROCharCont, 'DATI_DELIVER_INI' , vFAU.TERMIN_BEGINN_SOLL   ,vDValueType);
+  L_addChar(pio_PGROCharCont, 'DATI_DELIVER_FIN' , vFAU.TERMIN_FL_SOLL       ,vDValueType);
+
+  -- Characteristics related to Slab
+  L_addChar(pio_PGROCharCont, 'PLAN_SLAB_WEIGHT' , vCCFAG.OUTWEIGHTTGT       ,vNValueType);
+  L_addChar(pio_PGROCharCont, 'SLAB_WEIGHT_MIN'  , vCCFAG.OUTWEIGHTMIN       ,vNValueType);
+  L_addChar(pio_PGROCharCont, 'SLAB_WEIGHT_MAX'  , vCCFAG.OUTWEIGHTMAX       ,vNValueType);
+  L_addChar(pio_PGROCharCont, 'PLAN_SLAB_WIDTH'  , vCCFAG.OUTWIDTHTGT        ,vNValueType);
+  L_addChar(pio_PGROCharCont, 'PLAN_SLAB_LENGTH' , vCCFAG.OUTLENGTHTGT       ,vNValueType);
+
+  -- Characteristics related to Coil
+  L_addChar(pio_PGROCharCont, 'STRIP_THICKN_AIM' , vHRFAG.OUTTHICKNESSTGT    ,vNValueType);
+  L_addChar(pio_PGROCharCont, 'STRIP_WIDTH_AIM'  , vHRFAG.OUTWIDTHTGT        ,vNValueType);
+  L_addChar(pio_PGROCharCont, 'CUSTOMER_ID'      , ''                        ,vSValueType); -- Need to check
+  L_addChar(pio_PGROCharCont, 'BIND_INFO'        , ''                        ,vSValueType); -- Need to check
+ 
+END L_addChar4ProcessData;
+-- ===========================================================================
+--
+-- PROCEDURE:   handleChars4ProcessData
+--
+-- DESCRIPTION: Procedure to create the characteristics for PGZ and PGZA records  
+--
+-- HISTORY:     adixit   09.10.2023 created
+--
+-- ===========================================================================
+PROCEDURE handleChars4ProcessData(
+  pi_Anlage       IN      PG.Anlage%TYPE,
+  pi_P_StatusOld  IN      PG.P_Status%TYPE,
+  pi_P_StatusNew  IN      PG.P_Status%TYPE,
+  pio_EK          IN OUT  gloDefPrj.typEreigniskontextPrj, --> PG_ID/SubSystem
+  pio_EAttr_L     IN OUT  gloDef.typEreignisAttr_L
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'handleChars4ProcessData';
+
+  vPgPrjRec       gloDefPrj.typPgPrjRec;
+  vPgzPrjRec_L    gloDefPrj.typPgzPrjRec_L;
+  vPgzaPrjRec_L   gloDefPrj.typPgzaPrjRec_L;
+  vPGRCharCont    gloDefDD.typRecGenCharContainer;
+  vPGROCharCont   gloDefDD.typRecGenCharContainer;
+  vPGZA           PGZA%ROWTYPE;
+  vHeat           XHEAT%ROWTYPE;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- initialize
+  vPgPrjRec := NULL;
+  vPgzPrjRec_L.DELETE;
+  vPgzaPrjRec_L.DELETE;  
+
+  -- Get the PG record for the PG_ID
+  entPG.sel(
+    pi_PgId       => pio_EK.PG_ID,
+    pio_PgPrjRec  => vPgPrjRec,
+    pi_ForUpdate  => FALSE,
+    pi_RAISE      => FALSE
+  );
+        
+  FOR vPGZ IN (
+    SELECT * FROM PGZ
+    WHERE PGZ.lfd_zeile_sub > 0
+      AND PGZ.SYS_KZ  = gloDef.SYS_KZ_AKTIV
+      AND PG_ID  = pio_EK.PG_ID
+  )
+  LOOP
+    -- Get the Heat record
+    tabXHEAT.sel(vPGZ.PG_ID, vPGZ.LFD_ZEILE, vHeat);
+
+    -- Get PGZ Characteristics Container
+    kmpSEMPGChar.getPgRChars (
+      pi_PgId             => vPGZ.PG_ID,
+      pi_OrdNo            => vPGZ.LFD_ZEILE,
+      pi_OrdNoSub         => vPGZ.LFD_ZEILE_SUB,
+      po_CharCont         => vPGRCharCont
+    );
+
+    -- Get the corresponding PGZA record for the PGZ record
+    SELECT * into vPGZA
+    FROM  PGZA 
+    WHERE PGZA.PG_ID         =  vPGZ.PG_ID
+      AND PGZA.LFD_ZEILE     =  vPGZ.LFD_ZEILE
+      AND PGZA.LFD_ZEILE_SUB =  vPGZ.LFD_ZEILE_SUB
+      AND ROWNUM=1;
+
+    -- Get PGZA Characteristics Container
+    kmpSEMPGChar.getPgROChars (
+      pi_PgId             => vPGZA.PG_ID,
+      pi_OrdNo            => vPGZA.LFD_ZEILE,
+      pi_OrdNoSub         => vPGZA.LFD_ZEILE_SUB,
+      pi_PgRONr           => vPGZA.LFD_NR_PGZA,
+      po_CharCont         => vPGROCharCont
+    );
+
+    -- Add PGZ and PGZA characteristics for ProcessData telegram for L2 
+    L_addChar4ProcessData (
+      pio_PGRCharCont     => vPGRCharCont,
+      pio_PGROCharCont    => vPGROCharCont,
+      pi_Pg               => vPgPrjRec.vPG, 
+      pi_Pgr              => vPGZ, 
+      pi_PgRO             => vPGZA,
+      pi_Heat             => vHeat
+    );
+    
+    -- Save the PGZ characteristics
+    kmpSEMPGChar.savePGRChars (
+      pi_PgId             => vPGZ.PG_ID,
+      pi_OrdNo            => vPGZ.LFD_ZEILE,
+      pi_OrdNoSub         => vPGZ.LFD_ZEILE_SUB,
+      pi_tChar            => vPGRCharCont.tChars
+    );
+
+    -- Save the PGZA characteristics
+    kmpSEMPGChar.savePGROChars (
+      pi_PgId             => vPGZA.PG_ID,
+      pi_OrdNo            => vPGZA.LFD_ZEILE,
+      pi_OrdNoSub         => vPGZA.LFD_ZEILE_SUB,
+      pi_PgRONr           => vPGZA.LFD_NR_PGZA,
+      pi_tChar            => vPGROCharCont.tChars
+    );
+
+  END LOOP;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END handleChars4ProcessData;
+-- ===========================================================================
+--
+-- PROCEDURE:   triggerPGProcessDataPES2L2
+--
+-- DESCRIPTION: Procedure to trigger ProcessDataPES2L2 for PG
+--
+-- HISTORY:     adixit   09.10.2023 created
+--
+-- ===========================================================================
+PROCEDURE triggerPGProcessDataPES2L2(
+  pi_Anlage       IN      PG.Anlage%TYPE,
+  pi_P_StatusOld  IN      PG.P_Status%TYPE,
+  pi_P_StatusNew  IN      PG.P_Status%TYPE,
+  pio_EK          IN OUT  gloDefPrj.typEreigniskontextPrj, --> PG_ID/SubSystem
+  pio_EAttr_L     IN OUT  gloDef.typEreignisAttr_L
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'triggerPGProcessDataPES2L2';
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  BEGIN
+    kmpGGenIPCPESL2Prj.asyProcessDataPES2L2(
+      pi_EventCode    => gloDefPESL2.PROCDATAEVENTCODE_UPDATE,
+      pi_ReqType      => '',
+      pi_ReqCategory  => gloDefPESL2.PROCDATAREQ_PG,
+      pi_ReqKey       => pio_EK.PG_ID,
+      pi_ReqLineId    => pi_Anlage,
+      pi_Receiver     => gloParameterPrj.getPES2L2ReceiverName(pi_Anlage),
+      pi_ReqTlgId     => NULL
+    );
+  EXCEPTION
+  WHEN OTHERS THEN
+    gloLogPrj.detail('Error while triggering ProcessDataPES2L2 for PG_ID <'|| pio_EK.PG_ID
+      ||'>', LOCATION
+    );     
+  END;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END triggerPGProcessDataPES2L2;
+--==========================================================================
+END kmpSEMPgPrx;

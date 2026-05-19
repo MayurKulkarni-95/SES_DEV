@@ -1,0 +1,156 @@
+CREATE OR REPLACE PACKAGE BODY AMSESTP.-- 
+-- 
+kmpSampTmpl AS
+-- ===========================================================================
+--
+-- Copyright (C) 2008 PSI BT
+--
+-- PACKAGE:      kmpSampPrj
+--
+-- DESCRIPTION:  project specifc functions of the sampling administration
+--
+-- HISTORY:      lnevrela 23.08.08 created
+--
+-- ===========================================================================
+--
+-- Local constants
+-- ---------------
+PACKNAME CONSTANT gloLog.typLocation := 'kmpSampTmpl.';
+--
+-- Local variables
+-- ---------------
+vgSampleTakenEvent      BOOLEAN     := FALSE;  -- create QM event when a sample is taken
+vgSampleBookDimension   BOOLEAN     := FALSE;  -- create geo change event when a sample is taken
+
+TYPE vgQMOperations IS TABLE OF TestInstructionHead.QMOperation%TYPE;
+
+
+PROCEDURE L_TEST(operace vgQMOperations
+)
+IS
+meno TestInstructionHead.QMOperation%TYPE;
+BEGIN
+
+  FOR meno IN operace.first .. operace.last LOOP
+    dbms_output.put_line(meno);
+  END LOOP;
+
+END L_TEST;
+
+-- =========================================================================
+--
+-- PROCEDURE:   calculateAverageTestValues
+--
+-- DESCRIPTION: All MD tables named in table GLO_TimeBasedMD are processed.
+--              For each MD table the following steps are done:
+--              all entries in MD table with
+--              - given status (GLO_TIMEBASEDMD.PreActiveState / .ActiveState and
+--              - timestamp (DT2ACTIVATE / DT2DEACTIVATE) smaller or equal timestamp
+--                from cyclic process (GLO_TIMER.DTStart)
+--              will be activated or deactivated.
+--
+-- HISTORY:     hoe 04.12.2018 created
+--
+--              The following parameters are standard parameter via GLO_TIMER,
+--              they are not used in this context
+--
+-- @param       pi_Id          ProcessId
+-- @param       pi_Code        MsgCode
+-- @param       pi_Data        Data
+-- @param       pi_Sender      Sender
+-- @param       pi_Prio        Priority
+-- @param       pi_DTCreated   CreateDate
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE calculateAverageTestValues(
+  pi_SampMatId Samp_Mat.SampMatId%TYPE
+)
+IS
+  vSampMat Samp_Mat%ROWTYPE;
+  vMat     Mat%ROWTYPE;
+  
+  vTestResults         TypRExtTestResult := TypRExtTestResult();
+  po_testInstrId       TestInstructionHead.TestInstructionID%TYPE;
+  po_newTInstr         BOOLEAN;
+  po_IlotId            InspectionLot.InspectionLotID%TYPE;
+  inspresults          typTInspectionLot_Ch := typTInspectionLot_Ch();
+  vCalculatedTests     gloList.typTabStrings;
+  vPosition            NUMBER;
+   
+  CURSOR cChar IS
+  SELECT ti.QMOPERATION, ch.CHARACTERISTICNAME, AVG(ch.CURRENTVALUENUM) AVG_VALUE 
+  FROM InspectionLotCh ch,
+     InspectionLot i,
+     TestInstructionHead ti,
+     QMCharacteristic qc,
+     Samp_Mat s,
+     Mat m
+  WHERE ch.INSPECTIONLOTID = i.INSPECTIONLOTID
+    AND i.REFTYPE = 'TEST'
+    AND i.REFKEY = ti.TESTINSTRUCTIONID
+    AND ti.QMOPERATION like 'TST%'
+    AND qc.CHARACTERISTICNAME = ch.CHARACTERISTICNAME
+    AND s.SAMPMATID = ti.SAMPMATID
+    AND s.erstelldatum BETWEEN TRUNC(ADD_MONTHS(SYSDATE,-13),'MM')
+      AND LAST_DAY(ADD_MONTHS(SYSDATE, 0)) --TODA change 0 to -1
+    AND m.ME_ID = s.REFKEY
+    AND s.REFTYPE = 'MAT'
+    AND m.GRADE = 'A'  --vMat.Grade
+    AND NOT EXISTS (SELECT * FROM TestPlanningDecision d where d.SAMPMATID = s.SAMPMATID and d.FREQOBJECT LIKE 'YEAR-MONTH-GRADE%') --exclude statistic handling samples
+    AND NVL(s.SAMPKIND, 'NULL') != 'C' --... additional conditions - see spec.
+    AND qc.ODEXTERNALNAME IN ('RE', 'RM', 'A') -- filter characteristics you are interrested in
+  GROUP BY ti.QMOPERATION, ch.CHARACTERISTICNAME
+  ORDER BY ti.QMOPERATION;
+
+BEGIN
+
+
+  tabSamp_Mat.sel(pi_SampMatId, vSampMat);
+  IF vSampMat.RefType = 'MAT' THEN
+    tabMat.sel(vSampMat.RefLocalId, vMat);
+  END IF; 
+  
+  FOR record IN cChar LOOP
+    IF gloList.find(vCalculatedTests, record.QMOperation) IS NULL THEN
+      IF inspresults.COUNT > 0 THEN
+        
+        kmpQMTestResultsPES.writeTestResults(vTestResults
+                                           , pi_useExistingTestInstr => FALSE
+                                           , po_testInstrId => po_testInstrId
+                                           , po_IlotId => po_IlotId
+                                           , po_newTInstr => po_newTInstr
+                                           , pi_removeOldTestResult => TRUE);
+      END IF;
+      vTestResults := TypRExtTestResult();
+      vTestResults.Origin  := 'CALCULATED';  
+      vTestResults.TestedMatRef := TypRMaterialUnit();
+      vTestResults.TestedMatRef.matunittype  := vSampMat.RefType;  
+      vTestResults.TestedMatRef.matunitname  := vSampMat.RefLocalId;  
+      vTestResults.TestName  := record.QMOperation;           
+      vTestResults.SampIdent := vSampMat.Samp_Ident;                     
+      inspresults  :=     typTInspectionLot_Ch();
+    END IF; 
+    
+    inspresults.extend;
+    inspresults(inspresults.count) := typRInspectionLot_Ch();
+    inspresults(inspresults.count).CHARACTERISTICNAME := record.CHARACTERISTICNAME;
+    inspresults(inspresults.count).CHARACTERISTICTYPE := 'N';
+    inspresults(inspresults.count).CURRENTVALUENUM := record.AVG_VALUE;
+    inspresults(inspresults.count).OPERATIONNUMBER := record.QMOperation;
+    
+    vTestResults.TestCharacteristicList := inspresults;
+    vPosition := gloList.add(vCalculatedTests,record.QMOperation);
+  END LOOP;
+
+  kmpQMTestResultsPES.writeTestResults(vTestResults
+                          , pi_useExistingTestInstr => FALSE
+                          , po_testInstrId => po_testInstrId
+                          , po_IlotId => po_IlotId
+                          , po_newTInstr => po_newTInstr
+                          , pi_removeOldTestResult => TRUE);
+END;
+
+END kmpSampTmpl;
+/

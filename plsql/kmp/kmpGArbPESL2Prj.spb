@@ -1,0 +1,4303 @@
+CREATE OR REPLACE PACKAGE BODY
+-- (PRJ) last update $Author: adixit $ $Date:: 2023-08-11 07:41:43 +0530 #$ $Revision: 679 $
+-- (STD) last update #Author: jsonntag # #Date:: 2022-08-18 09:12:53 +0200 ## #Revision: 195174 #
+kmpGArbPESL2Prj AS
+-- =========================================================================
+--
+-- Copyright (C) 2011 PSI Metals
+--
+-- PACKAGE:     kmpGArbPESL2Prj
+--
+-- DESCRIPTION: Generic Arb for PES L2
+--
+--              Mapping base and rules-> see tables DD_MAP
+--
+-- USAGE EXAMPLE:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+
+-- global constants
+-- ----------------
+PACKNAME  CONSTANT gloLog.typLocation := 'kmpGArbPESL2Prj.';
+
+-- global types
+-- ------------
+SUBTYPE TYPPPARINDEX IS PPAR.PARAMETER%TYPE;
+TYPE TYPTPPARMAP IS TABLE OF TypTPPar INDEX BY TYPPPARINDEX;
+TYPE TYPTINTEGER IS TABLE OF INTEGER INDEX BY TYPPPARINDEX;
+TYPE TYPTINDEXMAP IS TABLE OF TYPTINTEGER INDEX BY TYPPPARINDEX;
+
+
+-- global variables
+-- -----------------
+--
+vgProdCode VARCHAR2(30);
+
+-- =========================================================================
+--
+-- FUNCTION:    L_PPar2String
+--
+-- DESCRIPTION: returns the ppar as a string
+--
+-- HISTORY:     tgx 08.01.2014 created
+--
+--
+-- =========================================================================
+FUNCTION L_PPar2String(
+  pi_PPAR IN TYPRPPAR
+)
+RETURN VARCHAR2
+IS
+  vValue VARCHAR2(250);
+BEGIN
+  --vValue := NVL(TO_CHAR(pi_PPAR.ValueAct), NVL(pi_PPAR.SValueAct, TO_CHAR(pi_PPAR.DValueAct)));
+  RETURN pi_PPAR.Parameter||'/'||pi_PPAR.VALUETYPE||'/'||TO_CHAR(pi_PPAR.ValueAct)||'/'||pi_PPAR.SValueAct||'/'
+          ||TO_CHAR(pi_PPAR.DValueAct)||'/'||pi_PPAR.ME_IDINPUT||'/'||pi_PPAR.ME_IDOUTPUT||'/'||pi_PPAR.PROCESSPHASE
+          ||'/'||pi_PPAR.PROCESSID;
+END L_PPar2String;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_PPar2Log
+--
+-- DESCRIPTION: logs a table of ppar
+--
+-- HISTORY:     tgx 08.01.2014 created
+--
+--
+-- =========================================================================
+PROCEDURE L_PPar2Log(
+  pi_TPPAR    IN TYPTPPAR,
+  pi_Location IN gloLog.typLocation
+)
+IS
+BEGIN
+  -- log only if logging is enabled for this level
+  IF (gloLog.LogLevel >= gloLog.PRIO_LIB_DEBUG) THEN
+    FOR vIdx IN 1..pi_TPPAR.count()
+    LOOP
+      gloLogPrj.libDbg(L_PPar2String(pi_TPPAR(vIdx)), pi_Location);
+    END LOOP;
+  END IF;
+END L_PPar2Log;
+
+
+-- =========================================================================
+--
+-- FUNCTION:    L_toNumber
+--
+-- DESCRIPTION: return null or the number
+--
+-- HISTORY:    tgx 2012.08.12
+--
+-- @param  pi_Value a numeric value as string
+--
+-- @throws none
+--
+-- =========================================================================
+FUNCTION L_toNumber(
+  pi_Value IN VARCHAR2
+)
+RETURN NUMBER
+IS
+BEGIN
+  RETURN TO_NUMBER(pi_Value);
+ EXCEPTION WHEN VALUE_ERROR THEN
+  RETURN NULL;
+END;
+
+-- =========================================================================
+--
+-- FUNCTION:    L_getPPAR
+--
+-- DESCRIPTION: maps an PPAR to a attribute
+--
+-- HISTORY:     tgx 25.09.2013 created
+--
+-- =========================================================================
+FUNCTION L_getPPAR(
+  pi_Parameter  IN VARCHAR2,
+  pi_TPPar      IN TYPTPPAR := kmpDDGTOMapCtx.tgPPAR
+)
+RETURN TYPRPPAR
+IS
+--  LOCATION CONSTANT gloLog.typLOCATION := PACKNAME||'L_getPPAR';
+  vPPAR TYPRPPAR;
+BEGIN
+  FOR vIdx IN 1..pi_TPPar.count()
+  LOOP
+    vPPar := pi_TPPar(vIdx);
+    IF (vPPar.Parameter = pi_Parameter) THEN
+      RETURN vPPar;
+    END IF;
+  END LOOP;
+
+  RETURN TYPRPPAR();
+END L_getPPAR;
+
+-- =========================================================================
+--
+-- FUNCTION:    L_getPPARInclContext
+--
+-- DESCRIPTION: returns a PPAR from the given PPAR structure. When not found,
+--              search the context for it.
+--
+-- HISTORY:     mbo 2021-08-31 created
+--
+-- =========================================================================
+FUNCTION L_getPPARInclContext(
+  pi_Parameter  IN VARCHAR2,
+  pi_TPPar      IN TYPTPPAR
+)
+RETURN TYPRPPAR
+IS
+  vPPAR TYPRPPAR;
+BEGIN
+  vPPAR := L_getPPAR(pi_Parameter, pi_TPPar);
+  IF vPPAR.PARAMETER IS NULL THEN
+    vPPAR := L_getPPAR(pi_Parameter);
+  END IF;
+  RETURN vPPAR;
+END L_getPPARInclContext;
+
+-- =========================================================================
+--
+-- FUNCTION:    L_getLocationFromPPar
+--
+-- DESCRIPTION: Reads the FIELD, ROW and SLOT parameters from the given PPAR
+--              collection and stores them in a gloDefPES.typLagerort
+--              structure, which is returned by the function.
+--
+-- HISTORY:    NL  2017-06-21 created
+--             NL  2018-11-06 modified to loop only once
+--
+-- @param pi_TPPar PPar collection containing the FIELD, ROW and SLOT
+--                 parameters. This collection is optional, in which case the
+--                 whole kmpDDGTOMapCtx.tgPPAR is used.
+-- @return         The gloDefPES.typLagerort structure filled with the
+--                 location contained in the PPar collection.
+--
+-- @throws none
+--
+-- =========================================================================
+FUNCTION L_getLocationFromPPar(
+  pi_TPPar      IN typTPPar := kmpDDGTOMapCtx.tgPPAR
+)
+RETURN gloDefPES.typLagerort
+IS
+--  LOCATION CONSTANT gloLog.typLOCATION := PACKNAME||'L_getLocationFromPPar';
+  vLocation gloDefPES.typLagerort;
+  vPPAR     typRPPar;
+BEGIN
+  --L_getPPar could have been used, but like this, the loop is done only once.
+
+  FOR vIdx IN 1..pi_TPPar.count()
+  LOOP
+    vPPar := pi_TPPar(vIdx);
+
+    IF    (vPPar.Parameter = entPParPES.PARAMETER_FIELD) THEN
+      vLocation.FeldBez  :=  vPPar.SVALUEACT;
+    ELSIF (vPPar.Parameter = entPParPES.PARAMETER_ROW)   THEN
+      vLocation.ReiheBez :=  vPPar.SVALUEACT;
+    ELSIF (vPPar.Parameter = entPParPES.PARAMETER_SLOT)  THEN
+      vLocation.PlatzBez :=  vPPar.SVALUEACT;
+    END IF;
+  END LOOP;
+
+  RETURN vLocation;
+END L_getLocationFromPPar;
+
+-- =========================================================================
+--
+-- PROCEDURE:    L_removePPARString
+--
+-- DESCRIPTION: remove a given parameter from PPAR list
+--
+-- HISTORY:     hoe 15.10.2014 created
+--
+--
+-- =========================================================================
+PROCEDURE L_removePPARString(
+  pio_TPPar     IN OUT NOCOPY TYPTPPAR,
+  pi_Parameter  IN            PPar.Parameter%TYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLOCATION := PACKNAME||'L_removePPARString';
+  vRPPAR            TYPRPPAR;
+  tPPAR             TYPTPPAR:=TYPTPPAR();
+BEGIN
+  FOR vIdx IN 1..pio_TPPar.count()
+  LOOP
+    vRPPar := pio_TPPar(vIdx);
+    IF (vRPPar.Parameter != pi_Parameter) THEN
+      tPPar.extend;
+      tPPar(tPPar.COUNT) := vRPPar;
+    END IF;
+  END LOOP;
+  -- copy only if necessary
+  IF (pio_TPPar.count() != tPPAR.count()) THEN
+    pio_TPPar := tPPAR;
+  END IF;
+END L_removePPARString;
+
+-- =========================================================================
+--
+-- PROCEDURE:    L_removePPARStrings
+--
+-- DESCRIPTION: remove a given parameter from PPAR list
+--
+-- HISTORY:     hoe 15.10.2014 created
+--
+--
+-- =========================================================================
+PROCEDURE L_removePPARStrings(
+  pio_TPPar     IN OUT NOCOPY TYPTPPAR,
+  pi_tParameter IN            gloTxt.TypTextTab
+)
+IS
+  LOCATION CONSTANT gloLog.typLOCATION := PACKNAME||'L_removePPARStrings';
+  vRPPAR            TYPRPPAR;
+  tPPAR             TYPTPPAR:=TYPTPPAR();
+  vCopy             BOOLEAN;
+BEGIN
+  FOR vIdx IN 1..pio_TPPar.count()
+  LOOP
+    vRPPar := pio_TPPar(vIdx);
+    vCopy := TRUE;
+    FOR vIdxNames IN 1..pi_tParameter.count()
+    LOOP
+      IF (vRPPar.Parameter = pi_tParameter(vIdxNames)) THEN
+        vCopy := FALSE;
+        EXIT;
+      END IF;
+    END LOOP;
+    IF (vCopy) THEN
+      tPPar.extend;
+      tPPar(tPPar.COUNT) := vRPPar;
+    END IF;
+  END LOOP;
+  -- copy only if necessary
+  IF (pio_TPPar.count() != tPPAR.count()) THEN
+    pio_TPPar := tPPAR;
+  END IF;
+END L_removePPARStrings;
+
+
+-- =========================================================================
+--
+-- FUNCTION:    L_getEventCode
+--
+-- DESCRIPTION: returns the event code
+--
+-- HISTORY:     tgx 08.01.2014 created
+--
+--
+-- =========================================================================
+FUNCTION L_getEventCode(
+  pi_EC IN gloDefPrj.typEreigniskontextPrj
+)
+RETURN VARCHAR2
+IS
+BEGIN
+  RETURN UPPER(nvl(L_getPPar(gloDefPESL2.DDATTR_EVENTCODE).SVALUEACT, pi_EC.FreieInfo1));
+END L_getEventCode;
+
+-- =========================================================================
+--
+-- FUNCTION:    L_setEventContext
+--
+-- DESCRIPTION: set category and reference masks.
+--
+-- HISTORY:     tgx 2012.08.12
+--
+-- @param  pio_EC  event context.
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE L_setEventContext(
+  pio_EC       IN OUT NOCOPY gloDefPrj.typEreigniskontextPrj,
+  pi_Mandatory IN            BOOLEAN := TRUE)
+IS
+BEGIN
+  -- sets the event context based on the header of the telegram
+  pio_EC := kmpDDGTOMapCtx.vgEventContext;
+  -- clear the last selection
+  kmpDDGTOMapCtx.tgAnlage.delete();
+  -- read the line
+  IF (pi_Mandatory OR NOT gloTxt.isEmptyStr(pio_EC.Anlage)) THEN
+    tabAnlage.sel(pio_EC.Anlage, kmpDDGTOMapCtx.tgAnlage(1));
+  END IF;
+END L_setEventContext;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookMovementL22PES
+--
+-- DESCRIPTION: handle Tlg "bookMovement"
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE L_bookMovementL22PES(
+  pi_TlgType IN gloTlg.typTlgType,
+  pi_Action  IN VARCHAR2
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := 'L_bookMovementL22PES';
+  vEC               gloDefPrj.typEreigniskontextPrj;
+  vLocation         gloDefPES.typLagerort;
+  vMatPrjRec        gloDefPrj.typMatPrjRec;
+  vIdx              INTEGER;
+BEGIN
+  vIdx := kmpDDGTOMapCtx.chkMat(gloDD.CHECK_ONE);
+  entMat.sel(kmpDDGTOMapCtx.tgMat(vIdx).ME_ID, vMatPrjRec);
+
+  vLocation := L_getLocationFromPPar;
+
+  L_setEventContext(vEC);
+
+  -- store defects first
+  gloLogPrj.libDbg('defect list count: '||kmpDDGTOMapCtx.tgMatFehler.count(), LOCATION);
+  IF (kmpDDGTOMapCtx.tgMatFehler.count() > 0) THEN
+    kmpPES.MatFehlerErfassen(
+      pio_MatPrjRec       => vMatPrjRec,
+      pio_EK              => vEC,
+      pio_MatFehler_L     => kmpDDGTOMapCtx.tgMatFehler);
+  END IF;
+
+    -- booking
+  kmpPES.MatLagern(
+             pio_MatPrjRec       => vMatPrjRec,
+             pio_Ereigniskontext => vEC,
+             pi_Lagerort         => vLocation);
+END L_bookMovementL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookChargeL22PES
+--
+-- DESCRIPTION: handle Tlg "bookCharge"
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE L_bookChargeL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := 'L_bookChargeL22PES';
+  vEC               gloDefPrj.typEreigniskontextPrj;
+  vPParCatMask      gloDefPPAR.typPParCategoryMask;
+  vPParRefMask      gloDefPPAR.typPParReferenceMask;
+  vMatPrjRec        gloDefPrj.typMatPrjRec;
+  vLine             ANLAGE%ROWTYPE;
+  vIdx              INTEGER;
+  vLocation         gloDefPES.typLagerort;
+BEGIN
+  vIdx := kmpDDGTOMapCtx.chkMat(gloDD.CHECK_ONE);
+  entMat.sel(kmpDDGTOMapCtx.tgMat(vIdx).ME_ID, vMatPrjRec);
+
+  -- as long as localID is given via separate parameter this code has to be used.
+  L_setEventContext(vEC);
+  vLine := kmpDDGTOMapCtx.tgAnlage(kmpDDGTOMapCtx.tgAnlage.First);
+
+  vEC.FA_NR := vMatPrjRec.vMat.FA_NR;
+  vEC.AG_ID := vMatPrjRec.vMat.AG_ID;
+
+  vLocation := L_getLocationFromPPar;
+
+  -- store defects first
+  gloLogPrj.libDbg('defect list count: '||kmpDDGTOMapCtx.tgMatFehler.count(), LOCATION);
+  IF (kmpDDGTOMapCtx.tgMatFehler.count() > 0) THEN
+    kmpPES.MatFehlerErfassen(
+      pio_MatPrjRec       => vMatPrjRec,
+      pio_EK              => vEC,
+      pio_MatFehler_L     => kmpDDGTOMapCtx.tgMatFehler);
+  END IF;
+
+  -- parameter masks may be filled project specific if needed
+  -- at the moment no parameters are given
+  -- booking
+  kmpProdFlowPESPrj.bookCharging(
+                                  pi_Anlage            =>  vLine
+                                 ,pio_MatPrjRec        =>  vMatPrjRec
+                                 ,pio_EK               =>  vEC
+                                 ,pio_PParCatMask      =>  vPParCatMask
+                                 ,pio_PParRefMask      =>  vPParRefMask
+                                 ,pio_TPPar            =>  kmpDDGTOMapCtx.tgPPAR
+                                 ,pi_LO                =>  vLocation
+                                );
+END L_bookChargeL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookDisplaceL22PES
+--
+-- DESCRIPTION: handle Tlg "bookDisplace"
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE L_bookDisplaceL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := 'L_bookDisplaceL22PES';
+  vEC               gloDefPrj.typEreigniskontextPrj;
+  vPParCatMask      gloDefPPAR.typPParCategoryMask;
+  vPParRefMask      gloDefPPAR.typPParReferenceMask;
+  vMatPrjRec        gloDefPrj.typMatPrjRec;
+  vLine             ANLAGE%ROWTYPE;
+  vMatFehler_L      gloDefPES.typMatFehler_L;
+  vDisplaceComplete BOOLEAN;
+  vIdx              INTEGER;
+  vLocation         gloDefPES.typLagerort;
+BEGIN
+  vIdx := kmpDDGTOMapCtx.chkMat(gloDD.CHECK_ONE);
+  entMat.sel(kmpDDGTOMapCtx.tgMat(vIdx).ME_ID, vMatPrjRec);
+
+  vLocation := L_getLocationFromPPar;
+
+  -- as long as localID is given via separate parameter this code has to be used.
+  L_setEventContext(vEC);
+  vLine := kmpDDGTOMapCtx.tgAnlage(kmpDDGTOMapCtx.tgAnlage.First);
+
+  vEC.FA_NR := vMatPrjRec.vMat.FA_NR;
+  vEC.AG_ID := vMatPrjRec.vMat.AG_ID;
+
+  vMatFehler_L := kmpDDGTOMapCtx.tgMatFehler;
+
+  vDisplaceComplete := glo.to_Boolean(L_getPPar(entPPARPES.PARAMETER_FLAGCOMPLETE).SVALUEACT);
+
+  IF (vDisplaceComplete) THEN
+    -- booking
+    kmpProdFlowPESPrj.bookDisplace(
+                                    pi_Anlage            =>  vLine
+                                   ,pio_MatPrjRec        =>  vMatPrjRec
+                                   ,pio_EK               =>  vEC
+                                   ,pio_PParCatMask      =>  vPParCatMask
+                                   ,pio_PParRefMask      =>  vPParRefMask
+                                   ,pio_TPPar            =>  kmpDDGTOMapCtx.tgPPAR
+                                   ,pio_MatFehler_L      =>  vMatFehler_L
+                                   ,pio_LO               =>  vLocation
+                                  );
+  ELSE
+    -- booking
+    kmpProdFlowPESPrj.bookPartDisplace(
+                                    pi_Anlage            =>  vLine
+                                   ,pio_MatPrjRec        =>  vMatPrjRec
+                                   ,pio_EK               =>  vEC
+                                   ,pio_PParCatMask      =>  vPParCatMask
+                                   ,pio_PParRefMask      =>  vPParRefMask
+                                   ,pio_TPPar            =>  kmpDDGTOMapCtx.tgPPAR
+                                   ,pio_MatFehler_L      =>  vMatFehler_L
+                                   ,pio_LO               =>  vLocation
+                                  );
+  END IF;
+END L_bookDisplaceL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookScrapL22PES
+--
+-- DESCRIPTION: handle Tlg "bookScrap"
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE L_bookScrapL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := 'L_bookScrapL22PES';
+  vEC               gloDefPrj.typEreigniskontextPrj;
+  vPParCatMask      gloDefPPAR.typPParCategoryMask;
+  vPParRefMask      gloDefPPAR.typPParReferenceMask;
+  vMatPrjRec        gloDefPrj.typMatPrjRec;
+  vLine             ANLAGE%ROWTYPE;
+  vScrap            gloDefPES.typGeometrie;
+  vScrap_L          gloDefPES.typGeom_L;
+  vLO               gloDefPES.typLagerort;
+  vScrapCode        VARCHAR2(50);
+  vScrapComplete    BOOLEAN;
+  vIdx              INTEGER;
+  vCSrow            MATCOORDSYS4LINE%ROWTYPE;
+BEGIN
+  vIdx := kmpDDGTOMapCtx.chkMat(gloDD.CHECK_ONE);
+  entMat.sel(kmpDDGTOMapCtx.tgMat(vIdx).ME_ID, vMatPrjRec);
+
+  -- as long as localID is given via separate parameter this code has to be used.
+  L_setEventContext(vEC);
+
+  vLine := kmpDDGTOMapCtx.tgAnlage(kmpDDGTOMapCtx.tgAnlage.First);
+
+  vEC.FA_NR := vMatPrjRec.vMat.FA_NR;
+  vEC.AG_ID := vMatPrjRec.vMat.AG_ID;
+
+  vScrap_L := kmpDDGTOMapCtx.tgMatScrap;
+
+  -- debug only
+  --for vi in 1..vTPPar.count loop
+  --  glologprj.libdbg('ppar '||L_PPar2String(tPPar(vi)), LOCATION);
+  --end loop;
+
+  --gloDefPES.traceTypGeometrie(vScrap_L, LOCATION, gloDefPES.TYPGEOMETRIE_SCRAP);
+
+  -- look for the material coordinate system for input scrap
+  vCSrow := kmpProdUtilsPES.getMatCS4Line(
+                        pi_Line      => vLine.ANLAGE
+                       ,pi_IOContext => kmpProdUtilsPES.COORDSYS_INPUT);
+  -- if no configuration is in place we set the coordinate system to 3 (flip length) to automatically flip given scraps and defects
+  vEC.MatCoordSysID := NVL(vCSrow.CoordSys_ID, 3);
+
+  -- store defects first
+  gloLogPrj.libDbg('defect list count: '||kmpDDGTOMapCtx.tgMatFehler.count(), LOCATION);
+  IF (kmpDDGTOMapCtx.tgMatFehler.count() > 0) THEN
+    kmpPES.MatFehlerErfassen(
+      pio_MatPrjRec       => vMatPrjRec,
+      pio_EK              => vEC,
+      pio_MatFehler_L     => kmpDDGTOMapCtx.tgMatFehler);
+  END IF;
+
+  vScrapCode := L_getPPar(entPPARPES.PARAMETER_SCRAPCODE).SVALUEACT;
+  vScrapComplete := entPPARPES.PARAMVALUE_SCRAPCODE_COMPLETE = vScrapCode;
+  IF (vScrapComplete) THEN
+    kmpProdFlowPESPrj.bookMat2Scrap( pi_Anlage            =>  vLine
+                                    ,pio_MatPrjRec        =>  vMatPrjRec
+                                    ,pio_EK               =>  vEC
+                                    ,pio_PParCatMask      =>  vPParCatMask
+                                    ,pio_PParRefMask      =>  vPParRefMask
+                                    ,pio_TPPar            =>  kmpDDGTOMapCtx.tgPPAR
+                                    ,pio_Scrap            =>  vScrap);
+  ELSE
+
+    IF NOT entMat.isConsumed(vMatPrjRec.vMat) THEN
+      kmpProdFlowPESPrj.bookScrap( pi_Anlage        =>  vLine
+                                  ,pio_MatPrjRec    =>  vMatPrjRec
+                                  ,pio_EK           =>  vEC
+                                  ,pio_PParCatMask  =>  vPParCatMask
+                                  ,pio_PParRefMask  =>  vPParRefMask
+                                  ,pio_TPPar        =>  kmpDDGTOMapCtx.tgPPAR
+                                  ,pio_Scrap_L      =>  vScrap_L
+                                  ,pi_LO            =>  vLO);
+    ELSE
+      kmpProdFlowPESPrj.reclassifyScrap( pi_MeIdMother    =>  vMatPrjRec.vMat.ME_ID
+                                        ,pio_ECtx         =>  vEC
+                                        ,pio_PParCatMask  =>  vPParCatMask
+                                        ,pio_PParRefMask  =>  vPParRefMask
+                                        ,pio_TPPar        =>  kmpDDGTOMapCtx.tgPPAR
+                                        ,pio_Scrap_L      =>  vScrap_L );
+    END IF;
+  END IF;
+END L_bookScrapL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookWeightL22PES
+--
+-- DESCRIPTION: handle Tlg "bookWeight"
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE L_bookWeightL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := 'L_bookWeightL22PES';
+  vEC               gloDefPrj.typEreigniskontextPrj;
+  vPParCatMask      gloDefPPAR.typPParCategoryMask;
+  vPParRefMask      gloDefPPAR.typPParReferenceMask;
+  vLine             ANLAGE%ROWTYPE;
+  vMatPrjRec        gloDefPrj.typMatPrjRec;
+  vIdx              INTEGER;
+BEGIN
+  vIdx := kmpDDGTOMapCtx.chkMat(gloDD.CHECK_ONE);
+  entMat.sel(kmpDDGTOMapCtx.tgMat(vIdx).ME_ID, vMatPrjRec);
+
+  -- as long as localID is given via separate parameter this code has to be used.
+  L_setEventContext(vEC);
+
+  vLine := kmpDDGTOMapCtx.tgAnlage(kmpDDGTOMapCtx.tgAnlage.First);
+
+  vEC.FA_NR := vMatPrjRec.vMat.FA_NR;
+  vEC.AG_ID := vMatPrjRec.vMat.AG_ID;
+
+  -- store defects first
+  gloLogPrj.libDbg('defect list count: '||kmpDDGTOMapCtx.tgMatFehler.count(), LOCATION);
+  IF (kmpDDGTOMapCtx.tgMatFehler.count() > 0) THEN
+    kmpPES.MatFehlerErfassen(
+        pio_MatPrjRec       => vMatPrjRec,
+        pio_EK              => vEC,
+        pio_MatFehler_L     => kmpDDGTOMapCtx.tgMatFehler);
+  END IF;
+
+
+  kmpProdFlowPESPrj.bookWeighing(
+         pi_Anlage            => vLine
+        ,pio_MatPrjRec        => vMatPrjRec
+        ,pio_EK               => vEC
+        ,pi_PParCatMask       => vPParCatMask
+        ,pi_PParRefMask       => vPParRefMask
+        ,pio_TPPar            => kmpDDGTOMapCtx.tgPPAR);
+
+END L_bookWeightL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookVisualInspectionL22PES
+--
+-- DESCRIPTION: handle Tlg "bookVisualInspection"
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE L_bookVisualInspectionL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := 'L_bookVisualInspectionL22PES';
+  vEC               gloDefPrj.typEreigniskontextPrj;
+  vMatPrjRec        gloDefPrj.typMatPrjRec;
+  vIdx              INTEGER;
+BEGIN
+  vIdx := kmpDDGTOMapCtx.chkMat(gloDD.CHECK_ONE);
+  entMat.sel(kmpDDGTOMapCtx.tgMat(vIdx).ME_ID, vMatPrjRec);
+  vIdx := kmpDDGTOMapCtx.chkMatFehler(gloDD.CHECK_ONE_OR_MULTIPLE);
+
+  gloLogPrj.libDbg('defect list count: '||kmpDDGTOMapCtx.tgMatFehler.count(), LOCATION);
+
+  L_setEventContext(vEC);
+
+  -- input material defect booking if necessary
+  kmpPES.MatFehlerErfassen(
+          pio_MatPrjRec       => vMatPrjRec,
+          pio_EK              => vEC,
+          pio_MatFehler_L     => kmpDDGTOMapCtx.tgMatFehler);
+
+END L_bookVisualInspectionL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookDefectHandlingL22PES
+--
+-- DESCRIPTION: handle Tlg "bookDefectHandlingL22PES"
+--              Depending on defect action:
+--              CREATE: new defects will be created for input material
+--              SETTLE: defects will be settled
+--              MODIFY: defects will be updated
+--
+--  kmpDDGTOMapCtx mapping structure:
+--  1) CREATE - defects saved in kmpDDGTOMapCtx.tgMatFehler with Lfd_Nr = -1
+--  2) MODIFY - defects saved in kmpDDGTOMapCtx.tgMatFehler with Lfd_Nr = parameter (DEFECT_NUMBER)
+--  3) SETTLE - defects saved in kmpDDGTOMapCtx.tgMatFehler2 with Lfd_Nr = parameter (DEFECT_NUMBER)
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE L_bookDefectHandlingL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := 'L_bookDefectHandlingL22PES';
+  vEC               gloDefPrj.typEreigniskontextPrj;
+  vMatPrjRec        gloDefPrj.typMatPrjRec;
+  vIdx              INTEGER;
+  vEreignisAttr_L   gloDef.typEreignisAttr_L;
+  tMatDefectCreate  gloDefPES.typMatFehler_L;
+  tMatDefectModify  gloDefPES.typMatFehler_L;
+  vOldDefect        MATFEHLER%ROWTYPE;
+  vLine             ANLAGE%ROWTYPE;
+  vCSrow            MATCOORDSYS4LINE%ROWTYPE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  vIdx := kmpDDGTOMapCtx.chkMat(gloDD.CHECK_ONE);
+  entMat.sel(kmpDDGTOMapCtx.tgMat(vIdx).ME_ID, vMatPrjRec);
+
+  --gloLogPrj.libDbg('defect list count: '||kmpDDGTOMapCtx.tgMatFehler.count(), LOCATION);
+  gloLogPrj.libDbg('settle defect list count: '||kmpDDGTOMapCtx.tgMatFehler2.count(), LOCATION);
+
+  /*
+  IF (gloLog.LogLevel >= gloLog.PRIO_LIB_DEBUG) THEN
+    FOR viDefect IN 1.. kmpDDGTOMapCtx.tgMatFehler.COUNT LOOP
+      gloLogPrj.libDbg('defect '||viDefect||':'||kmpDDGTOMapCtx.tgMatFehler(viDefect).fehlertyp||'/'||kmpDDGTOMapCtx.tgMatFehler(viDefect).ME_ID||'/'||kmpDDGTOMapCtx.tgMatFehler(viDefect).LFD_NR, LOCATION);
+    END LOOP;
+
+    FOR viDefect IN 1.. kmpDDGTOMapCtx.tgMatFehler2.COUNT LOOP
+      gloLogPrj.libDbg('defect2 '||viDefect||':'||kmpDDGTOMapCtx.tgMatFehler2(viDefect).fehlertyp||'/'||kmpDDGTOMapCtx.tgMatFehler2(viDefect).ME_ID||'/'||kmpDDGTOMapCtx.tgMatFehler2(viDefect).LFD_NR, LOCATION);
+    END LOOP;
+  END IF;
+  */
+
+  L_setEventContext(vEC);
+
+  vLine := kmpDDGTOMapCtx.tgAnlage(kmpDDGTOMapCtx.tgAnlage.First);
+
+  -- depending on defect action
+  -- SETTLE: defects will be settled
+  IF kmpDDGTOMapCtx.tgMatFehler2.COUNT > 0 THEN
+    kmpPES.MatFehlerErledigen(
+          pio_MatPrjRec       => vMatPrjRec,
+          pio_EK              => vEC,
+          pio_MatFehler_L     => kmpDDGTOMapCtx.tgMatFehler2);
+  END IF;
+
+  -- look for the material coordinate system for output of the line
+  vCSrow := kmpProdUtilsPES.getMatCS4Line(
+                        pi_Line      => vLine.Anlage
+                       ,pi_IOContext => kmpProdUtilsPES.COORDSYS_OUTPUT);
+
+  vEC.MatCoordSysID := NVL(vEC.MatCoordSysID, vCSrow.CoordSys_ID);
+
+  -- CREATE or MODIFY
+  IF kmpDDGTOMapCtx.tgMatFehler.COUNT > 0 THEN
+    FOR viDefect IN 1.. kmpDDGTOMapCtx.tgMatFehler.COUNT LOOP
+      IF kmpDDGTOMapCtx.tgMatFehler(viDefect).Lfd_Nr IS NULL THEN
+        -- CREATE: prepare defect collection for creation
+        tMatDefectCreate(tMatDefectCreate.COUNT +1) := kmpDDGTOMapCtx.tgMatFehler(viDefect);
+      ELSE
+        -- MODIFY: prepare defect collection for modification
+        tabMatFehler.sel(kmpDDGTOMapCtx.tgMatFehler(viDefect).ME_ID, kmpDDGTOMapCtx.tgMatFehler(viDefect).LFD_NR, vOldDefect);
+
+        -- take original values
+        tMatDefectModify(tMatDefectModify.COUNT +1) := vOldDefect;
+
+        -- take modified values from telegram if they are provided
+        tMatDefectModify(tMatDefectModify.COUNT).AUSPRAEGUNG := NVL(kmpDDGTOMapCtx.tgMatFehler(viDefect).AUSPRAEGUNG, tMatDefectModify(tMatDefectModify.COUNT).AUSPRAEGUNG);
+        tMatDefectModify(tMatDefectModify.COUNT).XPOSVON := NVL(kmpDDGTOMapCtx.tgMatFehler(viDefect).XPOSVON, tMatDefectModify(tMatDefectModify.COUNT).XPOSVON);
+        tMatDefectModify(tMatDefectModify.COUNT).XPOSBIS := NVL(kmpDDGTOMapCtx.tgMatFehler(viDefect).XPOSBIS, tMatDefectModify(tMatDefectModify.COUNT).XPOSBIS);
+        tMatDefectModify(tMatDefectModify.COUNT).YPOSVON := NVL(kmpDDGTOMapCtx.tgMatFehler(viDefect).YPOSVON, tMatDefectModify(tMatDefectModify.COUNT).YPOSVON);
+        tMatDefectModify(tMatDefectModify.COUNT).YPOSBIS := NVL(kmpDDGTOMapCtx.tgMatFehler(viDefect).YPOSBIS, tMatDefectModify(tMatDefectModify.COUNT).YPOSBIS);
+        tMatDefectModify(tMatDefectModify.COUNT).KZSPERRT := NVL(kmpDDGTOMapCtx.tgMatFehler(viDefect).KZSPERRT, tMatDefectModify(tMatDefectModify.COUNT).KZSPERRT);
+        tMatDefectModify(tMatDefectModify.COUNT).BEMERKUNG := NVL(kmpDDGTOMapCtx.tgMatFehler(viDefect).BEMERKUNG, tMatDefectModify(tMatDefectModify.COUNT).BEMERKUNG);
+        tMatDefectModify(tMatDefectModify.COUNT).DEFECT_SIDE := NVL(kmpDDGTOMapCtx.tgMatFehler(viDefect).DEFECT_SIDE, tMatDefectModify(tMatDefectModify.COUNT).DEFECT_SIDE);
+        tMatDefectModify(tMatDefectModify.COUNT).DEFECTPOSITION := NVL(kmpDDGTOMapCtx.tgMatFehler(viDefect).DEFECTPOSITION, tMatDefectModify(tMatDefectModify.COUNT).DEFECTPOSITION);
+        tMatDefectModify(tMatDefectModify.COUNT).LAYERNO := NVL(kmpDDGTOMapCtx.tgMatFehler(viDefect).LAYERNO, tMatDefectModify(tMatDefectModify.COUNT).LAYERNO);
+        tMatDefectModify(tMatDefectModify.COUNT).WINDINGPOSFROM := NVL(kmpDDGTOMapCtx.tgMatFehler(viDefect).WINDINGPOSFROM, tMatDefectModify(tMatDefectModify.COUNT).WINDINGPOSFROM);
+        tMatDefectModify(tMatDefectModify.COUNT).WINDINGPOSTO := NVL(kmpDDGTOMapCtx.tgMatFehler(viDefect).WINDINGPOSTO, tMatDefectModify(tMatDefectModify.COUNT).WINDINGPOSTO);
+
+      END IF;
+    END LOOP;
+
+    gloLogPrj.libDbg('create defect list count: '||tMatDefectCreate.count(), LOCATION);
+    gloLogPrj.libDbg('modify defect list count: '||tMatDefectModify.count(), LOCATION);
+
+    IF tMatDefectCreate.COUNT > 0 THEN
+      -- CREATE: new defects will be created for input material
+      kmpPES.MatFehlerErfassen(
+            pio_MatPrjRec       => vMatPrjRec,
+            pio_EK              => vEC,
+            pio_MatFehler_L     => tMatDefectCreate);
+    END IF;
+
+    IF tMatDefectModify.COUNT > 0 THEN
+      -- MODIFY: change existing defect
+      kmpPES.MatFehlerBearbeiten(
+        pio_MatPrjRec     => vMatPrjRec,
+        pio_EK            => vEC,
+        pio_MatFehler_L   => tMatDefectModify,
+        pi_EAttr_L        => vEreignisAttr_L);
+     END IF;
+  END IF;
+
+  gloLogPrj.traceOut('', LOCATION);
+END L_bookDefectHandlingL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookNoProcessingL22PES
+--
+-- DESCRIPTION: handle Tlg "bookNoProcessingL22PES"
+--              material unit will be switched to the next PO step without
+--              processing at the current one.
+--
+-- SEE: kmpProdPES / kmpProdFlowPESPrj / kmpPES#MatNoProcessing for more information
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE L_bookNoProcessingL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := 'L_bookNoProcessingL22PES';
+  vEC               gloDefPrj.typEreigniskontextPrj;
+  vMatPrjRec        gloDefPrj.typMatPrjRec;
+  vIdx              INTEGER;
+  vNextFA_NR        FAG.FA_NR%TYPE;
+  vNextAG_ID        FAG.AG_ID%TYPE;
+  vECCopy           gloDefPrj.typEreigniskontextPrj;
+BEGIN
+  vIdx := kmpDDGTOMapCtx.chkMat(gloDD.CHECK_ONE);
+  entMat.sel(kmpDDGTOMapCtx.tgMat(vIdx).ME_ID, vMatPrjRec);
+
+  gloLogPrj.libDbg('defect list count: '||kmpDDGTOMapCtx.tgMatFehler.count(), LOCATION);
+
+  L_setEventContext(vEC);
+
+  -- input material defect booking if necessary
+  kmpPES.MatFehlerErfassen(
+          pio_MatPrjRec       => vMatPrjRec,
+          pio_EK              => vEC,
+          pio_MatFehler_L     => kmpDDGTOMapCtx.tgMatFehler);
+
+  kmpProdFlowPESPrj.bookNoProcessing(
+    pio_MatPrjRec   => vMatPrjRec,
+    pio_ECtx        => vEC );
+  --For proxy lines the project needs to set the correct exit location
+
+END L_bookNoProcessingL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookOPSfinishL22PES
+--
+-- DESCRIPTION: Books FINISH for the OPS PO step.
+--              Material leaves the OPS area and can be processed on the next step (if exists)
+--
+-- HISTORY:     nr 2019-08-25 created
+--
+-- =========================================================================
+PROCEDURE L_bookOPSfinishL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := 'L_bookOPSfinishL22PES';
+
+  vEC               gloDefPrj.typEreigniskontextPrj;
+  vMatPrjRec        gloDefPrj.typMatPrjRec;
+  vLocation         gloDefPES.typLagerort;
+  vIdx              INTEGER;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  vIdx := kmpDDGTOMapCtx.chkMat(gloDD.CHECK_ONE);
+  entMat.sel(kmpDDGTOMapCtx.tgMat(vIdx).ME_ID, vMatPrjRec);
+
+  L_setEventContext(vEC);
+
+  vLocation := L_getLocationFromPPar;
+
+  kmpProdFlowPESPrj.bookOPSFinish(
+    pio_MatPrjRec   => vMatPrjRec,
+    pio_ECtx        => vEC,
+    pi_LocationTgt  => vLocation );
+
+  gloLogPrj.traceOut('', LOCATION);
+END L_bookOPSfinishL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookUpdateL22PES
+--
+-- DESCRIPTION: handle Tlg "bookUpdate".
+--              The material will be updated with the values given in the
+--              parameter list, based on the mapping found in the DD object
+--              called "PROCESSSTATEL22PESPARAMETERLIST.UPDATE".
+--
+-- HISTORY:     vp 09.03.2020 created
+--
+-- =========================================================================
+PROCEDURE L_bookUpdateL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := 'L_bookUpdateL22PES';
+  vEC               gloDefPrj.typEreigniskontextPrj;
+  vMatPrjRec        gloDefPrj.typMatPrjRec;
+  vIdx              INTEGER;
+  tMatPrjRecDummy   gloDefPrj.typMatPrjRec_L;
+  vMatPrjRecOld     gloDefPrj.typMatPrjRec;
+BEGIN
+  vIdx := kmpDDGTOMapCtx.chkMat(gloDD.CHECK_ONE);
+  entMat.sel(kmpDDGTOMapCtx.tgMat(vIdx).ME_ID, vMatPrjRec);
+
+  gloLogPrj.traceIn(entMatPESprj.toString(vMatPrjRec.vMat), LOCATION);
+
+  kmpCheckPES.checkMatCharged(vMatPrjRec.vMat.ME_ID);
+
+  -- If the material has a shape, it is not allowed to make any change.
+  -- If this is too strict, then it should at least be checked below together with the
+  -- bundles and the coil parts. Geometry and weight changes should not be acceptable
+  -- on material with shape (aka crazy coils).
+  IF entMatShapePES.hasMatshape(vMatPrjRec.vMat) THEN
+    gloErr4PES.raiseGeomChangeForbid4MatShape(pi_MatLocalId => vMatPrjRec.vMat.BEZEICHNUNG);
+  END IF;
+
+  -- as long as localID is given via separate parameter this code has to be used.
+  L_setEventContext(vEC, FALSE);
+
+  vEC.FA_NR  := vMatPrjRec.vMat.FA_NR;
+  vEC.AG_ID  := vMatPrjRec.vMat.AG_ID;
+  vEC.SUBTYP := gloDef.SUBTYP_BOOKUPDATE;
+  vEC.FlagSkipImplAllocCheck := FALSE;
+
+  --update event context about proxy line information
+  --do not check line 2 step, because this method may be called after production.
+  --In this case the step is already the next step, but the line is the one of
+  --the production.
+  kmpUtilsPES.modifyECtx4ProxyLine( vEC, pi_Check4SameProxyUsage => FALSE );
+
+  vMatPrjRecOld := vMatPrjRec;
+
+  kmpPPARPESPrj.fillMatFromPPAR (pi_MatInputPrjRec_L => tMatPrjRecDummy
+                                ,pio_MatPrjRec       => vMatPrjRec
+                                ,pio_TPPAR           => kmpDDGTOMapCtx.tgPPAR
+                                ,pi_EK               => vEC
+                                ,pi_RemoveParameter  => FALSE
+                                ,pi_CheckNewMat      => FALSE);
+
+  -- for bundle and coil parts changes in material geometry and weight are not allowed
+  IF (kmpProdJoinedCoilPES.isJoinedCoil(vMatPrjRec.vMat)
+    OR entMat.isBundle(vMatPrjRec.vMat))
+   AND (NVL(vMatPrjRecOld.vMat.LAENGE, 0) <> NVL(vMatPrjRec.vMat.LAENGE, 0)
+     OR NVL(vMatPrjRecOld.vMat.BREITE, 0) <> NVL(vMatPrjRec.vMat.BREITE, 0)
+     OR NVL(vMatPrjRecOld.vMat.DICKE, 0)  <> NVL(vMatPrjRec.vMat.DICKE, 0)
+     OR NVL(vMatPrjRecOld.vMat.GEW, 0)    <> NVL(vMatPrjRec.vMat.GEW, 0))
+  THEN
+    gloErr4PES.raiseGeomChangeForbid4MatShape(pi_MatLocalId => vMatPrjRecOld.vMat.BEZEICHNUNG);
+  END IF;
+
+  -- update material
+  kmpPES.MatCorrection(pio_MatPrjRec   => vMatPrjRec
+                      ,pio_EC          => vEC
+                      ,pi_MatPrjRecOld => vMatPrjRecOld);
+
+  gloLogPrj.traceOut('', LOCATION);
+END L_bookUpdateL22PES;
+
+-- ===========================================================================
+-- PROCEDURE:   L_selMeIdL4Location
+--
+-- DESCRIPTION: returns all materials on the given location
+--              context: prcMaterialDataRequest
+--
+-- HISTORY:     jc 28.06.2006 created
+--
+-- ===========================================================================
+PROCEDURE L_selMeIdL4Location(
+  pi_Location   IN     gloDefPES.typLagerort,
+  po_MeId_L        OUT gloDefPES.typME_ID_L
+)
+IS
+  LOCATION CONSTANT gloLog.typLOCATION := PACKNAME||'selMeIdL4Location';
+  vIdx     NUMBER := 0;
+  vMeId    MAT.ME_ID%TYPE;
+  vSql     VARCHAR2(250);
+BEGIN
+  -- <<< PRJ-CUSTOMIZE >>>
+  po_MeId_L.delete();
+
+  vSql := 'SELECT ME_ID FROM LAGER WHERE FELDBEZ= ';
+  vSql := CONCAT(vSql, '''' || pi_Location.FeldBez || '''');
+
+  -- if the requested row is null, then all slots for given field
+  IF (pi_Location.ReiheBez IS NOT NULL) THEN
+    vSql := CONCAT(vSql,' AND REIHEBEZ=');
+    vSql := CONCAT(vSql, '''' || pi_Location.ReiheBez || '''');
+  END IF;
+
+  -- if the requested slot is null, then all slots for given field/row
+  IF (pi_Location.PlatzBez IS NOT NULL) THEN
+    vSql := CONCAT(vSql,' AND PLATZBEZ=');
+    vSql := CONCAT(vSql, '''' || pi_Location.PlatzBez || '''');
+  END IF;
+
+  -- if the requested layer is null, then all slots for given field/row/slot
+  IF (pi_Location.LageNr IS NOT NULL) THEN
+    vSql := CONCAT(vSql,' AND LAGENR=');
+    vSql := CONCAT(vSql, '''' || pi_Location.LageNr || '''');
+  END IF;
+
+  EXECUTE IMMEDIATE vSql BULK COLLECT INTO po_MeId_L;
+
+END L_selMeIdL4Location;
+
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_fillOTFromPPAR
+--
+-- DESCRIPTION: handle "delay/shift report"
+--
+--              fill the OT record by the PPAR values
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE L_fillOTFromPPAR(
+  pio_OT IN OUT NOCOPY AnlagenZeit%ROWTYPE
+)
+IS
+  vShiftId    OT_SHIFT.SHID%TYPE;
+BEGIN
+  pio_OT.DTBeginn  := NVL(L_getPPAR('START').DValueAct, pio_OT.DTBeginn);
+  pio_OT.DtEnde    := NVL(L_getPPAR('END').DValueAct, pio_OT.DtEnde);
+
+  -- vOT.AZKlasse1 should be stay unchanged
+  pio_OT.FEKlasse2 := NVL(L_getPPAR('DELAYCODE2').SValueAct, pio_OT.FEKlasse2);
+  pio_OT.FEKlasse3 := NVL(L_getPPAR('DELAYCODE3').SValueAct, pio_OT.FEKlasse3);
+  pio_OT.LINETIMECLASS4 := NVL(L_getPPAR('DELAYCODE4').SValueAct, pio_OT.LINETIMECLASS4);
+  pio_OT.LINETIMECLASS5 := NVL(L_getPPAR('DELAYCODE5').SValueAct, pio_OT.LINETIMECLASS5);
+  pio_OT.LINETIMECLASS6 := NVL(L_getPPAR('DELAYCODE6').SValueAct, pio_OT.LINETIMECLASS6);
+
+  -- Validate the parameter value against the configured shifts
+  vShiftId := L_getPPAR('SHIFTGROUP').SValueAct;
+  IF vShiftId IS NOT NULL THEN
+    IF NOT tabOT_SHIFT.exist(vShiftId) THEN
+      gloErr4Glo.raiseInvalidParamValue(
+        pi_WERT         => vShiftId
+       ,pi_PARAMETERBEZ => 'SHIFTGROUP'
+      );
+    END IF;
+    pio_OT.SCHICHT := vShiftId;
+  END IF;
+
+  pio_OT.GRUNDPRJ := NVL(L_getPPAR('REASON').SValueAct, pio_OT.GRUNDPRJ);
+  pio_OT.BEMERKUNG := NVL(SUBSTR(L_getPPAR('COMMENT').SValueAct, 1, 80), pio_OT.BEMERKUNG);
+
+  pio_OT.FREIEINFO1 := NVL(L_getPPAR('INFO1').SValueAct, pio_OT.FREIEINFO1);
+  pio_OT.FREIEINFO2 := NVL(L_getPPAR('INFO2').SValueAct, pio_OT.FREIEINFO2);
+  pio_OT.FREIEINFO3 := NVL(L_getPPAR('INFO3').SValueAct, pio_OT.FREIEINFO3);
+  pio_OT.FREIEINFO4 := NVL(L_getPPAR('INFO4').SValueAct, pio_OT.FREIEINFO4);
+  pio_OT.FREIEINFO5 := NVL(L_getPPAR('INFO5').SValueAct, pio_OT.FREIEINFO5);
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_fillTeamAndUsersFromPPAR
+--
+-- DESCRIPTION: fill the OT_USER2LINETIME records and the ANLAGENZEIT.TEAM
+--              value from the PPAR values. These users will be logged on
+--              in the shift.
+--
+-- @param pio_OT              LineTime record
+-- @param pi_EventCode        EventCode from ShiftReportL22PES message
+-- @param po_tUser2LineTime   List of users to be logged on
+--
+-- HISTORY:     mbo 2020-03-23 created
+--
+-- =========================================================================
+PROCEDURE L_fillTeamAndUsersFromPPAR(
+  pio_OT                IN OUT NOCOPY   ANLAGENZEIT%ROWTYPE,
+  pi_EventCode          IN              VARCHAR2,
+  po_tUser2LineTime        OUT          tabOT_USER2LINETIME.typTabRow)
+IS
+  tPPar               TYPTPPAR := kmpDDGTOMapCtx.tgPPAR;
+  vUser2LineTime      OT_USER2LINETIME%ROWTYPE;
+  vTeamId             OT_TEAM.TEAMID%TYPE;
+  vCntLoggedUsers     INTEGER;
+BEGIN
+
+  vTeamId := entShiftOT.getTeamId(L_getPPAR(entPParPES.PARAMETER_TEAMNAME).SValueAct);
+
+  pio_OT.TEAM := NVL(vTeamId, pio_OT.TEAM);
+
+  -- Load any existing logged on users
+  IF pio_OT.EREIGNISIDREFERENZ IS NOT NULL THEN
+    SELECT * BULK COLLECT
+      INTO po_tUser2LineTime
+      FROM OT_USER2LINETIME
+     WHERE EVENTIDREF = pio_OT.EREIGNISIDREFERENZ;
+  END IF;
+
+  -- Load users listed in telegram to be logged on, if they are not yet.
+  -- Logging off users via any event code is unsupported.
+  FOR vi IN 1..tPPar.COUNT
+  LOOP
+    IF tPPar(vi).Parameter = entPParPES.PARAMETER_LOGINNAME THEN
+
+      -- We are interested in users which have not been logged on before
+      BEGIN
+        SELECT USERID
+          INTO vUser2LineTime.UserId
+          FROM OT_USER U
+         WHERE UPPER(LOGINNAME) = UPPER(tPPar(vi).SValueAct)
+           AND NOT EXISTS (SELECT 1
+                             FROM OT_USER2LINETIME LT
+                            WHERE U.USERID = LT.USERID
+                              AND LT.EVENTIDREF = pio_OT.EREIGNISIDREFERENZ);
+      EXCEPTION
+        -- If the user whose loginname is listed in the telegram has been logged on before, we get an exception above
+        -- Not a problem, so we skip this user and process the next one
+        WHEN NO_DATA_FOUND THEN
+          CONTINUE;
+      END;
+
+      -- Check if user has been assigned a team position. From the GUI standpoint, a user can be assigned none, one or multiple
+      -- team positions. From the L2 interface perspective, however, there is still no support for a team position type PPAR
+      -- so the default behaviour is to check for existing assignments.
+      -- If he/she has been assigned more than one position, the L2 interface cannot guess which one to take so in this case
+      -- the column is not filled.
+      BEGIN
+        SELECT TEAMPOSITIONTYPE
+          INTO vUser2LineTime.PositionType
+          FROM OT_USER2TEAMPOSITION
+         WHERE USERID = vUser2LineTime.UserId;
+      EXCEPTION
+        WHEN OTHERS THEN
+          vUser2LineTime.PositionType := NULL;
+      END;
+
+      vUser2LineTime.DtStart  := pio_OT.DtBeginn;
+      vUser2LineTime.DtEnd    := pio_OT.DtEnde;
+      vUser2LineTime.TeamId   := vTeamId;
+      po_tUser2LineTime(po_tUser2LineTime.COUNT + 1) := vUser2LineTime;
+
+    END IF;
+  END LOOP;
+
+  -- Check for user modifications via MODIFY event code, which is currently unsupported.
+  IF pi_EventCode = gloDefPESL2.DELAYREPORTEVENTCODE_MODIFY AND po_tUser2LineTime.COUNT > 0 THEN
+
+    SELECT COUNT(USERID)
+      INTO vCntLoggedUsers
+      FROM OT_USER2LINETIME
+     WHERE EVENTIDREF = pio_OT.EREIGNISIDREFERENZ;
+
+    IF vCntLoggedUsers != po_tUser2LineTime.COUNT THEN
+      gloErr4OT.raiseModificationNotAllowed(entPParPES.PARAMETER_LOGINNAME, pi_EventCode);
+    END IF;
+  END IF;
+
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookOT
+--
+-- DESCRIPTION: handle "delay/shift report"
+--
+--              analyse the GTO mapping objects
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE L_bookOT(
+  pi_TlgType  IN gloTlg.typTlgType,
+  pi_OT       IN AnlagenZeit%ROWTYPE,
+  pi_Location IN gloLog.typLocation
+)
+IS
+  LOCATION        gloLog.typLocation := pi_Location;
+  vOT             AnlagenZeit%ROWTYPE;
+  vEC             gloDefPrj.typEreigniskontextPrj;
+  vEventCode      VARCHAR2(30);
+  tUser2LineTime  tabOT_USER2LINETIME.typTabRow;
+BEGIN
+  gloLogPrj.trace(pi_TlgType, LOCATION);
+  -- downtimes OT / Betriebszeiten
+
+  -- read the line for the current one
+  L_setEventContext(vEC);
+
+  vEventCode := L_getEventCode(vEC);
+  IF (vEventCode NOT IN (gloDefPESL2.DELAYREPORTEVENTCODE_START,
+                         gloDefPESL2.DELAYREPORTEVENTCODE_END,
+                         gloDefPESL2.DELAYREPORTEVENTCODE_STARTEND,
+                         gloDefPESL2.DELAYREPORTEVENTCODE_MODIFY,
+                         gloDefPESL2.DELAYREPORTEVENTCODE_DELETE)) THEN
+    gloErr4PES.raiseNotYetImplemented(NVL(vEventCode, '?'));
+  END IF;
+
+  vOT := pi_OT;
+
+  IF (vEventCode IN (gloDefPESL2.DELAYREPORTEVENTCODE_MODIFY,
+                     gloDefPESL2.DELAYREPORTEVENTCODE_DELETE))
+  THEN
+    -- try to find the OT by using the given information
+    FOR rec IN (SELECT * FROM ANLAGENZEIT
+                 WHERE ANLAGE = vEC.Anlage
+                   AND DTBEGINN = vOT.DTBeginn
+                   AND DTSTORNO IS NULL
+                   AND (DTENDE = vOT.DTEnde
+                      OR DTENDE IS NULL AND vOT.DTEnde IS NULL)
+                   AND AZKLASSE1 = vOT.AZKlasse1
+                   AND (FEKLASSE2 = vOT.FEKlasse2
+                      OR FEKLASSE2 IS NULL AND vOT.FEKlasse2 IS NULL))
+    LOOP
+      IF (vOT.EreignisId IS NOT NULL) THEN
+        gloErr4OT.raiseAZNichtAenderbar(rec.EreignisId,
+                  gloLang.translate(
+                      gloErr4OT.packAZZeitgleichExist(vOT.AZKlasse1,
+                                                      vOT.DTBEGINN,
+                                                      vOT.DTENDE,
+                                                      vOT.EreignisId)));
+      END IF;
+      vOT := rec;
+    END LOOP;
+  -- search for the last open to close
+  ELSIF (vEventCode IN (gloDefPESL2.DELAYREPORTEVENTCODE_END)) THEN
+    FOR rec IN (SELECT * FROM ANLAGENZEIT
+                 WHERE ANLAGE = vEC.Anlage
+                   AND DTBEGINN = NVL(vOT.DTBeginn, DTBEGINN)
+                   AND DTSTORNO IS NULL
+                   AND DTENDE IS NULL
+                   AND AZKLASSE1 = vOT.AZKlasse1
+                   AND (FEKLASSE2 = vOT.FEKlasse2
+                      OR FEKLASSE2 IS NULL AND vOT.FEKlasse2 IS NULL)
+                   ORDER BY DTBEGINN DESC)
+    LOOP
+      IF (vOT.EreignisId IS NOT NULL) THEN
+        gloErr4OT.raiseAZNichtAenderbar(rec.EreignisId,
+                  gloLang.translate(
+                      gloErr4OT.packAZZeitgleichExist(vOT.AZKlasse1,
+                                                      vOT.DTBEGINN,
+                                                      vOT.DTENDE,
+                                                      vOT.EreignisId)));
+      END IF;
+      vOT := rec;
+    END LOOP;
+  ELSIF (vEventCode IN (gloDefPESL2.DELAYREPORTEVENTCODE_START,
+                        gloDefPESL2.DELAYREPORTEVENTCODE_STARTEND)
+        AND vOT.AZKlasse1 = entAnlagenZeitPES.AZKLASSE1_SCHICHT) THEN
+    -- search for the last open to close
+    FOR rec IN (SELECT * FROM ANLAGENZEIT
+                 WHERE ANLAGE = vEC.Anlage
+                   AND DTBEGINN <= NVL(vOT.DTBeginn, DTBEGINN)
+                   AND DTSTORNO IS NULL
+                   AND DTENDE IS NULL
+                   AND AZKLASSE1 = vOT.AZKlasse1
+                   AND (FEKLASSE2 = vOT.FEKlasse2
+                      OR FEKLASSE2 IS NULL AND vOT.FEKlasse2 IS NULL)
+                   ORDER BY DTBEGINN DESC)
+    LOOP
+      IF (vOT.EreignisId IS NOT NULL) THEN
+        gloErr4OT.raiseAZNichtAenderbar(rec.EreignisId,
+                  gloLang.translate(
+                      gloErr4OT.packAZZeitgleichExist(vOT.AZKlasse1,
+                                                      vOT.DTBEGINN,
+                                                      vOT.DTENDE,
+                                                      vOT.EreignisId)));
+      END IF;
+      vOT := rec;
+    END LOOP;
+  END IF;
+
+  IF (vEventCode IN (gloDefPESL2.DELAYREPORTEVENTCODE_END,
+                     gloDefPESL2.DELAYREPORTEVENTCODE_MODIFY,
+                     gloDefPESL2.DELAYREPORTEVENTCODE_DELETE))
+  THEN
+    IF (vOT.EreignisId IS NULL) THEN
+      -- RAISE nothing found for table Anlagenzeit.
+      IF (vOT.AZKlasse1 = entAnlagenZeitPES.AZKLASSE1_SCHICHT) THEN
+        gloErr4OT.raiseNoShift4TimeFound(vEC.Anlage, vOT.DTBeginn);
+      ELSE
+        tabAnlagenZeit.sel(vOT.EreignisId, vOT);
+      END IF;
+    END IF;
+
+    IF (vEventCode = gloDefPESL2.DELAYREPORTEVENTCODE_DELETE) THEN
+      -- book it
+      kmpOTPESPrj.deleteTime (vOT.EreignisId, vEC);
+    ELSE
+      L_fillOTFromPPAR(vOT);
+      vOT.Subsystem   := vEC.Subsystem;
+      vOT.SubsystemId := vEC.SubsystemId;
+      vOT.Ausloeser   := vEC.Subsystem;
+      IF (vEventCode = gloDefPESL2.DELAYREPORTEVENTCODE_END) THEN
+        vOT.DTEnde      := COALESCE(pi_OT.DTEnde, vEC.DTEnde, SYSDATE);
+      END IF;
+      IF vOT.AZKlasse1 = entAnlagenZeitPES.AZKLASSE1_SCHICHT THEN
+        L_fillTeamAndUsersFromPPAR(vOT, vEventCode, tUser2LineTime);
+      END IF;
+      kmpOTPES.checkTimes(vOT);
+      -- book it
+      IF vOT.AZKlasse1 = entAnlagenZeitPES.AZKLASSE1_SCHICHT AND
+         vEventCode = gloDefPESL2.DELAYREPORTEVENTCODE_END
+      THEN
+        kmpOTPESPrj.bookShiftEnd(vOT, tUser2LineTime, vEC);
+      ELSE
+        kmpOTPESPrj.updateTime (vOT, vEC);
+      END IF;
+    END IF;
+  ELSIF (vEventCode IN (gloDefPESL2.DELAYREPORTEVENTCODE_START,
+                        gloDefPESL2.DELAYREPORTEVENTCODE_STARTEND)) THEN
+    IF (vOT.AZKlasse1 = entAnlagenZeitPES.AZKLASSE1_SCHICHT
+      AND vOT.EreignisId IS NOT NULL)
+    THEN
+      vOT.DtEnde := NVL(NVL(pi_OT.DTBeginn, vEC.DTBeginn), SYSDATE);
+      kmpOTPES.checkTimes(vOT);
+      -- book it
+      kmpOTPESPrj.updateTime (vOT, vEC);
+      vOT := pi_OT;
+    END IF;
+    L_fillOTFromPPAR(vOT);
+    vOT.Subsystem   := vEC.Subsystem;
+    vOT.SubsystemId := vEC.SubsystemId;
+    vOT.Ausloeser   := vEC.Subsystem;
+
+    IF (vOT.DtBeginn IS NULL) THEN
+      vOT.DtBeginn := NVL(vEC.DTBeginn, SYSDATE);
+    END IF;
+    IF (vOT.DtEnde IS NULL AND vEventCode = gloDefPESL2.DELAYREPORTEVENTCODE_STARTEND) THEN
+      vOT.DtEnde := NVL(vEC.DTEnde, SYSDATE);
+    END IF;
+    kmpOTPES.checkTimes(vOT);
+    -- book it
+    IF vOT.AZKlasse1 = entAnlagenZeitPES.AZKLASSE1_SCHICHT THEN
+      L_fillTeamAndUsersFromPPAR(vOT, vEventCode, tUser2LineTime);
+      -- Disable the gloConfirmation in case there is overlapping between shifts
+      gloConfirmation2.setEnabled(FALSE);
+      kmpOTPESPrj.bookShiftStart(vOT, tUser2LineTime, vEC);
+    ELSE
+      kmpOTPESPrj.beginTime (vOT, vEC);
+    END IF;
+  END IF;
+END L_bookOT;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_genSlitPattern
+--
+-- DESCRIPTION: Generate slit pattern.
+--
+--  Generate slit pattern
+--
+-- PRECONDITION:
+--
+-- SEE:
+--
+-- HISTORY:     nr 28-10-2014 created
+--
+-- @param pi_Par1   Description for parameter pi_Par1
+-- @param pio_Par2  Description for parameter pio_Par2
+-- @param po_Par3   Description for parameter po_Par3
+--
+-- @throws none
+-- @throws gloErr4<SYSTEM>.<ExceptionName>
+--          <edit description for exception here>
+--
+-- =========================================================================
+PROCEDURE L_genSlitPattern (
+  pi_FirstInputMat   IN      MAT%ROWTYPE,
+  pi_CurrentMain     IN      MAT%ROWTYPE,
+  pi_MatList         IN      tabMat.typTabRow,
+  pi_TPPar           IN      TypTPPar,
+  pi_EC              IN      gloDefPrj.typEreigniskontextPrj,
+  po_SlitPatternId      OUT  SLITPATTERN.SLITPATTERNID%TYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_genSlitPattern';
+  vPattern            SLITPATTERN.SLITPATTERNID%TYPE;
+  vCurrentMainIndex   NUMBER := 0;
+  vStopSearch         BOOLEAN := FALSE;
+  vDependentIndex     NUMBER := 0;
+  vSlitPattern        SlitPattern%ROWTYPE;
+  vSlitPieces         gloDefPES.typSlitPieces_L;
+  vPPAR               TYPRPPAR;
+  vPlanMat            MAT%ROWTYPE;
+BEGIN
+  gloLogPrj.traceIn('MatCount: '||pi_MatList.COUNT, LOCATION);
+
+  --gloLogPrj.libDbg('###################################', LOCATION);
+  --L_PPar2Log(pi_TPPar, LOCATION);
+  --gloLogPrj.libDbg('###################################', LOCATION);
+
+  gloLogPrj.trace('Main mat: <'||pi_CurrentMain.ME_ID||'/'||pi_CurrentMain.BEZEICHNUNG||'>', LOCATION);
+
+  -- prepare the Pattern
+  vSlitPattern.SlitPatternId := SLITPATTERNID_SQ.NEXTVAL;
+  vSlitPattern.ME_ID         := pi_FirstInputMat.ME_ID;
+  vSlitPattern.POID          := pi_FirstInputMat.FA_NR;
+  vSlitPattern.POSTEPTYPE    := entFagPES.getAGTyp2AG(pi_FirstInputMat.FA_NR,
+                                                      pi_FirstInputMat.AG_ID);
+  vSlitPattern.LineId        := pi_EC.Anlage;
+  vSlitPattern.RefType       := entSlitPatternPES.REFTYPE_L2;
+
+  vSlitPieces.DELETE;
+
+  FOR viIdx IN 1..pi_MatList.COUNT LOOP
+    -- store last Main material to connect the following Dependent
+    -- at least one of the Ids in Main mat must be filled to be able to find it in the list
+    IF pi_MatList(viIdx).Scope = gloDefPESL2.PRODREPORTKINDOF_MAIN
+      AND (NVL(pi_MatList(viIdx).ME_ID,'#') = NVL(pi_CurrentMain.ME_ID,'~') OR
+           NVL(pi_MatList(viIdx).BEZEICHNUNG,'#') = NVL(pi_CurrentMain.BEZEICHNUNG,'~')) THEN
+      vCurrentMainIndex := viIdx;
+    ELSE
+      CONTINUE;
+    END IF;
+
+    gloLogPrj.dbg('Main mat index in list: <'||vCurrentMainIndex||'>', LOCATION);
+    vSlitPattern.SlitBaseNumber := SUBSTR('Gen4TlgMat:'||pi_EC.SubsystemId||'/'||vCurrentMainIndex,1,40);
+
+    vDependentIndex := vCurrentMainIndex;
+
+    WHILE (NOT vStopSearch)
+    LOOP
+      vDependentIndex := vDependentIndex + 1;
+
+      gloLogPrj.dbg('Dependent idx: <'||vDependentIndex||'>', LOCATION);
+
+      IF vDependentIndex > pi_MatList.COUNT THEN
+        vStopSearch := TRUE; -- end of material list
+      ELSE
+        IF pi_MatList(vDependentIndex).Scope = gloDefPESL2.PRODREPORTKINDOF_MAIN THEN
+          vStopSearch := TRUE; -- next main found, stop the search
+        ELSIF pi_MatList(vDependentIndex).Scope = gloDefPESL2.PRODREPORTKINDOF_DEPENDENT THEN
+          gloLogPrj.dbg('Dependent idx: <'||vDependentIndex||'>', LOCATION);
+
+          -- dependent found, prepare the slit
+          vSlitPieces(vSlitPieces.COUNT+1).SlitPatternId := vSlitPattern.SlitPatternId;
+          vSlitPieces(vSlitPieces.COUNT).SplitPieceNumber := 1;
+          vSlitPieces(vSlitPieces.COUNT).SlitPieceNumber := vSlitPieces.COUNT;
+          vSlitPieces(vSlitPieces.COUNT).LocalId := pi_MatList(vDependentIndex).Bezeichnung;
+
+          -- look for existing material with such id (planned output)
+          entMat.selByName(
+            pi_Bezeichnung  => pi_MatList(vDependentIndex).Bezeichnung,
+            po_Mat          => vPlanMat,
+            pi_ForUpdate    => FALSE,
+            pi_RAISE        => FALSE);
+          vSlitPieces(vSlitPieces.COUNT).ME_IDTGT := vPlanMat.ME_ID;
+
+          FOR vIdx IN 1..pi_TPPar.count()
+          LOOP
+            gloLogPrj.dbg('PPAR me_idoutput: <'||pi_TPPar(vIdx).ME_IDOUTPUT||'>', LOCATION);
+
+            -- PPARs for output materials having the special filling in the me_idoutput
+            IF pi_TPPar(vIdx).ME_IDOUTPUT = -1*vDependentIndex THEN
+              vPPar := pi_TPPar(vIdx);
+              IF vPPar.Parameter = 'WIDTH' THEN
+                vSlitPieces(vSlitPieces.COUNT).Width := vPPar.ValueAct;
+              ELSIF vPPar.Parameter = 'FLAGSCRAP' THEN
+                vSlitPieces(vSlitPieces.COUNT).FlagScrap := vPPar.SValueAct;
+              ELSIF vPPar.Parameter = 'POID' THEN
+                vSlitPieces(vSlitPieces.COUNT).PoId := vPPar.SValueAct;
+              ELSIF vPPar.Parameter = 'POSTEPID' THEN
+                vSlitPieces(vSlitPieces.COUNT).PoStepId := vPPar.ValueAct;
+              ELSIF vPPar.Parameter = entPParPES.PARAMETER_WINDINGSENSEEXIT THEN
+                vSlitPieces(vSlitPieces.COUNT).WindingSenseExit := vPPar.SValueAct;
+              ELSE
+                gloLogPrj.err('Unknown parameter: '||vPPar.Parameter, LOCATION);
+              END IF;
+            END IF;
+          END LOOP;
+        ELSE
+          NULL; -- other kinds are not interesting here
+        END IF;
+      END IF;
+    END LOOP;
+    EXIT;
+  END LOOP;
+
+  -- if slit piece count > 0 - save the pattern
+  IF vSlitPieces.COUNT > 0 THEN
+    entSlitPatternPES.savePattern(
+      pi_SlitPattern     => vSlitPattern,
+      pi_TSlitPieces     => vSlitPieces,
+      pi_withCheckWidth  => glo.FLAG_NO,
+      po_SlitPatternId   => vPattern);
+  END IF;
+
+  po_SlitPatternId := vPattern;
+
+  gloLogPrj.traceOut('Generated slit pattern id: '||vPattern, LOCATION);
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookAddToBundle
+--
+-- DESCRIPTION: handle Tlg "add to bundle"
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE L_bookAddToBundle(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := 'L_bookAddToBundle';
+  vEC               gloDefPrj.typEreigniskontextPrj;
+  vLocation         gloDefPES.typLagerort;
+  vBundleMatPrjRec  gloDefPrj.typMatprjRec;
+  vMatToAdd_L       gloDefPES.typMat_L;
+  vIsNewBundle      BOOLEAN;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  L_setEventContext(vEC, FALSE);
+
+  IF kmpDDGTOMapCtx.tgMat(1).ME_ID IS NOT NULL THEN
+    entMat.sel(kmpDDGTOMapCtx.tgMat(1).ME_ID, vBundleMatPrjRec, false, false);
+  ELSE
+    entMat.selByName(kmpDDGTOMapCtx.tgMat(1).BEZEICHNUNG, vBundleMatPrjRec, false, false);
+  END IF;
+
+  IF vBundleMatPrjRec.vMat.ME_ID IS NULL THEN
+    vIsNewBundle := TRUE;
+    kmpUtilsPES.initNeuesMat(vBundleMatPrjRec.vMat);
+    vBundleMatPrjRec.vMat.Bezeichnung := kmpDDGTOMapCtx.tgMat(1).BEZEICHNUNG;
+  ELSE
+    vIsNewBundle := FALSE;
+  END IF;
+
+  gloLogPrj.dbg('New bundle: '||glo.TO_VARCHAR(vIsNewBundle), LOCATION);
+
+  IF vIsNewBundle THEN
+    FOR vi IN 1..kmpDDGTOMapCtx.tgME_ID.COUNT LOOP
+      vMatToAdd_L(vMatToAdd_L.COUNT+1) := NULL;
+      tabMat.sel(kmpDDGTOMapCtx.tgME_ID(vi), vMatToAdd_L(vMatToAdd_L.COUNT));
+    END LOOP;
+
+    -- copy some attributes from any first mat in bundle
+    vBundleMatPrjRec.vMat.TYP           := NVL(vBundleMatPrjRec.vMat.TYP, vMatToAdd_L(1).TYP);
+    vBundleMatPrjRec.vMat.MATART        := NVL(vBundleMatPrjRec.vMat.MATART, vMatToAdd_L(1).MATART);
+    vBundleMatPrjRec.vMat.ERPMATERIALNR := NVL(vBundleMatPrjRec.vMat.ERPMATERIALNR, vMatToAdd_L(1).ERPMATERIALNR);
+
+    -- location of any first material is kept
+    vLocation := entLagerPES.getLagerort(vMatToAdd_L(1).ME_ID);
+
+    kmpPES.MatVerbundEntstehung(
+      pio_MatPrjRec       => vBundleMatPrjRec,
+      pio_MatToAdd_L      => vMatToAdd_L,
+      pio_EK              => vEC,
+      pi_Lagerort         => vLocation);
+  ELSE
+    kmpCheckPES.checkMatAvisiertOrProduktiv(vBundleMatPrjRec.vMat);
+    kmpCheckPES.checkMatVerbund(vBundleMatPrjRec.vMat);
+
+    vMatToAdd_L:= entMatPES.getMat_L2Bundle(vBundleMatPrjRec.vMat.ME_ID);
+
+    FOR vi IN 1..kmpDDGTOMapCtx.tgME_ID.COUNT LOOP
+      vMatToAdd_L(vMatToAdd_L.COUNT+1) := NULL;
+      tabMat.sel(kmpDDGTOMapCtx.tgME_ID(vi), vMatToAdd_L(vMatToAdd_L.COUNT));
+    END LOOP;
+
+    kmpPES.MatVerbundModification(
+      pio_MatPrjRec       => vBundleMatPrjRec,
+      pio_MatInBundle_L   => vMatToAdd_L,
+      pio_EK              => vEC);
+  END IF;
+
+  gloLogPrj.traceOut('', LOCATION);
+END L_bookAddToBundle;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookRemoveFromBundle
+--
+-- DESCRIPTION: handle Tlg "add to bundle"
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE L_bookRemoveFromBundle(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := 'L_bookRemoveFromBundle';
+  vEC               gloDefPrj.typEreigniskontextPrj;
+  vLocation         gloDefPES.typLagerort;
+  vBundleMatPrjRec  gloDefPrj.typMatprjRec;
+  vMatToRemove_L    gloDefPES.typMat_L;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  L_setEventContext(vEC, FALSE);
+
+  IF kmpDDGTOMapCtx.tgMat(1).ME_ID IS NOT NULL THEN
+    tabMat.sel(kmpDDGTOMapCtx.tgMat(1).ME_ID, vBundleMatPrjRec.vMat);
+  ELSE
+    entMat.selByName(kmpDDGTOMapCtx.tgMat(1).BEZEICHNUNG, vBundleMatPrjRec);
+  END IF;
+
+  FOR vi IN 1..kmpDDGTOMapCtx.tgME_ID.COUNT LOOP
+    vMatToRemove_L(vi) := NULL;
+    tabMat.sel(kmpDDGTOMapCtx.tgME_ID(vi), vMatToRemove_L(vi));
+  END LOOP;
+
+  kmpPES.MatVerbundExtraction(
+   pio_MatPrjRec      => vBundleMatPrjRec,
+   pio_MatToExtract_L => vMatToRemove_L,
+   pio_EK             => vEC);
+
+  gloLogPrj.traceOut('', LOCATION);
+END L_bookRemoveFromBundle;
+
+-- =========================================================================
+--
+-- PROCEDURE:   checkL2Telegram
+--
+-- DESCRIPTION: checks the name of the telegram.
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+--
+-- =========================================================================
+FUNCTION checkL2Telegram(
+  pi_TlgType IN gloTlg.typTlgType
+)
+RETURN BOOLEAN
+IS
+  LOCATION CONSTANT gloLog.typLocation := 'checkL2Telegram';
+BEGIN
+  IF ( kmpGArbPESL2.checkL2Telegram(pi_TlgType) ) THEN
+    RETURN TRUE;
+  END IF;
+  IF (kmpGenericArbCtx.getTlgSender() = 'L2'
+    AND pi_TlgType IN ('PROJECT_TLG')) THEN
+    RETURN TRUE;
+  END IF;
+  RETURN FALSE;
+END checkL2Telegram;
+
+-- =========================================================================
+--
+-- PROCEDURE:   initContext
+--
+-- DESCRIPTION: Inits the context for a telegram.
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+--
+-- =========================================================================
+PROCEDURE initContext (
+  pi_TlgType     IN     gloTlg.typTlgType
+ ,pi_DtReceived  IN     DATE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := 'initContext';
+BEGIN
+  kmpGArbPESL2.initContext(pi_TlgType, pi_DtReceived);
+END initContext;
+
+
+-- =========================================================================
+--
+-- PROCEDURE:   setTlgInfo
+--
+-- DESCRIPTION: Sets the attributes in the TCQ for a telegram.
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+--
+-- =========================================================================
+PROCEDURE setTlgInfo(
+  pi_TlgType       IN     gloTlg.typTlgType,
+  pi_TlgGTODCRec   IN     kmpDDGTOAttr.typRecGTODC
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := 'setTlgInfo';
+  vTlgInfo gloTlg.typTlgInfo := gloTlg.getTlgInfo;
+BEGIN
+  kmpGArbPESL2.setTlgInfo(pi_TlgType, pi_TlgGTODCRec);
+  -- Set free text attributes in TCQ.
+-- <<< PRJ-CUSTOMIZE >>>
+--    vTlgInfo.Attr1   := kmpDDGTOMapper.getGTOAttrString('HEADER.SENDER');
+--    vTlgInfo.Attr2   := kmpDDGTOMapper.getGTOAttrString('HEADER.TIMESTAMP.TIMESTAMP');
+--    vTlgInfo.Attr3   := kmpDDGTOMapper.getGTOAttrDate('LINEID');
+  gloTlg.setTlgInfo(vTlgInfo);
+END setTlgInfo;
+
+
+-- =========================================================================
+--
+-- FUNCTION:    L_isInputMat
+--
+-- DESCRIPTION: check if the mat is already in the list of materials
+--
+-- HISTORY:     tgx 25.09.2013 created
+--              tgx 13.02.2015 refactored
+--
+-- =========================================================================
+FUNCTION L_isInputMat(
+  pi_MatMeId MAT.ME_ID%TYPE
+ ,pi_ME_IDList gloDefPES.typME_ID_L
+)
+RETURN BOOLEAN
+IS
+BEGIN
+  IF (pi_MatMeId IS NULL) THEN
+    RETURN FALSE;
+  END IF;
+  FOR viIdx IN 1..pi_ME_IDList.count()
+  LOOP
+    IF pi_ME_IDList(viIdx) = pi_MatMeId THEN
+      RETURN TRUE;
+    END IF;
+  END LOOP;
+  RETURN FALSE;
+END L_isInputMat;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_getInputMeIds4Production
+--
+-- DESCRIPTION: Returns a unique list of input me_id's
+--              used by L_prepareBookProduction (ProdReportL22PES)
+--
+-- HISTORY:     tgx 25.09.2013 created
+--              tgx 13.02.2015 refactored
+--
+-- =========================================================================
+FUNCTION L_getInputMeIds4Production
+RETURN gloDefPES.typME_ID_L
+IS
+  vMatMeId    MAT.ME_ID%TYPE;
+  vME_IDList  gloDefPES.typME_ID_L;
+BEGIN
+  FOR viInputMats IN 1..kmpDDGTOMapCtx.tgME_ID.count()
+  LOOP
+    vMatMeId := kmpDDGTOMapCtx.tgME_ID(viInputMats);
+    IF NOT L_isInputMat(vMatMeId, vME_IDList) THEN
+      vME_IDList(vME_IDList.count()+1) := vMatMeId;
+    END IF;
+  END LOOP;
+  RETURN vME_IDList;
+END L_getInputMeIds4Production;
+
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_fixProcessPhase4Production
+--
+-- DESCRIPTION: Adjusts the process phase for the ppars.
+--
+-- HISTORY:     tgx 05.05.2015 refactored
+--
+-- =========================================================================
+PROCEDURE L_fixProcessPhase4Production(
+  pio_PPar            IN OUT TypRPPar,
+  pio_ProcessPhaseMap IN OUT TYPTINDEXMAP,
+  pi_ProcessPhase     IN     PPAR.PROCESSPHASE%TYPE
+)
+IS
+  vProcessPhaseIdx    TYPTINTEGER;
+  vProcessPhaseIdxStr PPAR.PROCESSPHASE%TYPE;
+BEGIN
+  IF NOT NVL(pi_ProcessPhase, '#') IN (entPPARPES.PROCESSPHASE_SCRAPING) THEN
+    IF (pio_ProcessPhaseMap.exists(pio_PPar.ME_IDINPUT)) THEN
+      vProcessPhaseIdx := pio_ProcessPhaseMap(pio_PPar.ME_IDINPUT);
+    END IF;
+    vProcessPhaseIdxStr := REGEXP_REPLACE(pio_PPar.ProcessPhase, '.*\|', '');
+    IF (NOT vProcessPhaseIdx.exists(vProcessPhaseIdxStr)) THEN
+      vProcessPhaseIdx(vProcessPhaseIdxStr) := vProcessPhaseIdx.count()+1;
+    END IF;
+    pio_ProcessPhaseMap(pio_PPar.ME_IDINPUT) := vProcessPhaseIdx;
+    pio_PPar.PROCESSPHASE := pi_ProcessPhase ||'|'|| vProcessPhaseIdx(vProcessPhaseIdxStr);
+  END IF;
+END L_fixProcessPhase4Production;
+
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_preparePPar4Production
+--
+-- DESCRIPTION: splits all PPAR into material specific PPARs and global PPARs
+--              used by L_prepareBookProduction (ProdReportL22PES)
+--
+-- HISTORY:     tgx 25.09.2013 created
+--              tgx 13.02.2015 refactored
+--
+-- =========================================================================
+PROCEDURE L_preparePPar4Production(
+  pi_EC               IN     gloDefPrj.typEreigniskontextPrj
+ ,pi_ME_IDList        IN     gloDefPES.typME_ID_L
+ ,pi_Mat4Slit_L       IN     tabMat.typTabRow
+ ,po_TPPARProd4All       OUT TypTPPar
+ ,po_TPPARProd4MatMap    OUT TYPTPPARMAP
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'L_preparePPar4Production';
+  vPPar                 TypRPPar;
+  vMatMeId              MAT.ME_ID%TYPE;
+  vMat4Slit             MAT%ROWTYPE;
+  vMainMatIdx4Slit      INTEGER;
+  vAddSlitPPAR          BOOLEAN;
+  vtMainMat4Slit        TYPTINTEGER;
+  vProcessPhase         PPAR.PROCESSPHASE%TYPE;
+  vProcessPhaseMap      TYPTINDEXMAP;
+  vtPPARProd4Mat        TypTPPar;
+BEGIN
+  -- init the output
+  po_TPPARProd4All := TypTPPar();
+
+  -- assign dependent materials to main materials
+  IF (vgProdCode = gloDefPESL2.PRODREPORTPRODCODE_SLITTING) THEN
+    FOR viDepIdx IN 1..pi_Mat4Slit_L.count()
+    LOOP
+      vMat4Slit := pi_Mat4Slit_L(viDepIdx);
+      IF vMat4Slit.Scope = gloDefPESL2.PRODREPORTKINDOF_MAIN THEN
+        vMainMatIdx4Slit := viDepIdx;
+      ELSIF vMat4Slit.Scope = gloDefPESL2.PRODREPORTKINDOF_DEPENDENT THEN
+        vtMainMat4Slit(TO_CHAR(-viDepIdx)) := -vMainMatIdx4Slit;
+      END IF;
+    END LOOP;
+  END IF;
+
+  -- fix the process phase
+  --  for example: inputMat1=1, scrapMat1=2, inputMat1=3
+  --  result should be: inputMat1=1, scrapMat1=null, inputMat1=2
+  --gloLogPrj.libDbg('Before fixing process phase.', LOCATION);
+  --L_PPar2Log(kmpDDGTOMapCtx.tgPPAR, LOCATION);
+  FOR viPPARs IN 1..kmpDDGTOMapCtx.tgPPAR.count()
+  LOOP
+    vPPar := kmpDDGTOMapCtx.tgPPAR(viPPARs);
+    -- replace '|' and all after
+    vProcessPhase := REGEXP_REPLACE(vPPar.ProcessPhase, '\|.*', '');
+    --gloLogPrj.libDbg('processphase:'||vPPar.ProcessPhase, LOCATION);
+
+    -- inspect only treatment and slitting
+    IF NOT (NVL(vProcessPhase, '#')
+                           IN (entPPARPES.PROCESSPHASE_TREATING,
+                               entPPARPES.PROCESSPHASE_SLITTING))
+    -- or inspect treatment, slitting and srapping
+/*    IF NOT (NVL(vProcessPhase, '#') IN (entPPARPES.PROCESSPHASE_TREATING,
+                                        entPPARPES.PROCESSPHASE_SLITTING)
+         OR (NVL(vProcessPhase, '#')  = entPPARPES.PROCESSPHASE_SCRAPING
+            AND vPPar.ME_IDINPUT IS NOT NULL))
+*/
+    THEN
+      GOTO NEXT_PPAR;
+    END IF;
+
+    IF (L_isInputMat(vPPar.ME_IDINPUT, pi_ME_IDList)) THEN
+      L_fixProcessPhase4Production( vPPar, vProcessPhaseMap, vProcessPhase);
+    END IF;
+
+    -- add dependent ppars for current output
+    vMatMeId := vPPar.ME_IDOUTPUT;
+    IF (vgProdCode = gloDefPESL2.PRODREPORTPRODCODE_SLITTING
+      AND vProcessPhase = entPPARPES.PROCESSPHASE_SLITTING
+      AND L_toNumber(vPPar.ME_IDOUTPUT) < 0 )
+    THEN
+      vMatMeId := TO_CHAR(vtMainMat4Slit(vPPar.ME_IDOUTPUT));
+      -- starting with index 1 - the main has index 0, because processphase is treatment
+      vPPar.ProcessPhase := vProcessPhase||'|'
+                || ( L_ToNumber(vMatMeId) - L_ToNumber(vPPar.ME_IDOUTPUT));
+    END IF;
+
+    -- replaced by vtPPARProd4All / vtPPARProd4MatMap
+    kmpDDGTOMapCtx.tgPPAR(viPPARs) := vPPar;
+
+    -- unset the ME_IDINPUT and ME_IDOUTPUT
+    IF (vPPar.ME_IDINPUT IS NULL) THEN
+      vPPar.ME_IDOUTPUT  := NULL;
+      -- slitting parameters are unchanged
+      IF (vProcessPhase != entPPARPES.PROCESSPHASE_SLITTING) THEN
+        vPPar.PROCESSPHASE := vProcessPhase;
+      END IF;
+    END IF;
+
+    -- add to global and to local list
+    IF (vMatMeId IS NULL) THEN
+      po_TPPARProd4All.extend();
+      po_TPPARProd4All(po_TPPARProd4All.count()) := vPPar;
+    ELSE
+      BEGIN
+        vtPPARProd4Mat := po_TPPARProd4MatMap(vMatMeId);
+      EXCEPTION WHEN NO_DATA_FOUND THEN
+        vtPPARProd4Mat := TypTPPar();
+      END;
+      vtPPARProd4Mat.extend();
+      vtPPARProd4Mat(vtPPARProd4Mat.count()) := vPPar;
+      po_TPPARProd4MatMap(vMatMeId) := vtPPARProd4Mat;
+    END IF;
+   <<NEXT_PPAR>>
+    NULL;
+  END LOOP;
+  --gloLogPrj.libDbg('After fixing process phase.', LOCATION);
+  --L_PPar2Log(kmpDDGTOMapCtx.tgPPAR, LOCATION);
+END L_preparePPar4Production;
+
+-- ===========================================================================
+--
+-- FUNCTION:    L_getLengthOffset4ScrapCode
+--
+-- DESCRIPTION: Returns a length offset that matches the given scrap code.
+--              The returned value will be the offset related to the configured 
+--              input coordinate system of the line in pi_EC.
+--              If no input coordinate system is configured for this line then
+--              the length offset is returned related to coordinate system 3 
+--              (FlagFlipLength = Y).
+--
+-- HISTORY:     mbo 2021-08-31 created
+--
+-- @param pi_ScrapCode      Scrap code
+-- @param pi_TotalLength    Total transformation length
+-- @param pi_ScrapLength    Scrap length
+-- @param pi_GivenOffset    Length offset value given by L2 (for middle scrap).
+-- @param pi_EC             Event context
+-- @return          The calculated length offset
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION L_getLengthOffset4ScrapCode (
+  pi_ScrapCode        IN                VARCHAR2,
+  pi_TotalLength      IN                NUMBER,
+  pi_ScrapLength      IN                NUMBER,
+  pi_GivenOffset      IN                NUMBER,
+  pi_EC               IN                gloDefPrj.typEreignisKontextPrj
+) RETURN NUMBER
+IS
+  LOCATION      CONSTANT  gloLog.typLocation := PACKNAME||'L_getLengthOffset4ScrapCode';
+  vDummyWidth             NUMBER;
+  vLengthOffset           NUMBER;
+  vCSInput              MATCOORDSYS4LINE%ROWTYPE;
+  vCoordSysFrom         VLMATCOORDSYSTEM%ROWTYPE;
+  vCoordSysTo           VLMATCOORDSYSTEM%ROWTYPE;
+BEGIN
+  gloLogPrj.traceIn('Given scrap code: <'||pi_ScrapCode||'>', LOCATION);
+
+  -- Look for the material coordinate system for input scrap.
+  -- If it is not configured we default to CS3 
+  vCSInput := kmpProdUtilsPES.getMatCS4Line(
+                pi_Line      => pi_EC.ANLAGE
+                ,pi_IOContext => kmpProdUtilsPES.COORDSYS_INPUT
+              );
+  vCoordSysTo.CoordSys_Id := nvl(vCSInput.CoordSys_Id, 3);
+
+  IF pi_ScrapCode = entRessourcePrj.RESSOURCE_SCRAP_MIDDLE
+  THEN
+    -- we do not transform the given offset for scrap code MIDDLE
+    -- it is either given in the configured CS(I) or - if not configured - we assume in CS3  
+    vCoordSysFrom.CoordSys_Id := vCoordSysTo.CoordSys_Id;
+  ELSE
+    -- we always specify the offset for head or tail in CS3
+    vCoordSysFrom.CoordSys_Id := 3;
+  END IF;
+
+  IF pi_ScrapCode = entRessourcePrj.RESSOURCE_SCRAP_HEAD THEN
+    vLengthOffset := 0;
+  ELSIF pi_ScrapCode = entRessourcePrj.RESSOURCE_SCRAP_TAIL THEN
+    vLengthOffset := GREATEST(pi_TotalLength - pi_ScrapLength, 0);
+  ELSE
+    vLengthOffset := pi_GivenOffset;
+  END IF;
+
+  IF vLengthOffset IS NULL THEN
+    gloErr4PES.raiseParameterFehlt(entPParPES.PARAMETER_LENGTHOFFSET);
+  END IF;
+
+  kmpProdUtilsPES.transformCoords(
+    pi_TotalLength  => pi_TotalLength
+    ,pi_TotalWidth   => vDummyWidth
+    ,pio_LengthCoord => vLengthOffset
+    ,pio_WidthCoord  => vDummyWidth
+    ,pio_CsRowFrom   => vCoordSysFrom
+    ,pio_CsRowTo     => vCoordSysTo
+  );
+
+  -- Correct length offset in case of lengthwise flipping
+  IF vCoordSysFrom.FLAGFLIPLENGTH != vCoordSysTo.FLAGFLIPLENGTH THEN
+    vLengthOffset := GREATEST(vLengthOffset - pi_ScrapLength, 0);
+  END IF;
+
+  gloLogPrj.traceOut('Adjusted/calculated offset = <'||vLengthOffset||
+                     '> in CS<'||vCoordSysTo.CoordSys_Id||'>', LOCATION);
+  RETURN vLengthOffset;
+
+END L_getLengthOffset4ScrapCode;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_prepOutputScrapWithScrapCode
+--
+-- DESCRIPTION: Prepares the PPar list and checks if their values are consistent
+--              in case FLAGOUTPUTISSCRAP=Y and a SCRAPCODE are both provided.
+--
+--              If LENGTHOFFSET is provided in the message, the value which is
+--              given from outside is matched against an expected value, which
+--              is SCRAPCODE-dependent. For HEAD scrap, LENGTHOFFSET should be
+--              zero. For TAIL scrap, it should be input mat length - scrap length.
+--              Scrap length is provided via LENGTH PPAR. If there is a difference
+--              between both given and expected offset values, an exception is
+--              raised.
+--
+-- HISTORY:     mbo 2021-08-18 created
+--
+-- @param pi_MeId               Material internal id
+-- @param pio_TPPARProd4All     Table of production PPARs
+-- @param pio_TPPARProd4MatMap  Map of production PPARs with ME_IDs as keys
+-- @param pi_EC                 Event context
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE L_prepOutputScrapWithScrapCode (
+  pi_MeId               IN                MAT.ME_ID%TYPE,
+  pio_TPPARProd4All     IN OUT NOCOPY     TypTPPar,
+  pio_TPPARProd4MatMap  IN OUT NOCOPY     TypTPParMap,
+  pi_EC                 IN                gloDefPrj.typEreignisKontextPrj)
+IS
+  LOCATION    CONSTANT  gloLog.typLocation := PACKNAME||'L_prepOutputScrapWithScrapCode';
+  vFlagOutputScrapPPar  TypRPPar := TypRPPar();
+  vScrapCodePPar        TypRPPar := TypRPPar();
+  vLengthPPar           TypRPPar := TypRPPar();
+  vWeightPPar           TypRPPar := TypRPPar();
+  vLengthOffsetPPar     TypRPPar := TypRPPar();
+  vTPPar                TypTPPar;
+  vMatPrjRec            gloDefPrj.typMatPrjRec;
+  vTargetLength         NUMBER;
+  vDummyWidth           NUMBER;
+  vIdx                  INTEGER;
+BEGIN
+
+  vFlagOutputScrapPPar := L_getPPAR(entPParPES.PARAMETER_FLAGOUTPUTISSCRAP);
+
+  -- Check if FLAGOUTPUTISSCRAP is provided only in case of treatment bookings
+  IF vFlagOutputScrapPPar.SVALUEACT = glo.FLAG_YES AND INSTR(vFlagOutputScrapPPar.ProcessPhase, entPPARPES.PROCESSPHASE_TREATING) > 0 THEN
+
+    vScrapCodePPar := L_getPPARInclContext(entPParPES.PARAMETER_SCRAPCODE, pio_TPPARProd4All);
+
+    -- If a SCRAPCODE PPar is not provided, no need to check any other PPars
+    IF vScrapCodePPar.SVALUEACT IS NULL THEN
+      RETURN;
+    END IF;
+
+    -- Load required data
+    vLengthPPar := L_getPPARInclContext(entPParPES.PARAMETER_LENGTH, pio_TPPARProd4All);
+    vWeightPPar := L_getPPARInclContext(entPParPES.PARAMETER_WEIGHT, pio_TPPARProd4All);
+
+    entMat.sel(pi_MeId, vMatPrjRec);
+
+    -- Calculate LENGTH PPar if not given
+    IF vLengthPPar.VALUEACT IS NULL THEN
+
+      -- No WEIGHT, no LENGTH calculation. So raise an exception and let the L2 interface know
+      IF vWeightPPar.VALUEACT IS NULL THEN
+        gloErr4Glo.raiseInvalidParamValue(
+          pi_PARAMETERBEZ => entPParPES.PARAMETER_LENGTH
+         ,pi_WERT         => vLengthPPar.VALUEACT
+        );
+
+      -- Check if the WEIGHT is valid
+      ELSIF vWeightPPar.VALUEACT < 0 THEN
+        gloErr4Glo.raiseInvalidParamValue(
+          pi_PARAMETERBEZ => entPParPES.PARAMETER_WEIGHT
+         ,pi_WERT         => vWeightPPar.VALUEACT
+        );
+      END IF;
+
+      -- Calculate and fill in the LENGTH PPar based on the input WEIGHT PPar
+      vLengthPPar.Parameter     := entPParPES.PARAMETER_LENGTH;
+      vLengthPPar.ValueType     := gloDefPPAR.VALUETYPE_NUM;
+      vLengthPPar.ME_IDInput    := pi_MeId;
+      vLengthPPar.ProcessPhase  := vScrapCodePPar.ProcessPhase;
+      vLengthPPar.ProcessId     := vScrapCodePPar.ProcessId;
+      vLengthPPar.ValueAct      := kmpProdPesPrj.calcLength (
+                                    pi_MatBase        => vMatPrjRec.vMat
+                                   ,pi_Weight         => vWeightPPar.VALUEACT
+                                   ,pi_Width          => NVL(L_getPPARInclContext(entPParPES.PARAMETER_WIDTH, pio_TPPARProd4All).VALUEACT, vMatPrjRec.vMat.Breite)
+                                   ,pi_MatbaseType    => entMatPES.getMatBaseType(vMatPrjRec.vMat.Typ)
+                                   ,pi_EK             => pi_EC
+                                  );
+
+      -- Add LENGTH PPar to the list of PPARs
+      pio_TPPARProd4All.extend();
+      pio_TPPARProd4All(pio_TPPARProd4All.COUNT) := vLengthPPar;
+
+    END IF;
+
+    -- Check if LENGTH is valid
+    IF vLengthPPar.VALUEACT < 0 THEN
+      gloErr4PES.raiseScrapLengthWrong(
+        pi_Length1 => vLengthPPar.VALUEACT
+       ,pi_Length2 => vMatPrjRec.vMat.Laenge
+      );
+    END IF;
+
+    vLengthOffsetPPar := L_getPPARInclContext(entPParPES.PARAMETER_LENGTHOFFSET, pio_TPPARProd4All);
+
+    -- Now calculate LENGTHOFFSET, if SCRAPCODE=HEAD/TAIL.
+    IF vScrapCodePPar.SVALUEACT IN (entRessourcePrj.RESSOURCE_SCRAP_HEAD, entRessourcePrj.RESSOURCE_SCRAP_TAIL) THEN
+
+      -- Calculate the value
+      vLengthOffsetPPar.VALUEACT := L_getLengthOffset4ScrapCode (
+                                      pi_ScrapCode    => vScrapCodePPar.SVALUEACT
+                                     ,pi_TotalLength  => vMatPrjRec.vMat.Laenge
+                                     ,pi_ScrapLength  => vLengthPPar.VALUEACT
+                                     ,pi_GivenOffset  => vLengthOffsetPPar.VALUEACT
+                                     ,pi_EC           => pi_EC
+                                    );
+
+      IF vLengthOffsetPPar.Parameter IS NULL THEN
+
+        -- Fill in the LENGTHOFFSET PPar attributes
+        vLengthOffsetPPar.Parameter     := entPParPES.PARAMETER_LENGTHOFFSET;
+        vLengthOffsetPPar.ValueType     := gloDefPPAR.VALUETYPE_NUM;
+        vLengthOffsetPPar.ME_IDInput    := pi_MeId;
+        vLengthOffsetPPar.ProcessPhase  := vScrapCodePPar.ProcessPhase;
+        vLengthOffsetPPar.ProcessId     := vScrapCodePPar.ProcessId;
+
+        pio_TPPARProd4All.extend();
+        pio_TPPARProd4All(pio_TPPARProd4All.COUNT) := vLengthOffsetPPar;
+
+      -- If a LENGTHOFFSET is provided in the telegram, its value will be overwritten by the calculated one.
+      ELSE
+
+        FOR vi IN 1..pio_TPPARProd4All.COUNT
+        LOOP
+          IF pio_TPPARProd4All(vi).Parameter = entPParPES.PARAMETER_LENGTHOFFSET THEN
+            pio_TPPARProd4All(vi).VALUEACT := vLengthOffsetPPar.VALUEACT;
+          END IF;
+        END LOOP;
+
+        vIdx := pio_TPPARProd4MatMap.FIRST;
+        WHILE vIdx IS NOT NULL
+        LOOP
+          vTPPar := pio_TPPARProd4MatMap(vIdx);
+          FOR vi IN 1..vTPPar.COUNT
+          LOOP
+            IF vTPPar(vi).Parameter = entPParPES.PARAMETER_LENGTHOFFSET THEN
+              vTPPar(vi).VALUEACT         := vLengthOffsetPPar.VALUEACT;
+              pio_TPPARProd4MatMap(vIdx)  := vTPPar;
+            END IF;
+          END LOOP;
+          vIdx := pio_TPPARProd4MatMap.NEXT(vIdx);
+        END LOOP;
+
+      END IF;
+
+    -- If a SCRAPCODE value other than HEAD/TAIL is given, LENGTHOFFSET must also be given since the standard cannot guess a value.
+    ELSIF vLengthOffsetPPar.VALUEACT IS NULL THEN
+      gloErr4PES.raiseParameterFehlt(entPParPES.PARAMETER_LENGTHOFFSET);
+    END IF;
+
+  END IF;
+
+END L_prepOutputScrapWithScrapCode;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_prepareBookProduction
+--
+-- DESCRIPTION: prepares the booking of ProdReportL22PES
+--
+-- HISTORY:     tgx 25.09.2013 created
+--              tgx 13.02.2015 refactored
+--
+-- =========================================================================
+PROCEDURE L_prepareBookProduction(
+  pi_EC               IN     gloDefPrj.typEreigniskontextPrj
+ ,pi_ME_IDList        IN     gloDefPES.typME_ID_L
+ ,po_InputMatDefect_L    OUT gloDefPES.typMatFehler_L
+ ,po_InputMatScrap_L     OUT gloDefPES.typGeom_L
+ ,po_Mat4Slit_L          OUT tabMat.typTabRow
+ ,po_TPPARProd4All       OUT TypTPPar
+ ,po_TPPARProd4MatMap    OUT TYPTPPARMAP
+)
+IS
+  LOCATION    CONSTANT  gloLog.typLocation := PACKNAME||'L_prepareBookProduction';
+  vMatMeId              MAT.ME_ID%TYPE;
+  vMatDefect            MATFEHLER%ROWTYPE;
+  vMatScrap             gloDefPES.typGeometrie;
+  vInputMatDefect_L     gloDefPES.typMatFehler_L;
+  vInputMatScrap_L      gloDefPES.typGeom_L;
+  vMat4Slit_L           tabMat.typTabRow;
+  vtPPARProd4All        TypTPPar := TypTPPar();
+  vtPPARProd4Mat        TypTPPar := TypTPPar();
+  vtPPARProd4MatMap     TYPTPPARMAP;
+BEGIN
+  -- prepare mat list for slitting
+  IF vgProdCode = gloDefPESL2.PRODREPORTPRODCODE_SLITTING THEN
+    FOR vi IN 1..kmpDDGTOMapCtx.tgMat.COUNT LOOP
+      -- PPARs and defects have the the me_idoutput = -1*(Index of Mat in Output list)
+      -- so we need to remove the Input materials from list
+      IF kmpDDGTOMapCtx.tgMat(vi).Scope IN (gloDefPESL2.PRODREPORTKINDOF_MAIN,
+                                            gloDefPESL2.PRODREPORTKINDOF_DEPENDENT) THEN
+        vMat4Slit_L(vMat4Slit_L.count()+1) := kmpDDGTOMapCtx.tgMat(vi);
+      END IF;
+    END LOOP;
+  END IF;
+
+  -- collect the ppar
+  L_preparePPar4Production(
+                  pi_EC
+                 ,pi_ME_IDList
+                 ,vMat4Slit_L
+                 ,po_TPPARProd4All
+                 ,po_TPPARProd4MatMap);
+
+
+  -- book at first the defects for all input materials if given
+  FOR viInputMats IN 1..pi_ME_IDList.count()
+  LOOP
+    --gloLogPrj.libDbg('Input index: '||viInputMats, LOCATION);
+    -- defect list splitting for input materials
+    vInputMatDefect_L.delete();
+    FOR viDefects IN 1..kmpDDGTOMapCtx.tgMatFehler.count()
+    LOOP
+      vMatDefect := kmpDDGTOMapCtx.tgMatFehler(viDefects);
+      IF (vMatDefect.ME_ID = pi_ME_IDList(viInputMats)) THEN
+        vInputMatDefect_L(vInputMatDefect_L.count()+1) := vMatDefect;
+      END IF;
+    END LOOP;
+  END LOOP;
+
+  -- collect and check the scrap
+  vInputMatScrap_L.delete();
+    FOR viMatScraps IN 1..kmpDDGTOMapCtx.tgMatScrap.count()
+    LOOP
+      vMatScrap := kmpDDGTOMapCtx.tgMatScrap(viMatScraps);
+      FOR viMeId IN 1..pi_ME_IDList.count()
+      LOOP
+        IF (pi_ME_IDList(viMeId) = vMatScrap.ME_ID AND vMatScrap.ANZ_STUECKE > 0) THEN
+          vInputMatScrap_L(vInputMatScrap_L.count()+1) := vMatScrap;
+          IF entRessourcePrj.isClassifiedScrapPieces(vInputMatScrap_L(vInputMatScrap_L.count).RES_ID) != glo.Flag_Yes THEN
+            IF vInputMatScrap_L(vInputMatScrap_L.count).ANZ_STUECKE = 1 THEN
+              vInputMatScrap_L(vInputMatScrap_L.count).ANZ_STUECKE := NULL;
+            END IF;
+          END IF;
+        END IF;
+      END LOOP;
+    END LOOP;
+
+  po_InputMatDefect_L := vInputMatDefect_L;
+  po_InputMatScrap_L  := vInputMatScrap_L;
+  po_Mat4Slit_L       := vMat4Slit_L;
+END L_prepareBookProduction;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_collectPPAR4Production
+--
+-- DESCRIPTION: collects all parameters for the given mat (ProdReportL22PES)
+--
+-- HISTORY:     tgx 25.09.2013 created
+--              tgx 13.02.2015 refactored
+--
+-- =========================================================================
+PROCEDURE L_collectPPAR4Production(
+  pi_MatOutputCount   IN     NUMBER
+ ,pi_OutputMat        IN     MAT%ROWTYPE
+ ,pi_TPPARProd4All    IN     TypTPPar
+ ,pi_TPPARProd4MatMap IN     TYPTPPARMAP
+ ,po_TPPARProd4Mat       OUT TypTPPar
+)
+IS
+  LOCATION  CONSTANT  gloLog.typLocation := PACKNAME||'L_collectPPAR4Production';
+  vPPar           TypRPPar;
+  vTPPar          TypTPPar:=TypTPPar();
+  vtPPARProd4Mat  TypTPPar;
+BEGIN
+  BEGIN
+    vtPPARProd4Mat := pi_TPPARProd4MatMap(TO_CHAR(pi_OutputMat.POSINVERBUND));
+  EXCEPTION WHEN NO_DATA_FOUND THEN
+    vtPPARProd4Mat := TypTPPar();
+  END;
+  FOR viPPARs IN 1 .. vtPPARProd4Mat.count()
+  LOOP
+    vPPar := vtPPARProd4Mat(viPPARs);
+    -- book FLAGCOMPLETE only in the last round
+    IF (vPPar.Parameter != entPPARPES.PARAMETER_FLAGCOMPLETE
+      OR pi_MatOutputCount >= kmpDDGTOMapCtx.tgMatNew.count()) THEN
+      vTPPar.extend();
+      vTPPar(vTPPar.count()) := vPPar;
+      --gloLogPrj.libDbg('Add ppar for mat '||L_PPar2String(vPPar), LOCATION);
+    END IF;
+  END LOOP;
+
+  FOR viPPARs IN 1.. pi_TPPARProd4All.count()
+  LOOP
+    vPPar := pi_TPPARProd4All(viPPARs);
+    -- book FLAGCOMPLETE only in the last round
+    IF (vPPar.Parameter != entPPARPES.PARAMETER_FLAGCOMPLETE
+      OR pi_MatOutputCount >= kmpDDGTOMapCtx.tgMatNew.count()) THEN
+      vTPPar.extend();
+      vTPPar(vTPPar.count()) := vPPar;
+      --gloLogPrj.libDbg('Add ppar for all '||L_PPar2String(vPPar), LOCATION);
+    END IF;
+  END LOOP;
+
+  --gloLogPrj.libDbg('###################################', LOCATION);
+  --L_PPar2Log(vTPPar, LOCATION);
+  --gloLogPrj.libDbg('###################################', LOCATION);
+
+  po_TPPARProd4Mat := vtPPar;
+END L_collectPPAR4Production;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_collectDefectList4Production
+--
+-- DESCRIPTION: collects all defects for the given mat (ProdReportL22PES)
+--
+-- HISTORY:     tgx 25.09.2013 created
+--              tgx 13.02.2015 refactored
+--
+-- =========================================================================
+PROCEDURE L_collectDefectList4Production(
+  pi_EC                IN     gloDefPrj.typEreigniskontextPrj
+ ,pi_Line              IN     ANLAGE%ROWTYPE
+ ,pi_OutputMat         IN     MAT%ROWTYPE
+ ,pi_MatList4Slit      IN     tabMat.typTabRow
+ ,pi_InputMatDefect_L  IN     gloDefPES.typMatFehler_L
+ ,po_OutputMatDefect_L    OUT gloDefPES.typMatFehler_L
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation:=PACKNAME||'L_collectDefectList4Production';
+  vPPar             TypRPPar;
+  vScrapSlit        BOOLEAN;
+  vAddSlitDefect    BOOLEAN;
+  vDependentCounter NUMBER;
+  vMatDefect        MATFEHLER%ROWTYPE;
+  vMat4Slit         MAT%ROWTYPE;
+BEGIN
+/*
+  IF (gloLog.LogLevel >= gloLog.PRIO_LIB_DEBUG) THEN
+    gloLogPrj.libDbg('*******************vInputMatDefect_L*****************', LOCATION);
+    FOR viDefects IN 1..pi_InputMatDefect_L.count()
+    LOOP
+      gloLogPrj.libDbg(pi_InputMatDefect_L(viDefects).ME_ID||'/'||pi_InputMatDefect_L(viDefects).FEHLERTYP||'/'||pi_InputMatDefect_L(viDefects).KZSPERRT, LOCATION);
+    END LOOP;
+    gloLogPrj.libDbg('************END****vInputMatDefect_L*****************', LOCATION);
+  END IF;
+*/
+  -- defect list splitting for output materials
+  -- vInputMatDefect_L is only filled for the first round
+  po_OutputMatDefect_L := pi_InputMatDefect_L;
+
+  FOR viDefects IN 1..kmpDDGTOMapCtx.tgMatFehler.count()
+  LOOP
+    vDependentCounter := 0;
+    vMatDefect := kmpDDGTOMapCtx.tgMatFehler(viDefects);
+    IF (NVL(vMatDefect.ME_ID, TO_CHAR(pi_OutputMat.POSINVERBUND)) = TO_CHAR(pi_OutputMat.POSINVERBUND)) THEN
+      vMatDefect.ME_ID := NULL;
+      po_OutputMatDefect_L(po_OutputMatDefect_L.count()+1) := vMatDefect;
+    END IF;
+
+    -- add dependent defect for current output
+    IF vgProdCode = gloDefPESL2.PRODREPORTPRODCODE_SLITTING THEN
+      FOR viDepIdx IN 1..pi_MatList4Slit.COUNT()
+      LOOP
+        vMat4Slit := pi_MatList4Slit(viDepIdx);
+        IF vMat4Slit.Scope = gloDefPESL2.PRODREPORTKINDOF_MAIN AND
+           TO_CHAR(vMat4Slit.POSINVERBUND) != TO_CHAR(pi_OutputMat.POSINVERBUND) THEN
+          -- other main found, reset
+          vAddSlitDefect := FALSE;
+          GOTO NEXT_SLIT_ROW;
+        ELSIF vMat4Slit.Scope = gloDefPESL2.PRODREPORTKINDOF_MAIN AND
+              TO_CHAR(vMat4Slit.POSINVERBUND) = TO_CHAR(pi_OutputMat.POSINVERBUND)
+        THEN
+          -- our main found, set the counter
+          vAddSlitDefect := TRUE;
+          GOTO NEXT_SLIT_ROW;
+        END IF;
+
+        IF vMat4Slit.Scope = gloDefPESL2.PRODREPORTKINDOF_DEPENDENT AND vAddSlitDefect THEN
+          -- dependent found for our main
+          -- check if it is not scrap
+          vScrapSlit := FALSE;
+          FOR vIdx IN 1..kmpDDGTOMapCtx.tgPPAR.count()
+          LOOP
+            vPPar := kmpDDGTOMapCtx.tgPPAR(vIdx);
+            -- PPARs for output materials having the special filling in the me_idoutput
+            IF vPPar.ME_IDOUTPUT = -1*viDepIdx
+              AND vPPar.Parameter = entErEignisPESPrj.ATTR_FLAGSCRAP
+              AND vPPar.SValueAct = glo.Flag_Yes
+            THEN
+              vScrapSlit := TRUE;
+              EXIT; -- one is enough
+            END IF;
+          END LOOP;
+
+          IF NOT vScrapSlit THEN
+            vDependentCounter := vDependentCounter + 1;
+            IF vMatDefect.ME_ID = -1*viDepIdx THEN
+                -- defect belongs to this slit
+              vMatDefect.ME_ID := vDependentCounter;
+              po_OutputMatDefect_L(po_OutputMatDefect_L.count()+1) := vMatDefect;
+            END IF;
+          END IF;
+        END IF;
+        <<NEXT_SLIT_ROW>>
+        NULL;
+      END LOOP;
+    END IF;
+  END LOOP;
+
+  /*
+  IF (gloLog.LogLevel >= gloLog.PRIO_LIB_DEBUG) THEN
+    gloLogPrj.libDbg('*******************vOutputMatDefect_L*****************', LOCATION);
+    FOR viDefects IN 1..po_OutputMatDefect_L.count()
+    LOOP
+      gloLogPrj.libDbg(po_OutputMatDefect_L(viDefects).ME_ID||'/'||po_OutputMatDefect_L(viDefects).FEHLERTYP||'/'||po_OutputMatDefect_L(viDefects).KZSPERRT  , LOCATION);
+    END LOOP;
+    gloLogPrj.libDbg('************END****vOutputMatDefect_L*****************', LOCATION);
+  END IF;
+  */
+END L_collectDefectList4Production;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookScrap4Production
+--
+-- DESCRIPTION: books the scrap for the ProdReportL22PES
+--
+-- HISTORY:     tgx 25.09.2013 created
+--              tgx 13.02.2015 refactored
+--
+-- =========================================================================
+PROCEDURE L_bookScrap4Production(
+  pio_EC                IN OUT gloDefPrj.typEreigniskontextPrj
+ ,pi_Line               IN     ANLAGE%ROWTYPE
+ ,pi_OutputMat          IN     MAT%ROWTYPE
+ ,pi_OutputMatNext      IN     MAT%ROWTYPE
+ ,pi_OutputMatPrjRec_L  IN     gloDefPrj.typMatPrjRec_L
+ ,pio_PParCatMask       IN OUT gloDefPPAR.typPParCategoryMask
+ ,pio_PParRefMask       IN OUT gloDefPPAR.typPParReferenceMask
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'L_bookScrap4Production';
+  vMat              MAT%ROWTYPE;
+  vMatPrj           gloDefPrj.typMatPrjRec;
+  vCSrow            MATCOORDSYS4LINE%ROWTYPE;
+  vMatScrap         gloDefPES.typGeometrie;
+  vOutputMatScrap_L gloDefPES.typGeom_L;
+  vtPPAR            TypTPPar:=TypTPPar();
+  vPPar             TypRPPar;
+  vProcessPhase     PPAR.PROCESSPHASE%TYPE;
+BEGIN
+ -- look for the material coordinate system for output scrap
+  vCSrow := kmpProdUtilsPES.getMatCS4Line(
+                        pi_Line      => pi_Line.ANLAGE
+                       ,pi_IOContext => kmpProdUtilsPES.COORDSYS_OUTPUT);
+  pio_EC.MatCoordSysID := vCSrow.CoordSys_ID;
+
+  -- book scrap for output material
+  FOR viMat IN 1..pi_OutputMatPrjRec_L.count()
+  LOOP
+    vOutputMatScrap_L.delete();
+    vMatPrj := pi_OutputMatPrjRec_L(viMat);
+    FOR viMatScraps IN 1..kmpDDGTOMapCtx.tgMatScrap.count()
+    LOOP
+      vMatScrap := kmpDDGTOMapCtx.tgMatScrap(viMatScraps);
+      IF (vMatScrap.ANZ_STUECKE < 0) THEN
+        -- if the order is output, scrap, scrap, output
+        IF (ABS(L_toNumber(vMatScrap.ME_ID)) >= ABS(pi_OutputMat.POSINVERBUND)
+          AND ABS(L_toNumber(vMatScrap.ME_ID)) < ABS(NVL(pi_OutputMatNext.POSINVERBUND, (L_toNumber(vMatScrap.ME_ID)-1))))
+        THEN
+          vOutputMatScrap_L(vOutputMatScrap_L.count()+1) := vMatScrap;
+        ELSIF (vMatScrap.ME_ID IN (vMatPrj.vMat.ERPCHARGENR, vMatPrj.vMat.BEZEICHNUNG, vMatPrj.vMat.ME_ID)) THEN
+          vOutputMatScrap_L(vOutputMatScrap_L.count()+1) := vMatScrap;
+        END IF;
+        IF entRessourcePrj.isClassifiedScrapPieces(vOutputMatScrap_L(vOutputMatScrap_L.count).RES_ID) != glo.Flag_Yes THEN
+          IF vOutputMatScrap_L(vOutputMatScrap_L.count).ANZ_STUECKE = -1 THEN
+            vOutputMatScrap_L(vOutputMatScrap_L.count).ANZ_STUECKE := NULL;
+          END IF;
+        ELSE
+          vOutputMatScrap_L(vOutputMatScrap_L.count).ANZ_STUECKE := ABS(vOutputMatScrap_L(vOutputMatScrap_L.count).ANZ_STUECKE);
+        END IF;
+      END IF;
+    END LOOP;
+    IF (vOutputMatScrap_L.count() > 0) THEN
+      --gloDefPES.traceTypGeometrie(vOutputMatScrap_L, LOCATION, gloDefPES.TYPGEOMETRIE_SCRAP);
+      vTPPAR.DELETE();
+      --get scrap parameter;
+      FOR viPPARs IN 1..kmpDDGTOMapCtx.tgPPAR.count()
+      LOOP
+        vPPar := kmpDDGTOMapCtx.tgPPAR(viPPARs);
+        -- replace '|' and all after
+        vProcessPhase := REGEXP_REPLACE(vPPar.ProcessPhase, '\|.*', '');
+        --gloLogPrj.libDbg('processphase:'||vPPar.ProcessPhase, LOCATION);
+
+        -- inspect only treatment and slitting
+        IF NVL(vProcessPhase, '#')  = entPPARPES.PROCESSPHASE_SCRAPING AND vPPar.ME_IDINPUT IS NULL
+        THEN
+          vtPPAR.extend();
+          vtPPAR(vtPPAR.count()) := vPPar;
+        END IF;
+      END LOOP;
+      kmpProdFlowPESPrj.bookScrap( pi_Anlage        =>  pi_Line
+                                  ,pio_MatPrjRec    =>  vMatPrj
+                                  ,pio_EK           =>  pio_EC
+                                  ,pio_PParCatMask  =>  pio_PParCatMask
+                                  ,pio_PParRefMask  =>  pio_PParRefMask
+                                  ,pio_TPPar        =>  vtPPAR
+                                  ,pio_Scrap_L      =>  vOutputMatScrap_L);
+    END IF;
+  END LOOP;
+END L_bookScrap4Production;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_setEventContext4Production
+--
+-- DESCRIPTION: sets the event context parameters for the ProdReportL22PES
+--
+-- HISTORY:     tgx 25.09.2013 created
+--              tgx 13.02.2015 refactored
+--
+-- =========================================================================
+PROCEDURE L_setEventContext4Production(
+  pio_EC            IN OUT gloDefPrj.typEreigniskontextPrj
+ ,pi_Line           IN     ANLAGE%ROWTYPE
+ ,pi_FirstInputMat  IN     MAT%ROWTYPE
+ ,pi_MatOutputCount IN     NUMBER
+ ,pi_OutputMat      IN     MAT%ROWTYPE
+ ,pi_TPPar          IN     TypTPPar
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'L_setEventContext4Production';
+  vCSrow          MATCOORDSYS4LINE%ROWTYPE;
+  vOutputPOid     FAU.FA_NR%TYPE;
+  vProdDuration   NUMBER;
+  vrPPar            typRPPar;
+BEGIN
+  IF kmpDDGTOMapCtx.tgMatNew.count() > 0
+  AND pi_MatOutputCount <= kmpDDGTOMapCtx.tgMatNew.count() THEN
+    -- fill the event context
+    vOutputPOid := L_getPPAR('ORDERID', pi_TPPar).SVALUEACT;
+    IF vOutputPOid IS NOT NULL THEN
+      pio_EC.FA_NR := vOutputPOid;
+      pio_EC.AG_ID := entPOLPoStep.getFirstAG( vOutputPOid );
+    ELSE
+      pio_EC.FA_NR := pi_FirstInputMat.FA_NR;
+      pio_EC.AG_ID := pi_FirstInputMat.AG_ID;
+    END IF;
+
+    pio_EC.MatBezeichnungOutput  := pi_OutputMat.Bezeichnung;
+    pio_EC.ME_IDOutput           := pi_OutputMat.ME_ID;
+
+    -- DTBEGINN/ENDE
+    pio_EC.DTBeginn := L_getPPAR('DTBEGIN', pi_TPPar).DVALUEACT;
+    pio_EC.DTEnde   := L_getPPAR('DTEND', pi_TPPar).DVALUEACT;
+    vProdDuration:= L_getPPAR('DURATION', pi_TPPar).VALUEACT;
+    IF (pio_EC.DTBeginn IS NULL) THEN
+      pio_EC.DTBeginn := pio_EC.DTEnde - (1/(24*60))*vProdDuration;
+    END IF;
+    IF (pio_EC.DTEnde IS NULL) THEN
+      pio_EC.DTEnde   := pio_EC.DTBeginn + (1/(24*60))*vProdDuration;
+    END IF;
+
+    -- PBT_PSIMETALSPES-5128: if no ProdStart / ProdEnde / ProdDuration is set
+    -- in ProdReport message then just DTENDE should be set here.
+    -- This allows PJ to select charging time as DTBEGINN later.
+    IF (pio_EC.DTENDE IS NULL) THEN
+      pio_EC.DTENDE := NVL(kmpDDGTOMapCtx.vgEventContext.DtEnde, SYSDATE);
+    END IF;
+
+  END IF;
+
+  vrPPar := L_getPPAr(entPParPes.PARAMETER_FLAGRESTDISPLACE, pi_TPPar);
+  IF (NVL(vrPPar.SVALUEACT, glo.Flag_NO) = glo.FLAG_YES) THEN
+    pio_EC.FlagRestDisplace := TRUE;
+  END IF;
+
+  -- reset FlagOutputIsScrap
+  pio_EC.FlagOutputIsScrap := NULL;
+
+  -- reset the mat base types
+  pio_EC.MatBaseTypInput  := NULL;
+  pio_EC.MatBaseTypOutput := NULL;
+
+  pio_EC.FlagUseWindingSense := NULL;
+
+END L_setEventContext4Production;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_setEventDateFromDTBEGIN
+--
+-- DESCRIPTION: Sets the event context begin and end dates for the
+--              ProdReportL22PES message.
+--
+-- HISTORY:     NL  2016.03.17 created
+--
+-- =========================================================================
+PROCEDURE L_setEventDateFromDTBEGIN(
+  pio_EC     IN OUT NOCOPY gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'L_setEventDateFromDTStart';
+BEGIN
+  FOR viPPAR IN 1..kmpDDGTOMapCtx.tgPPAR.count()
+  LOOP
+    IF kmpDDGTOMapCtx.tgPPAR(viPPAR).PARAMETER = 'DTBEGIN' THEN
+      pio_EC.DTBeginn := kmpDDGTOMapCtx.tgPPAR(viPPAR).DVALUEACT;
+      pio_EC.DTEnde   := pio_EC.DTBeginn;
+      RETURN;
+    END IF;
+  END LOOP;
+END L_setEventDateFromDTBEGIN;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_setOrReplacePPAR
+--
+-- DESCRIPTION: Adds PPAR to the list, if exists - replace the value.
+--
+--  Adds PPAR to the list, if exists - replace the value
+--
+-- PRECONDITION:
+--
+-- SEE:
+--
+-- HISTORY:     nr 19-07-2016 created
+--
+-- @param pio_tPPAR     PPAR list
+-- @param pi_Parameter  Parameter name
+-- @param pi_ValueNum   Numeric value
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE L_setOrReplacePPAR (
+  pio_tPPAR       IN OUT  NOCOPY TypTPPar,
+  pi_Parameter    IN             PPAR.PARAMETER%TYPE,
+  pi_ValueNum     IN             NUMBER)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_setOrReplacePPAR';
+  vFound    BOOLEAN := FALSE;
+  vPPar     TypRPPar;
+BEGIN
+  gloLogPrj.traceIn('PParCount/Parameter/Value: '||pio_tPPAR.COUNT||'/'||pi_Parameter||'/'||pi_ValueNum, LOCATION);
+
+  FOR viParIdx IN 1..pio_tPPAR.COUNT LOOP
+    IF ( (pio_tPPAR(viParIdx).Parameter = pi_Parameter) AND
+         (pio_tPPAR(viParIdx).ME_IDINPUT IS NULL) ) THEN
+      gloLogPrj.dbg('Replace param:'||pi_Parameter, LOCATION);
+      vFound := TRUE;
+      pio_tPPAR(viParIdx).ValueAct := pi_ValueNum;
+    END IF;
+  END LOOP;
+
+  IF NOT vFound THEN
+    -- add new parameter
+    gloLogPrj.dbg('Add param:'||pi_Parameter, LOCATION);
+    vPPar := TypRPPar();
+    vPPar.Parameter := pi_Parameter;
+    vPPar.ValueType := gloDefPPar.VALUETYPE_NUM;
+    vPPar.ValueAct := pi_ValueNum;
+    pio_tPPAR.EXTEND;
+    pio_tPPAR(pio_tPPAR.COUNT) := vPPar;
+  END IF;
+
+  gloLogPrj.traceOut('', LOCATION);
+END;
+
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sumCoilPartsGeom
+--
+-- DESCRIPTION: Collects coil parts geometry into output material params
+--
+--  Collection rules:
+--    Length    - sum()
+--    Weight    - sum()
+--    Width     - max()
+--    Thickness - max()
+--
+-- PRECONDITION:
+--
+-- SEE:
+--
+-- HISTORY:     nr 19-07-2016 created
+--
+-- @param pi_DefectList   List of ouput defects with coil parts
+-- @param pio_tPPAR       List of PPARs for output mat
+
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE L_sumCoilPartsGeom (
+  pi_DefectList   IN      gloDefPES.typMatFehler_L,
+  pio_tPPAR       IN OUT  NOCOPY TypTPPar)
+IS
+  LOCATION    CONSTANT gloLog.typLocation := PACKNAME||'L_sumCoilPartsGeom';
+  vLength     MATFEHLER.XPOSVON%TYPE := 0;
+  vWeight     MATFEHLER.SEGMENTWEIGHT%TYPE := 0;
+  vWidth      MATFEHLER.YPOSVON%TYPE := 0;
+  vThickness  MATFEHLER.SEGMENTTHICKNESS%TYPE := 0;
+  vPPar       TypRPPar;
+  vLengthFound BOOLEAN := FALSE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  -- if we have coilparts - fill geometry params for output mat
+  FOR viDefIdx IN 1..pi_DefectList.count()
+  LOOP
+    gloLogPrj.dbg('Defect code: '||pi_DefectList(viDefIdx).Fehlertyp, LOCATION);
+    gloLogPrj.dbg('ME_ID: '||pi_DefectList(viDefIdx).ME_ID, LOCATION);
+    IF entMatFehlerPES.isCoilPartDefect(pi_DefectList(viDefIdx)) THEN
+      -- length of output mat = sum of all coil part lengthes
+      vLength := vLength + (pi_DefectList(viDefIdx).XPosBis - pi_DefectList(viDefIdx).XPosVon);
+      -- weight of output mat = sum of all coil part weights
+      vWeight := vWeight + pi_DefectList(viDefIdx).SegmentWeight;
+      -- width of output mat = max of all coil part widths
+      vWidth := GREATEST(vWidth, pi_DefectList(viDefIdx).YPosBis - pi_DefectList(viDefIdx).YPosVon);
+      -- thickness of output mat = max of all coil part thicknesses
+      vThickness := GREATEST(vThickness, pi_DefectList(viDefIdx).SegmentThickness);
+    END IF;
+  END LOOP;
+
+  gloLogPrj.dbg('Coil parts geom L/W/Wi/Th:'||vLength||'/'||vWeight||'/'||vWidth||'/'||vThickness, LOCATION);
+
+  IF vLength != 0 THEN
+    L_setOrReplacePPAR(pio_tPPAR, entPParPES.PARAMETER_LENGTH,    vLength);
+  END IF;
+  IF vWeight != 0 THEN
+    L_setOrReplacePPAR(pio_tPPAR, entPParPES.PARAMETER_WEIGHT,    vWeight);
+  END IF;
+  IF vWidth != 0 THEN
+    L_setOrReplacePPAR(pio_tPPAR, entPParPES.PARAMETER_WIDTH,     vWidth);
+  END IF;
+  IF vThickness != 0 THEN
+    L_setOrReplacePPAR(pio_tPPAR, entPParPES.PARAMETER_THICKNESS, vThickness);
+  END IF;
+
+  gloLogPrj.traceOut('', LOCATION);
+END;
+
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_checkFlagOutputIsScrap
+--
+-- DESCRIPTION: Checks if FlagOutputIsScrap is set to Y for any child. If yes, just one child is allowed..
+--
+--
+--
+-- PRECONDITION:
+--
+-- SEE:
+--
+-- HISTORY:     sjabin 08-14-2019 created
+--
+--
+-- ===========================================================================
+PROCEDURE L_checkFlagOutputIsScrap
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_checkFlagOutputIsScrap';
+  vPPar typRPPar;
+BEGIN
+  FOR viPPARs IN 1..kmpDDGTOMapCtx.tgPPAR.count()
+  LOOP
+    vPPar := kmpDDGTOMapCtx.tgPPAR(viPPARs);
+    IF vPPar.Parameter = entPParPES.PARAMETER_FLAGOUTPUTISSCRAP
+    AND vPPar.SVALUEACT = glo.Flag_Yes
+    AND kmpDDGTOMapCtx.tgMatNew.Count > 1
+    THEN
+      gloErr4PES.raiseNoPRMultChildAndOutpIsSc;
+    END IF;
+  END LOOP;
+END;
+
+
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookProdReportL22PES
+--
+-- DESCRIPTION: handle "production of material"
+--
+--              analyse the GTO mapping objects and book production
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 15.03.2012 created (see old source in dlgMatTrackingPESPrj)
+--              nr  31.10.2014 changes
+--              tgx 13.02.2015 refactored
+--
+-- =========================================================================
+PROCEDURE L_bookProdReportL22PES (
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION  CONSTANT            gloLog.typLocation := PACKNAME||'L_bookProdReportL22PES';
+  vEC                           gloDefPrj.typEreigniskontextPrj;
+  vPParCatMask                  gloDefPPAR.typPParCategoryMask;
+  vPParRefMask                  gloDefPPAR.typPParReferenceMask;
+  vTPPar                        TypTPPar:=TypTPPar();
+  vInputMat                     gloDefPrj.typMatPrjRec;
+  vInputMatDefect_L             gloDefPES.typMatFehler_L;
+  vOutputMat                    MAT%ROWTYPE;
+  vOutputMatNext                MAT%ROWTYPE;
+  vOutputMatPrjRec_L            gloDefPrj.typMatPrjRec_L;
+  vOutputMatDefect_L            gloDefPES.typMatFehler_L;
+  vLine                         ANLAGE%ROWTYPE;
+  vFirstInputMat                MAT%ROWTYPE;
+  vME_IDList                    gloDefPES.typME_ID_L;
+  vMatCounter                   INTEGER := 0;
+  vMatOutputCount               NUMBER := 0;
+  vMatScrap_L                   gloDefPES.typGeom_L;
+  vInputMatScrap_L              gloDefPES.typGeom_L;
+  vMatFound                     BOOLEAN;
+  vIdx                          INTEGER;
+  vtPPARProd4All                TypTPPar := TypTPPar();
+  vtPPARProd4MatMap             TYPTPPARMAP;
+  vTlgInfo                      gloTlg.typTlgInfo := gloTlg.getTlgInfo;
+  vCorrectedMatList4Slit        tabMat.typTabRow;
+  vFlagBook2Scrap               BOOLEAN := FALSE;
+  vPParCatMask4Scrap            gloDefPPAR.typPParCategoryMask;
+  vPParRefMask4Scrap            gloDefPPAR.typPParReferenceMask;
+  vTPPar4Scrap                  TypTPPar:=TypTPPar();
+  vScrap4Scrap                  gloDefPES.typGeometrie;
+  vLocation                     gloDefPES.typLagerort;
+BEGIN
+  gloLogPrj.trace('Count Mat: '||kmpDDGTOMapCtx.tgMat.count(), LOCATION);
+  gloLogPrj.trace('Count MatInput: '||kmpDDGTOMapCtx.tgME_ID.count(), LOCATION);
+  gloLogPrj.trace('Count MatOut: '||kmpDDGTOMapCtx.tgMatNew.count(), LOCATION);
+  gloLogPrj.trace('Count MatScrap: '||kmpDDGTOMapCtx.tgMatScrap.count(), LOCATION);
+  gloLogPrj.trace('Count MatSample: '||kmpDDGTOMapCtx.tgSamp_Mat.count(), LOCATION);
+  gloLogPrj.trace('Prod code: '||vgProdCode, LOCATION);
+
+  --gloDefPES.traceTypGeometrie(kmpDDGTOMapCtx.tgMatScrap, LOCATION, gloDefPES.TYPGEOMETRIE_SCRAP);
+
+  -- nothing to book :1
+  vIdx := kmpDDGTOMapCtx.chkME_Id(gloDD.CHECK_ONE_OR_MULTIPLE);
+
+  -- material kind    usage     mapped
+  --   all            all       tgMat       ME_ID, BEZEICHNUNG, POSINVERBUND=X|-X, SCOPE=usage
+  -- material kind    usage     mapped      PPAR
+  --   input          OUTPUT    tgME_ID     ME_IDINPUT-PROCESSPHASE(entPPARPES.PROCESSPHASE_TREATING)|1..n
+  --   input          SAMPLE    tgSamp_Mat  ME_IDINPUT-PROCESSPHASE(entPPARPES.PROCESSPHASE_SAMPLING)|1..n
+  --   input          SCRAP     tgMatScrap  ME_IDINPUT-PROCESSPHASE(entPPARPes.PROCESSPHASE_SCRAPING)|1..n
+  --   output         MAIN      tgMatNew    ME_IDOUTPUT|-(1..n)-PROCESSPHASE(entPPARPES.PROCESSPHASE_TREATING)|1..n
+  --   output         SCRAP     tgMatScrap  ME_IDOUTPUT|-(1..n)-PROCESSPHASE(entPPARPES.PROCESSPHASE_SCRAPING)|1..n
+  --   output         AUX       tgMatScrap  ME_IDOUTPUT|-(1..n)-PROCESSPHASE(entPPARPES.PROCESSPHASE_SCRAPING)|1..n
+  --   output         DEPENDENT tgMatNew    ME_IDOUTPUT|-(1..n)-PROCESSPHASE(entPPARPES.PROCESSPHASE_SLITTING)|1..n
+
+  L_setEventContext(vEC);
+
+  L_setEventDateFromDTBEGIN(vEC);
+
+  L_checkFlagOutputIsScrap;
+
+  vLine := kmpDDGTOMapCtx.tgAnlage(1);
+
+  -- Get input mats, remove duplicate entries
+  vME_IDList := L_getInputMeIds4Production();
+
+  tabmat.sel(vME_IDList(1), vFirstInputMat);
+
+  kmpGArbPESL2.handleSpontaneousRework(pio_Mat           => vFirstInputMat
+                                      ,pio_EC            => vEC
+                                      ,pi_InputMatIdList => vME_IDList
+                                      ,pi_Line           => vLine
+                                      ,pi_Tlg            => pi_TlgType);
+
+  vEC.FA_NR := vFirstInputMat.FA_NR;
+  vEC.AG_ID := vFirstInputMat.AG_ID;
+
+  -- set the attributes
+  vTlgInfo.attr1 := 'Number of output mats: ' ||kmpDDGTOMapCtx.tgMatNew.count();
+  vTlgInfo.attr2 := 'Local id: ' || vFirstInputMat.BEZEICHNUNG;
+  GloTlg.setTlgInfo( vTlgInfo );
+
+  L_prepareBookProduction(
+          pi_EC               => vEC
+         ,pi_ME_IDList        => vME_IDList
+         ,po_InputMatDefect_L => vInputMatDefect_L
+         ,po_InputMatScrap_L  => vInputMatScrap_L
+         ,po_Mat4Slit_L       => vCorrectedMatList4Slit
+         ,po_TPPARProd4All    => vtPPARProd4All
+         ,po_TPPARProd4MatMap => vtPPARProd4MatMap
+   );
+
+  FOR viMat IN 1..vME_IDList.COUNT
+  LOOP
+    L_prepOutputScrapWithScrapCode(vME_IDList(viMat), vtPPARProd4All, vtPPARProd4MatMap, vEC);
+  END LOOP;
+
+  --gloDefPES.traceTypGeometrie(vInputMatScrap_L, LOCATION, gloDefPES.TYPGEOMETRIE_SCRAP);
+
+  -- In case of producing several output material units from the same input material unit(s)
+  -- use the groupID to avoid lots of INLINE TAGs.
+  -- At the moment this is only done for normal production.
+  -- !! Slitting needs a different handling for multiple slit arms !!
+  IF  kmpDDGTOMapCtx.tgMatNew.count() > 1
+  AND vgProdCode = gloDefPESL2.PRODREPORTPRODCODE_NORMAL THEN
+    vEC.FlagBookMultipleChildren := glo.Flag_Yes;
+    vEC.ChildrenCount := kmpDDGTOMapCtx.tgMatNew.count();
+  END IF;
+
+  -- book the production
+  vMatOutputCount := 0;
+  WHILE (vMatOutputCount <= kmpDDGTOMapCtx.tgMatNew.count())
+  LOOP
+    vMatOutputCount := vMatOutputCount + 1;
+
+    IF vEC.FlagBookMultipleChildren = glo.Flag_Yes THEN
+      vEC.ChildrenNr := vMatOutputCount;
+      gloLogPrj.libDbg('PosInGroup <'||vEC.PosInGroup||'>', LOCATION);
+    END IF;
+
+    -- book input scrap only once
+    IF (vMatOutputCount > 1) THEN
+      vInputMatScrap_L.delete();
+      vInputMatDefect_L.delete();
+    END IF;
+
+    -- we are at the end --> the job is done
+    IF vMatOutputCount > kmpDDGTOMapCtx.tgMatNew.count()
+    AND kmpDDGTOMapCtx.tgMatNew.count() > 0 THEN
+      EXIT;
+    END IF;
+
+    gloLogPrj.traceIn('Start of prod for '||vMatOutputCount||'. mat.', LOCATION);
+    -- set the next output mat from list of mats to process
+    IF kmpDDGTOMapCtx.tgMatNew.count() > 0 THEN
+      vOutputMat := kmpDDGTOMapCtx.tgMatNew(vMatOutputCount);
+      gloLogPrj.libDbg('Output mat ME_ID/POSINVERBUND: '||vOutputMat.ME_ID||'/'||vOutputMat.POSINVERBUND, LOCATION);
+      -- check the next following one
+      IF (kmpDDGTOMapCtx.tgMatNew.count() >= vMatOutputCount+1) THEN
+        vOutputMatNext := kmpDDGTOMapCtx.tgMatNew(vMatOutputCount+1);
+      ELSE
+        vOutputMatNext := NULL;
+      END IF;
+    END IF;
+
+    -- input PPARs have filled ME_IDINPUT
+    -- output PPARs have filled ME_IDOUTPUT with minus output material counter (tgMatNew)
+    L_collectPPAR4Production(
+        pi_MatOutputCount   => vMatOutputCount
+       ,pi_OutputMat        => vOutputMat
+       ,pi_TPPARProd4All    => vtPPARProd4All
+       ,pi_TPPARProd4MatMap => vtPPARProd4MatMap
+       ,po_TPPARProd4Mat    => vTPPar
+       );
+
+    -- get location of output mat
+    vLocation := L_getLocationFromPPar(vTPPar);
+
+    -- set values by using the actual collected PPAR's
+    L_setEventContext4Production(
+        pio_EC            => vEC
+       ,pi_Line           => vLine
+       ,pi_FirstInputMat  => vFirstInputMat
+       ,pi_MatOutputCount => vMatOutputCount
+       ,pi_OutputMat      => vOutputMat
+       ,pi_TPPar          => vTPPar );
+
+    -- collect defect lists for input and output
+    L_collectDefectList4Production(
+        pi_EC                 => vEC
+       ,pi_Line               => vLine
+       ,pi_OutputMat          => vOutputMat
+       ,pi_MatList4Slit       => vCorrectedMatList4Slit
+       ,pi_InputMatDefect_L   => vInputMatDefect_L
+       ,po_OutputMatDefect_L  => vOutputMatDefect_L
+       );
+
+    IF gloParameterPRJ.getHandleJoinedCoils = glo.FLAG_YES THEN
+      L_sumCoilPartsGeom(vOutputMatDefect_L, vTPPar);
+    END IF;
+
+    -- generate slitpattern if necessary
+    IF vgProdCode = gloDefPESL2.PRODREPORTPRODCODE_SLITTING THEN
+      L_genSlitPattern(
+        pi_FirstInputMat => vFirstInputMat,
+        pi_CurrentMain   => vOutputMat,
+        pi_MatList       => vCorrectedMatList4Slit,
+        pi_TPPar         => kmpDDGTOMapCtx.tgPPAR,
+        pi_EC            => vEC,
+        po_SlitPatternId => vEC.SlitPatternID);
+    END IF;
+
+    -- do the job
+    -- usual production
+    kmpProdFlowPESPrj.bookProduction(
+                               pi_MEIDList              =>  vME_IDList
+                              ,pio_EK                   =>  vEC
+                              ,pio_PParCatMask          =>  vPParCatMask
+                              ,pio_PParRefMask          =>  vPParRefMask
+                              ,pio_TPPar                =>  vTPPar
+                              ,pi_MatFehler_L           =>  vOutputMatDefect_L
+                              ,pi_Scrap_L               =>  vInputMatScrap_L
+                              ,pi_LO                    =>  vLocation
+                              ,po_MatOutputPrjRec_L     =>  vOutputMatPrjRec_L
+                             );
+
+    IF vgProdCode = gloDefPESL2.PRODREPORTPRODCODE_SLITTING THEN
+      -- clear the EC for next cycle step
+      vEC.SlitPatternID := NULL;
+    END IF;
+
+    -- book the output material scrap
+    L_bookScrap4Production(
+        pio_EC                => vEC
+       ,pi_Line               => vLine
+       ,pi_OutputMat          => vOutputMat
+       ,pi_OutputMatNext      => vOutputMatNext
+       ,pi_OutputMatPrjRec_L  => vOutputMatPrjRec_L
+       ,pio_PParCatMask       => vPParCatMask
+       ,pio_PParRefMask       => vPParRefMask
+       );
+
+    -- check if the produced material should be immediately scrapped
+    vFlagBook2Scrap := glo.TO_BOOLEAN(NVL(L_getPPar(entPPARPES.PARAMETER_BOOK2SCRAP).SVALUEACT,'N'));
+    IF vgProdCode = gloDefPESL2.PRODREPORTPRODCODE_NORMAL AND vFlagBook2Scrap THEN
+
+      vScrap4Scrap.RES_ID := SUBSTR(L_getPPar(entPPARPES.PARAMETER_SCRAPCODE).SVALUEACT, 1, 40);
+      --vEC.FlagOutputIsScrap := TRUE;
+
+      kmpProdFlowPESPrj.bookMat2Scrap(
+        pi_Anlage            => vLine
+       ,pio_MatPrjRec        => vOutputMatPrjRec_L(1)
+       ,pio_EK               => vEC
+       ,pio_PParCatMask      => vPParCatMask4Scrap
+       ,pio_PParRefMask      => vPParRefMask4Scrap
+       ,pio_TPPar            => vTPPar4Scrap
+       ,pio_Scrap            => vScrap4Scrap
+      );
+    END IF;
+
+    gloLogPrj.traceOut('End of prod for '||vMatOutputCount||'. mat '||
+                          vOutputMat.ME_ID||'/'||vOutputMat.Bezeichnung||'.', LOCATION);
+  END LOOP;
+
+END L_bookProdReportL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookMatPackPacking
+--
+-- DESCRIPTION: handle Tlg "ProdReportL22PES" with  productioncode PACKING
+--
+-- HISTORY:     mrohde 14.11.2014 created
+--
+-- =========================================================================
+PROCEDURE L_bookMatPackPacking(
+  pio_MatPackId  IN OUT  MAT.ME_ID%TYPE,
+  pio_Mat_L      IN OUT  gloDefPES.typME_ID_L,
+  pio_EC         IN OUT  gloDefPrj.typEreigniskontextPrj,
+  pi_Line        IN      ANLAGE%ROWTYPE,
+  pio_TPPar      IN OUT  TypTPPar
+)
+IS
+  LOCATION         CONSTANT gloLog.typLocation := PACKNAME||'L_bookMatPackPacking';
+  vBundleId        MAT.ME_ID%TYPE;
+  vBundle          MAT%ROWTYPE;
+  vLine            ANLAGE%ROWTYPE;
+  vInLine          FELD.FELDBEZ%TYPE;
+  vi               INTEGER;
+  vEC              gloDefPrj.typEreigniskontextPrj;
+  vPPar            TypRPPar;
+  vMatInBundle_L   gloDefPES.TypMat_L;
+  vLogText         gloLog.typText;
+  vBundleComplete  VARCHAR2(1);
+  vOrigPPARList    TypTPPar := pio_TPPar;
+  vPackSinglePiece BOOLEAN := TRUE;
+  vScrap_L         gloDefPES.typGeom_L;
+BEGIN
+  gloLogPrj.traceIn('Mat/Bundle: <'||pio_MatPackId||'>', LOCATION);
+
+  vBundleId := pio_MatPackId;
+  IF vBundleId IS NOT NULL THEN
+    -- output material is known
+    tabMat.sel (vBundleId, vBundle);
+  ELSE
+    vBundle.BEZEICHNUNG := L_getPPAR(entPParPES.PARAMETER_LOCALID, pio_TPPar).SVALUEACT;
+    gloLogPrj.info ('LocalId of new bundle: ' || vBundle.BEZEICHNUNG, LOCATION);
+  END IF;
+
+  vLine := pi_Line;
+  vEC   := pio_EC;
+
+  vMatInBundle_L.DELETE;
+  FOR vi IN 1..pio_Mat_L.COUNT
+  LOOP
+    tabMat.sel(pio_Mat_L(vi), vMatInBundle_L(vi) );
+  END LOOP;
+
+  IF pio_Mat_L.COUNT > 0 THEN
+    gloLogPrj.info ('MatInBundle_L(1):  ' || vMatInBundle_L(1).ME_ID, LOCATION);
+    IF vBundleId IS NULL THEN
+      -- create a bundle as MatPack
+      -- take FA_NR/AG_ID from first Input Material
+      vEC.FA_NR := vMatInBundle_L(1).FA_NR;
+      vEC.AG_ID := vMatInBundle_L(1).AG_ID;
+      -- vEC.MatBezeichnungOutput := NVL(vEC.MatBezeichnungOutput, vBundle.BEZEICHNUNG);
+
+      kmpPACKPES.createMatPack (
+                  pio_MatPack    => vBundle,
+                  pio_Mat_L      => vMatInBundle_L,
+                  pio_EK         => vEC,
+                  pi_Line        => vLine,
+                  pio_TPPar      => vOrigPPARList
+              );
+
+      vBundleId := vBundle.ME_ID;
+    ELSIF (entMatPES.isBundle(vBundle)
+      AND (vBundle.ME_ID != vMatInBundle_L(1).ME_ID OR vMatInBundle_L.count() > 1)) THEN
+      -- check not yet finished, that means bundle is still in line
+      kmpCheckPES.checkMatInAnlage(vBundle, vLine);
+
+      -- if possible take FA_NR/AG_ID from Bundle itself
+      -- otherwise take it from first Input Material
+      vEC.FA_NR := NVL(vBundle.FA_NR, vMatInBundle_L(1).FA_NR);
+      vEC.AG_ID := NVL(vBundle.AG_ID,vMatInBundle_L(1).AG_ID);
+      kmpPACKPES.addMatToMatPack (
+                 pio_MatPack    => vBundle,
+                 pio_MatToAdd_L => vMatInBundle_L,
+                 pio_EK         => vEC,
+                 pi_Line        => vLine,
+                 pio_TPPar      => vOrigPPARList
+             );
+    ELSIF (vBundle.ME_ID = vMatInBundle_L(1).ME_ID AND vMatInBundle_L.count() = 1) THEN
+      vLogText := 'BundleId is not a bundle => pack a single piece';
+      gloLogPrj.info(  vLogText , LOCATION );
+      vPackSinglePiece := TRUE;
+    ELSE
+      -- Operation is not supported ?
+      -- better material must be a bundle
+      --- -> assuming the first message contained the wrong bundle id
+      kmpCheckPES.checkMatIsABundle(vBundle);
+    END IF;
+  END IF;
+
+  -- get the right PO step
+  vEC := pio_EC;
+  vEC.MatBezeichnungOutput := NULL;
+
+  --- BundleComplete -> find the right PO step
+  vBundleComplete := L_getPPAR(entPParPES.PARAMETER_BUNDLECOMPLETE, pio_TPPar).SVALUEACT;
+  IF (vBundleComplete = glo.getFLAG_YES) THEN
+    -- check the bundle in case of vMatInBundle_L.count() = 0
+    kmpCheckPES.checkMatIsABundle(vBundle);
+
+    IF vBundle.BundleType = entMat.BUNDLETYPE_SSB THEN
+      -- reference to FAG from bundle
+      vEC.FA_NR := vBundle.FA_NR;
+      vEC.AG_ID := vBundle.AG_ID;
+    ELSE
+      -- reference to FAG from first material in bundle
+      SELECT FA_NR, AG_ID INTO vEC.FA_NR, vEC.AG_ID
+        FROM MAT
+       WHERE ME_IDVerbund  = vBundleId
+         AND ROWNUM <= 1;
+    END IF;
+  END IF;
+
+  -- book the treatment
+  IF (vBundleComplete = glo.getFLAG_YES OR vPackSinglePiece) THEN
+    L_removePPARString (
+      pio_TPPar    => pio_TPPar
+     ,pi_Parameter => entPParPES.PARAMETER_LOCALID
+    );
+
+    -- extend bundle geometry (Gross) parameter to have them correctly saved in MAT columns
+    FOR viIdx IN 1..pio_TPPar.count()
+    LOOP
+      IF (pio_TPPar(viIdx).Parameter = entPPARPES.PARAMETER_GROSSWEIGHT) THEN
+        pio_TPPar(viIdx).DDObjNameTar := 'MAT';
+        pio_TPPar(viIdx).DDAttrNameTar := 'GEWBRUTTO';
+      END IF;
+
+      IF (pio_TPPar(viIdx).Parameter = entPPARPES.PARAMETER_GROSSHEIGHT) THEN
+        pio_TPPar(viIdx).DDObjNameTar := 'MAT';
+        pio_TPPar(viIdx).DDAttrNameTar := 'HEIGHTGROSS';
+      END IF;
+
+      IF (pio_TPPar(viIdx).Parameter = entPPARPES.PARAMETER_GROSSLENGTH) THEN
+        pio_TPPar(viIdx).DDObjNameTar := 'MAT';
+        pio_TPPar(viIdx).DDAttrNameTar := 'LENGTHGROSS';
+      END IF;
+
+      IF (pio_TPPar(viIdx).Parameter = entPPARPES.PARAMETER_GROSSWIDTH) THEN
+        pio_TPPar(viIdx).DDObjNameTar := 'MAT';
+        pio_TPPar(viIdx).DDAttrNameTar := 'WIDTHGROSS';
+      END IF;
+    END LOOP;
+
+    -- prepare the possible list of AUX materials
+    FOR viIdx IN 1..kmpDDGTOMapCtx.tgMatScrap.COUNT
+    LOOP
+      IF kmpDDGTOMapCtx.tgMatScrap(viIdx).StockActiontype IS NOT NULL THEN
+        vScrap_L(vScrap_L.COUNT+1) := kmpDDGTOMapCtx.tgMatScrap(viIdx);
+        vScrap_L(vScrap_L.COUNT).ME_ID := NULL;
+        vScrap_L(vScrap_L.COUNT).Anz_Stuecke := NULL;
+      END IF;
+    END LOOP;
+
+    kmpPACKPES.finishMatPack (
+                  pio_MatPack => vBundle,
+                  pio_EK      => vEC,
+                  pio_TPPar   => pio_TPPar,
+                  pi_Line     => vLine,
+                  pi_Scrap_L  => vScrap_L
+                );
+  END IF;
+
+  pio_MatPackId := vBundle.ME_ID;
+  gloLogPrj.traceOut('MatPack/Bundle: <'||vBundle.ME_ID||'/'||vBundle.BEZEICHNUNG||'>', LOCATION);
+END L_bookMatPackPacking;
+
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookMatPackUnpacking
+--
+-- DESCRIPTION: handle Tlg "ProdReportL22PES" with  productioncode UNPACKING
+--
+-- HISTORY:     mrohde 14.11.2014 created
+--
+-- =========================================================================
+PROCEDURE L_bookMatPackUnpacking(
+  pio_MatPack    IN OUT  NOCOPY MAT%ROWTYPE,
+  pio_Mat_L      IN OUT  NOCOPY gloDefPES.typME_ID_L,  -- not used, always empty
+  pio_EC         IN OUT  NOCOPY gloDefPrj.typEreigniskontextPrj,
+  pi_Line        IN      ANLAGE%ROWTYPE,
+  pio_TPPar      IN OUT  NOCOPY TypTPPar
+)
+IS
+  LOCATION         CONSTANT gloLog.typLocation := PACKNAME||'L_bookMatPackUnpacking';
+  tParamts          gloTxt.TypTextTab;
+BEGIN
+  gloLogPrj.traceIn('MatPack: <'||pio_MatPack.ME_ID||'/'||pio_MatPack.BEZEICHNUNG||'>', LOCATION);
+
+  -- remove LOCALID from PPAR
+  tParamts(tParamts.count()+1) := entPParPES.PARAMETER_LOCALID;
+
+  tParamts(tParamts.count()+1) := entPParPES.PARAMETER_BUNDLECOMPLETE;
+
+  tParamts(tParamts.count()+1) := entPParPES.PARAMETER_FLAGCOMPLETE;
+
+  L_removePPARStrings(pio_TPPar     => pio_TPPar,
+                      pi_tParameter => tParamts);
+
+  -- book the treatment unpacking
+  kmpPackPES.unpackMatPack(
+              pio_MatPack  => pio_MatPack,
+              pio_EK       => pio_EC,
+              pio_TPPar    => pio_TPPar,
+              pi_Line      => pi_Line);
+  gloLogPrj.traceOut('MatPack: <'||pio_MatPack.ME_ID||'/'||pio_MatPack.BEZEICHNUNG||'>', LOCATION);
+END L_bookMatPackUnpacking;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookProdReport4MatPack
+--
+-- DESCRIPTION: handle "production of material"
+--
+--              analyse the GTO mapping objects and book production
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 15.03.2012 created (see old source in dlgMatTrackingPESPrj)
+--              nr  31.10.2014 changes
+--              tgx 13.02.2015 refactored
+--
+-- =========================================================================
+PROCEDURE L_bookProdReport4MatPack (
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION  CONSTANT      gloLog.typLocation := PACKNAME||'L_bookProdReport4MatPack';
+  vEC                     gloDefPrj.typEreigniskontextPrj;
+  vTPPar                  TypTPPar:=TypTPPar();
+  vMat                    MAT%ROWTYPE;
+  vOutputMat              MAT%ROWTYPE;
+  vLine                   ANLAGE%ROWTYPE;
+  vFirstInputMat          MAT%ROWTYPE;
+  vME_IDList              gloDefPES.typME_ID_L;
+  vMatOutputCount         NUMBER := 0;
+  vIdx                    INTEGER;
+  vtPPARProd4All          TypTPPar := TypTPPar();
+  vtPPARProd4MatMap       TYPTPPARMAP;
+  vEmptyMatList           tabMat.typTabRow;
+  vTlgInfo                gloTlg.typTlgInfo := gloTlg.getTlgInfo;
+  vMatMeId                MAT.ME_ID%TYPE;
+  vClassified             VARCHAR2(1);
+  vFAG                    FAG%ROWTYPE;
+BEGIN
+  gloLogPrj.trace('Count Mat: '||kmpDDGTOMapCtx.tgMat.count(), LOCATION);
+  gloLogPrj.trace('Count MatInput: '||kmpDDGTOMapCtx.tgME_ID.count(), LOCATION);
+  gloLogPrj.trace('Count MatOut: '||kmpDDGTOMapCtx.tgMatNew.count(), LOCATION);
+  gloLogPrj.trace('Count MatScrap: '||kmpDDGTOMapCtx.tgMatScrap.count(), LOCATION);
+  gloLogPrj.trace('Count MatSample: '||kmpDDGTOMapCtx.tgSamp_Mat.count(), LOCATION);
+  gloLogPrj.trace('Prod code: '||vgProdCode, LOCATION);
+
+  -- nothing to book :1
+  vIdx := kmpDDGTOMapCtx.chkME_Id(gloDD.CHECK_ONE_OR_MULTIPLE);
+
+  -- material kind    usage     mapped
+  --   all            all       tgMat       ME_ID, BEZEICHNUNG, POSINVERBUND=X|-X, SCOPE=usage
+  -- material kind    usage     mapped      PPAR
+  --   input          OUTPUT    tgME_ID     ME_IDINPUT-PROCESSPHASE(entPPARPES.PROCESSPHASE_TREATING)|1..n
+  --   input          SAMPLE    tgSamp_Mat  ME_IDINPUT-PROCESSPHASE(entPPARPES.PROCESSPHASE_SAMPLING)|1..n
+  --   input          SCRAP     tgMatScrap  ME_IDINPUT-PROCESSPHASE(entPPARPes.PROCESSPHASE_SCRAPING)|1..n
+  --   output         MAIN      tgMatNew    ME_IDOUTPUT|-(1..n)-PROCESSPHASE(entPPARPES.PROCESSPHASE_TREATING)|1..n
+  --   output         SCRAP     tgMatScrap  ME_IDOUTPUT|-(1..n)-PROCESSPHASE(entPPARPES.PROCESSPHASE_SCRAPING)|1..n
+  --   output         DEPENDENT tgMatNew    ME_IDOUTPUT|-(1..n)-PROCESSPHASE(entPPARPES.PROCESSPHASE_SLITTING)|1..n
+
+  -- packing
+  -- 1-n input materials => 1 packed material (n>1 a bundle)
+  -- unpacking
+  -- 1 input materials => 1 unpacked material
+
+  L_setEventContext(vEC);
+
+  L_setEventDateFromDTBEGIN(vEC);
+
+  vLine := kmpDDGTOMapCtx.tgAnlage(1);
+
+  -- Get input mats, remove duplicate entries
+  vME_IDList := L_getInputMeIds4Production();
+
+  tabMat.sel(vME_IDList(1), vFirstInputMat);
+
+  IF (vgProdCode = gloDefPESL2.PRODREPORTPRODCODE_UNPACKING) THEN
+    -- unpacking creates own rework from po template if material is not allocated
+    kmpPackPES.createRework4Unpack( pio_MatPack => vFirstInputMat,
+                                    pio_EK      => vEC,
+                                    pi_Line     => vLine);
+  ELSE
+    kmpGArbPESL2.handleSpontaneousRework(pio_Mat           => vFirstInputMat
+                                        ,pio_EC            => vEC
+                                        ,pi_InputMatIdList => vME_IDList
+                                        ,pi_Line           => vLine
+                                        ,pi_Tlg            => pi_TlgType);
+  END IF;
+
+  vEC.FA_NR := NVL(vEC.FA_NR, vFirstInputMat.FA_NR);
+  vEC.AG_ID := NVL(vEC.AG_ID, vFirstInputMat.AG_ID);
+
+  -- set the attributes
+  vTlgInfo.attr1 := 'Number of output mats: ' ||kmpDDGTOMapCtx.tgMatNew.count();
+  vTlgInfo.attr2 := 'Local id: ' || vFirstInputMat.BEZEICHNUNG;
+  gloTlg.setTlgInfo( vTlgInfo );
+
+  L_preparePPar4Production(
+                  vEC
+                 ,vME_IDList
+                 ,vEmptyMatList
+                 ,vtPPARProd4All
+                 ,vtPPARProd4MatMap);
+
+  L_removePPARString (
+    pio_TPPar    => vtPPARProd4All
+   ,pi_Parameter => entPParPES.PARAMETER_FLAGCOMPLETE
+  );
+
+  -- book the production
+  vMatOutputCount := 0;
+  WHILE (vMatOutputCount <= kmpDDGTOMapCtx.tgMatNew.count())
+  LOOP
+    vMatOutputCount := vMatOutputCount + 1;
+
+    -- set the next output mat from list of mats to process
+    IF kmpDDGTOMapCtx.tgMatNew.count() > 0 THEN
+      -- we are at the end --> the job is done
+      IF vMatOutputCount > kmpDDGTOMapCtx.tgMatNew.count() THEN
+        EXIT;
+      END IF;
+      vOutputMat := kmpDDGTOMapCtx.tgMatNew(vMatOutputCount);
+      gloLogPrj.libDbg('OutputMat ME_ID/POSINVERBUND: '||vOutputMat.ME_ID||'/'||vOutputMat.POSINVERBUND, LOCATION);
+    END IF;
+
+    -- input PPARs have filled ME_IDINPUT
+    -- output PPARs have filled ME_IDOUTPUT with minus output material counter (tgMatNew)
+    IF (vgProdCode = gloDefPESL2.PRODREPORTPRODCODE_PACKING) THEN
+      L_collectPPAR4Production(
+          pi_MatOutputCount   => vMatOutputCount
+         ,pi_OutputMat        => vOutputMat
+         ,pi_TPPARProd4All    => vtPPARProd4All
+         ,pi_TPPARProd4MatMap => vtPPARProd4MatMap
+         ,po_TPPARProd4Mat    => vTPPar
+         );
+    ELSIF (vgProdCode = gloDefPESL2.PRODREPORTPRODCODE_UNPACKING) THEN
+      -- unpacking has no output mat so all PPARs can be sent
+      vTPPar := vtPPARProd4All;
+    END IF;
+
+    glologprj.trace('==============', LOCATION);
+    L_ppar2log(vTPPar, LOCATION);
+    glologprj.trace('==============', LOCATION);
+
+    -- set values by using the actual collected PPAR's
+    L_setEventContext4Production(
+        pio_EC            => vEC
+       ,pi_Line           => vLine
+       ,pi_FirstInputMat  => vFirstInputMat
+       ,pi_MatOutputCount => vMatOutputCount
+       ,pi_OutputMat      => vOutputMat
+       ,pi_TPPar          => vTPPar );
+
+    IF vOutputMat.BEZEICHNUNG IS NOT NULL THEN
+      entMAT.selByName ( vOutputMat.BEZEICHNUNG, vOutputMat, false, false );
+    END IF;
+
+    -- do the job
+    IF (vgProdCode = gloDefPESL2.PRODREPORTPRODCODE_PACKING) THEN
+      L_bookMatPackPacking(
+          pio_MatPackId  =>      vOutputMat.ME_ID,
+          pio_Mat_L      =>      vME_IDList,
+          pio_EC         =>      vEC,
+          pi_Line        =>      vLine,
+          pio_TPPar      =>      vTPPar
+        );
+    ELSIF (vgProdCode = gloDefPESL2.PRODREPORTPRODCODE_UNPACKING) THEN
+      -- at the moment only 1:1 support
+      vME_IDList.DELETE;
+      L_bookMatPackUnpacking(
+          pio_MatPack    =>      vFirstInputMat,
+          pio_Mat_L      =>      vME_IDList, -- not used, always empty
+          pio_EC         =>      vEC,
+          pi_Line        =>      vLine,
+          pio_TPPar      =>      vTPPar
+        );
+    END IF;
+    -- packing and unpacking are allowing only one output piece at the moment.
+    EXIT;
+  END LOOP;
+
+END L_bookProdReport4MatPack;
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookStagereqL22PES
+--
+-- DESCRIPTION: handle Tlg "StageReq"
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE L_bookStagereqL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := 'L_bookStagereqL22PES';
+
+  vLine             ANLAGE%ROWTYPE;
+  vMatPrjRec        gloDefPrj.typMatPrjRec;
+  vIdx              INTEGER;
+  vReqType          VARCHAR2(10);
+  vEC               gloDefPrj.typEreigniskontextPrj;
+BEGIN
+  vIdx := kmpDDGTOMapCtx.chkMat(gloDD.CHECK_ONE);
+  entMat.sel(kmpDDGTOMapCtx.tgMat(vIdx).ME_ID, vMatPrjRec);
+
+  L_setEventContext(vEC);
+
+  vLine := kmpDDGTOMapCtx.tgAnlage(kmpDDGTOMapCtx.tgAnlage.First);
+
+  vReqType := L_getPPAR(entPParPES.PARAMETER_REQTYPE, kmpDDGTOMapCtx.tgPPAR).SVALUEACT;
+
+  -- call stage request routine
+  kmpMatPes.stageRequest(vMatPrjRec.vMat.ME_ID, vLine, vReqType);
+
+END L_bookStagereqL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   bookProdReportL22PES
+--
+-- DESCRIPTION: handle "production of material"
+--
+--              analyse the GTO mapping objects and book production
+--
+-- PRECONDITION:
+--
+-- HISTORY:     gs 15.03.2012 created (see old source in dlgMatTrackingPESPrj)
+--
+-- =========================================================================
+PROCEDURE bookProdReportL22PES (
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION  CONSTANT      gloLog.typLocation := PACKNAME||'bookProdReportL22PES';
+BEGIN
+  -- !! save the production code in a package global variable !!
+  -- in former versions the ProdCode was saved to kmpDDGTOMapCtx.vgEventContext.Bemerkung
+  -- now it should be saved to kmpDDGTOMapCtx.tgPPAR
+  -- To be compatible to older versions the system must check the attribute
+  -- EventContext.Bemerkung
+  vgProdCode := UPPER(nvl(L_getPPar(gloDefPESL2.DDATTR_PRODCODE).SVALUEACT,
+                          kmpDDGTOMapCtx.vgEventContext.Bemerkung));
+
+  -- Initialize attribute Bemerkung but only in case the ProdCode was stored there
+  IF vgProdCode = kmpDDGTOMapCtx.vgEventContext.Bemerkung THEN
+    kmpDDGTOMapCtx.vgEventContext.Bemerkung := NULL;
+  END IF;
+
+  -- do the job  
+  IF vgProdCode IN (gloDefPESL2.PRODREPORTPRODCODE_NORMAL,
+                    gloDefPESL2.PRODREPORTPRODCODE_SLITTING) THEN
+    -- usual production
+    L_bookProdReportL22PES(pi_TlgType);
+  ELSIF vgProdCode IN (gloDefPESL2.PRODREPORTPRODCODE_PACKING,
+                       gloDefPESL2.PRODREPORTPRODCODE_UNPACKING) THEN
+    L_bookProdReport4MatPack(pi_TlgType);
+  ELSE
+    gloLogPrj.err('!!! UNKNOWN PRODCODE: ' || vgProdCode, LOCATION);
+    gloErr4GLO.raiseNotImplemented;
+  END IF;
+END;
+-- =========================================================================
+--
+-- PROCEDURE:   bookRequestProcessDataL22PES
+--
+-- DESCRIPTION: handle "request processdata"
+--
+--              analyse the GTO mapping objects.
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE bookRequestProcessDataL22PES(
+  pi_TlgType    IN        gloTlg.typTlgType
+)
+IS
+  LOCATION       CONSTANT gloLog.typLocation := PACKNAME||'bookRequestDataL22PES';
+  vMeId                   MAT.ME_ID%TYPE;
+  vLocation               gloDefPES.typLagerort;
+  vLAGER                  LAGER%ROWTYPE;
+  vLocalId                MAT.BEZEICHNUNG%TYPE;
+BEGIN
+  gloLogPrj.trace(pi_TlgType, LOCATION);
+  gloLog.dbg( 'Booking request process data msg from level 2' , LOCATION );
+  -- call the gen for ProcessDataPES2L2
+  IF (kmpDDGTOMapCtx.tgMe_Id.count() > 0) THEN
+    vMeId := kmpDDGTOMapCtx.tgMe_Id(1);
+    vLocalId := entMat.getLocalId(vMeId);
+  END IF;
+  IF (kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_REQCATEGORY) != gloDefPESL2.PROCDATAREQ_MATDESTINATION) THEN
+    gloLog.dbg( 'Triggering the sending of a process data msg' , LOCATION );
+    kmpGGenIPCPESL2Prj.asyProcessDataPES2L2(
+         pi_EventCode    => kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_EVENTCODE),
+         pi_ReqType      => kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_REQTYPE),
+         pi_ReqCategory  => kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_REQCATEGORY),
+         pi_ReqKey       => NVL(vLocalId, kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_REQKEY)),
+         pi_ReqLineId    => kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_LINEID),
+         pi_Receiver     => kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_HEADER || '.' || gloDefPESL2.DDATTR_SENDER),
+         pi_ReqTlgId     => kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_HEADER || '.' || gloDefPESL2.DDATTR_TELEGRAMSEQNO),
+         pi_AckReq       => kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_HEADER || '.' || gloDefPESL2.DDATTR_ACKREQ),
+         pi_Subline      => kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_SUBLINE));
+    RETURN;
+  END IF;
+
+  gloLog.dbg( 'Triggering the sending of a destination msg for the material (' ||
+              vMeId || ')', LOCATION );
+  -- send material destination
+  tabLager.sel(vMeId, vLager, false, TRUE);
+  vLocation := entLagerPes.getLagerort(vMeId);
+  kmpGGenIPCPESL2Prj.asyDestinationPES2L2(
+       pi_ME_ID     => vMeId,
+       pi_Field     => vLocation.FeldBez,
+       pi_Row       => vLocation.ReiheBez,
+       pi_Slot      => vLocation.PlatzBez,
+       pi_Layer     => vLocation.LageNr,
+       pi_LineId    => kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_LINEID),
+       pi_Receiver  => kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_HEADER || '.' || gloDefPESL2.DDATTR_SENDER),
+       pi_ReqTlgId  => kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_HEADER || '.' || gloDefPESL2.DDATTR_TELEGRAMSEQNO));
+
+  EXCEPTION
+    WHEN OTHERS /* gloErr4Glo.RowNotExist */ THEN
+      IF gloErrPrj.loopOnSqlCode(SQLCODE) THEN
+        RAISE;
+      END IF;
+      -- send negative gack
+      kmpGGenIPCPESL2Prj.aTSndErrorAckPES2L2 (
+        pi_SeqNo    => kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_HEADER || '.' || gloDefPESL2.DDATTR_TELEGRAMSEQNO),
+        pi_Receiver => kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_HEADER || '.' || gloDefPESL2.DDATTR_SENDER)
+      );
+
+      RAISE;
+END bookRequestProcessDataL22PES;
+
+
+-- =========================================================================
+--
+-- PROCEDURE:   bookRequestMasterDataL22PES
+--
+-- DESCRIPTION: handle "request master data"
+--
+--              analyse the GTO mapping objects.
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE bookRequestMasterDataL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+BEGIN
+  kmpGGenIPCPESL2Prj.asyMasterDataPES2L2(
+       pi_ReqType      => kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_REQTYPE),
+       pi_ReqCategory  => kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_REQCLASSIFICATION),
+       pi_ReqKey       => kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_REQKEY),
+       pi_Receiver     => kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_HEADER || '.' || gloDefPESL2.DDATTR_SENDER),
+       pi_ReqTlgId     => kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_HEADER || '.' || gloDefPESL2.DDATTR_TELEGRAMSEQNO),
+       pi_LineId       => kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_LINEID),
+       pi_AckReq       => kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_HEADER || '.' || gloDefPESL2.DDATTR_ACKREQ)
+       );
+END bookRequestMasterDataL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   bookSampleReportL22PES
+--
+-- DESCRIPTION: handle "sample report"
+--
+--              analyse the GTO mapping objects
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--              spo 05.01.2020 - PBT_PSIMETALSPES-6933: create test order also for planned samples
+--                             - removed nonsense code calling the planned sample taken API for unplanned sample
+--                               in case ppar QMINSTRUCTION is set
+--
+-- =========================================================================
+PROCEDURE bookSampleReportL22PES(
+  pi_TlgType  IN        gloTlg.typTlgType
+)
+IS
+  LOCATION    CONSTANT  gloLog.typLocation := PACKNAME||'bookSampleReportL22PES';
+  vEC                   gloDefPrj.typEreigniskontextPrj;
+  vEAttr_L              gloDef.typEreignisAttr_L;
+  vAnlageRow            ANLAGE%ROWTYPE;
+  vSampIdent            Samp_Mat.Samp_Ident%TYPE;
+  vSampMat              Samp_Mat%ROWTYPE;
+  vTInstr_L             gloDefQM.TestInstructionID_L;
+  vMat                  MAT%ROWTYPE;
+  vIdx                  INTEGER;
+BEGIN
+  -- nothing to book :2
+  vIdx := kmpDDGTOMapCtx.chkME_Id(gloDD.CHECK_ONE);
+
+  gloLogPrj.trace(pi_TlgType, LOCATION);
+  -- kmpL2.processTlgSample
+
+  -- get appropriate row from ANLAGE and Mat
+  tabAnlage.sel(
+          pi_ANLAGE => kmpDDGTOMapCtx.vgEventContext.Anlage
+         ,po_Row    => vAnlageRow);
+
+  tabMat.sel(
+          pi_ME_ID  => kmpDDGTOMapCtx.tgME_ID(1)
+         ,po_Row    => vMat);
+
+  L_setEventContext(vEC);
+
+  vEC.FA_NR := vMat.FA_NR;
+  vEC.AG_ID := vMat.AG_ID;
+
+  vSampIdent := L_getPPAR('SAMPLEID').SVALUEACT;
+  SELECT MAX(SAMPMATID) INTO vSampMat.SampMatId
+    FROM SAMP_MAT
+   WHERE SAMP_IDENT = vSampIdent
+     AND REFKEY = vMat.ME_ID
+     AND ANLAGE = vEC.Anlage
+     AND ROWNUM <= 1;
+  -- do we have a planned sample:3
+  IF (vSampMat.SampMatId IS NULL) THEN
+    -- init unplanned sample
+    -- -----------
+
+    vSampMat := NULL;
+    tabSamp_Mat.init(vSampMat);
+    vSampMat.Fa_nr          := vMat.Fa_Nr;
+    vSampMat.Ag_id          := vMat.Ag_id;
+    vSampMat.AgTyp          := entFagPes.getAGTyp2AG (vMat.Fa_Nr, vMat.Ag_id);
+    --vSampMat.PrStepRel      := vSamp_MatRec.PrStepRel;
+    --vSampMat.SampKind       := vSamp_MatRec.SampKind;
+    vSampMat.Anlage         := vEC.Anlage;
+    vSampMat.RefType        := gloDefQM.REFTYPE_MAT;
+    vSampMat.RefLocalID     := vMat.Bezeichnung;
+    vSampMat.RefKey         := vMat.ME_ID;
+  ELSE
+    tabSAMP_MAT.sel(vSampMat.SampMatId, vSampMat);
+  END IF;
+
+  -- set comment
+  -- -----------
+  vSampMat.dtTaken  := vEC.DtBeginn;
+  vSampMat.TestArea := L_getPPAR('SAMPLEAREA').SVALUEACT;
+  vSampMat.SAMP_Length := L_getPPAR(entPPARPES.PARAMETER_LENGTH).VALUEACT;
+  vSampMat.SAMP_Weight := L_getPPAR(entPPARPES.PARAMETER_WEIGHT).VALUEACT;
+
+  -- mark sample as taken
+  -- -------------------
+  IF (vSampMat.SampMatId IS NOT NULL) THEN
+    --tabSAMP_MAT.upd(vSampMat);
+    kmpSampPes.SampleTaken(vSampMat, vSampMat.Samp_Ident, vEC.DtBeginn, vEC);
+    -- PBT_PSIMETALSPES-6933: if test order was already generated at sample planning
+    --                        we may have to skip it here
+    IF vSampMat.dtSent2Lab IS NOT NULL THEN
+      gloLogPrj.trace('Skipping creation of test order telegram for sample '||vSampMat.Samp_Ident, LOCATION);
+    ELSE
+      kmpSampPes.RequestResults(vSampMat.SampMatID);
+    END IF;
+  ELSE
+    vSampMat.SampMatId := SAMPMATID_SQ.NEXTVAL;
+    vSampMat.Samp_Ident := vSampIdent;
+    kmpSampPES.SampleTaken(
+            pio_SampMat        => vSampMat
+           ,pi_TInstr_L        => vTInstr_L
+           ,pio_EK             => vEC );
+    kmpSampPes.RequestResults(vSampMat.SampMatID);
+
+    -- Lock material if required acc. to SampLock flag
+    kmpSampPES.handleSampLock(vSampMat, vEC, vEAttr_L);
+  END IF;
+
+  -- Parameter werden PPAR gespeichert:1
+
+END bookSampleReportL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   bookEquipStateL22PES
+--
+-- DESCRIPTION: handle "equipment state"
+--
+--              analyse the GTO mapping objects
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE bookEquipStateL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'bookEquipStateL22PES';
+  vPPar       TYPRPPAR;
+  vEquipment  EQUIPMENT%ROWTYPE;
+  vOptParams  typTEQUIPDYNPAR;
+  vParamName  VARCHAR2(30);
+  vParamUpper VARCHAR2(30);
+  vParamValue VARCHAR2(255);
+  vParamUnit  VARCHAR2(10);
+  vREquipment typREquipment;
+  vDispResult BOOLEAN;
+  vEC         gloDefPrj.typEreigniskontextPrj;
+  vIdx        INTEGER;
+  vEventCode  EQUIPEVENT.EVENTCODE%TYPE;
+  vCompType   EQUIPMENT.EQUIPMENTTYPE%TYPE;
+  vCompName   EQUIPMENT.EQUIPMENTNAME%TYPE;
+  vComponent  EQUIPMENT%ROWTYPE;
+BEGIN
+  gloLogPrj.trace(pi_TlgType, LOCATION);
+
+  IF kmpDDGTOMapCtx.tgEquipment.COUNT > 0 THEN
+    vEquipment := kmpDDGTOMapCtx.tgEquipment(1);
+  END IF;
+
+  L_setEventContext(vEC, false);
+  vEventCode := L_getEventCode(vEC);
+
+  -- select parent
+  entEQUIPMENT.getByName(vEquipment.EquipmentType, vEquipment.EquipmentName, vEquipment);
+
+  FOR vIdx IN 1..kmpDDGTOMapCtx.tgPPAR.count()
+  LOOP
+    vPPar := kmpDDGTOMapCtx.tgPPAR(vIdx);
+
+    vParamName  := vPPar.Parameter;
+    vParamUpper := UPPER(vPPar.Parameter);
+    vParamValue := NVL(NVL(vPPar.SVALUEACT,vPPar.VALUEACT),
+                           TO_CHAR(vPPar.DVALUEACT, 'YYYYMMDD HH24MISS'));
+
+    -- override in dependence of the event code
+    IF vEventCode = 'EQCOUNT' THEN
+      IF vParamUpper = entPParPES.PARAMETER_USECOUNT THEN
+        vParamName := entEquipment.PARNAME_usecount;
+      END IF;
+    ELSIF vEventCode = 'EQBALANCE' THEN
+      IF vParamUpper = entPParPES.PARAMETER_AMOUNT THEN
+        vParamName := entEquipment.PARNAME_amount;
+      ELSIF vParamUpper = entPParPES.PARAMETER_AMOUNT2 THEN
+        vParamName := entEquipment.PARNAME_amount2;
+      ELSIF vParamUpper = entPParPES.PARAMETER_USETIME THEN
+        vParamName := entEquipment.PARNAME_usetime;
+      END IF;
+    ELSIF vEventCode IN ('EQMOUNT', 'EQREMOVE') THEN
+      -- EQMOUNT/EQREMOVE FUNCTION; COMPONENTTYPE, COMPONENTNAME
+      IF vParamUpper IN (entPParPES.PARAMETER_FUNCTION, entEquipment.PARNAME_function) THEN
+        -- replacement
+        vParamName := entEquipment.PARNAME_function;
+      ELSIF vParamUpper IN (entPParPES.PARAMETER_COMPONENTTYPE, entPParPES.PARAMETER_COMPONENTNAME) THEN
+        IF vParamUpper = entPParPES.PARAMETER_COMPONENTTYPE THEN
+          vCompType := vPPar.SVALUEACT;
+        ELSIF vParamUpper = entPParPES.PARAMETER_COMPONENTNAME THEN
+          vCompName := vPPar.SVALUEACT;
+        END IF;
+        IF vCompType IS NULL OR vCompName IS NULL THEN
+          CONTINUE; -- read the next parameter
+        END IF;
+        -- set the parameter
+        entEQUIPMENT.getByName(vCompType, vCompName, vComponent);
+        vParamName := entEquipment.PARNAME_compid;
+        vParamValue := vComponent.EquipmentId;
+      END IF;
+    END IF;
+    -- add the parameter
+    kmpEquipDisp.addOptParam(vOptParams, vParamName, vParamValue);
+  END LOOP;
+
+  entEquipmentConvert.toObject(vEquipment, vREquipment);
+
+  vDispResult := kmpEquipDisp.dispatch(vEventCode, vREquipment, vOptParams);
+
+END bookEquipStateL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   bookLineStateL22PES
+--
+-- DESCRIPTION: handle "line state"
+--
+--              analyse the GTO mapping objects
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE bookLineStateL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'bookLineStateL22PES';
+  vOT          AnlagenZeit%ROWTYPE;
+  vEC          gloDefPrj.typEreigniskontextPrj;
+BEGIN
+  gloLogPrj.trace(pi_TlgType, LOCATION);
+
+  -- read the line for the current one
+  L_setEventContext(vEC);
+
+  -- new table ANLAGENMERKMAL:4
+  -- the values are only for visualisation!!!!
+END bookLineStateL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   bookProcessStateL22PES
+--
+-- DESCRIPTION: handle "process state"
+--
+--              analyse the GTO mapping objects
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE bookProcessStateL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'bookProcessStateL22PES';
+  vAction   VARCHAR2(50);
+BEGIN
+  gloLogPrj.trace(pi_TlgType, LOCATION);
+  vAction := L_getEventCode(kmpDDGTOMapCtx.vgEventContext);
+  gloLogPrj.libDbg('Action: '||vAction, LOCATION);
+  IF (vAction IN ('IDENTIFIED', 'REMOVED', 'LOCATED')) THEN
+    -- material movement
+    L_bookMovementL22PES(pi_TlgType, vAction);
+  ELSIF (vAction = 'CHARGED') THEN
+    -- charge
+    L_bookChargeL22PES(pi_TlgType);
+  ELSIF (vAction = 'DISPLACED') THEN
+    -- displace
+    L_bookDisplaceL22PES(pi_TlgType);
+  ELSIF (vAction = 'SCRAPPED') THEN
+    -- scrap
+    L_bookScrapL22PES(pi_TlgType);
+  ELSIF (vAction = 'WEIGHED') THEN
+    -- weight
+    L_bookWeightL22PES(pi_TlgType);
+  ELSIF (vAction = 'INSPECTED') THEN
+    -- visual inspected
+    L_bookVisualInspectionL22PES(pi_TlgType);
+  ELSIF (vAction = 'DISPO') THEN
+    -- visual inspected
+    L_bookDefectHandlingL22PES(pi_TlgType);
+  ELSIF (vAction = 'NOP') THEN
+    -- visual inspected
+    L_bookNoProcessingL22PES(pi_TlgType);
+  ELSIF (vAction = 'STAGEREQ') THEN
+    -- visual inspected
+    L_bookStagereqL22PES(pi_TlgType);
+  ELSIF (vAction = 'OPSFINISH') THEN
+    -- finish of the OPS step
+    L_bookOPSfinishL22PES(pi_TlgType);
+  ELSIF (vAction = 'UPDATE') THEN
+    -- update material characteristics
+    L_bookUpdateL22PES(pi_TlgType);
+  
+  --<<<PRJ_AMSESTPUB-310>>> : <<<PROJECT SPECIFIC BEGIN>>>
+  ELSIF (vAction = 'HEAT') THEN 
+    -- For Heat Event Code
+    -- IF Material Doesn't exist then Create Material and add material characteristics
+    -- IF Material does exist then update material characteristics
+    kmpProcessStateL22PESPrx.bookProcessStateL22PES(pi_TlgType,vAction);
+  --<<<PRJ_AMSESTPUB-310>>> : <<<PROJECT SPECIFIC END>>>
+  
+  ELSIF (vAction LIKE 'HT%') THEN
+    gloLogPrj.info('BAF state code found, PES Handler does nothing: '||vAction, LOCATION);
+  ELSE
+    gloErr4PES.raiseNotYetImplemented(vAction);
+  END IF;
+
+END bookProcessStateL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   bookProcessStateMultiL22PES
+--
+-- DESCRIPTION: handle "process state multi"
+--
+--              analyse the GTO mapping objects
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE bookProcessStateMultiL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'bookProcessStateMultiL22PES';
+  vAction   VARCHAR2(50);
+BEGIN
+  gloLogPrj.trace(pi_TlgType, LOCATION);
+  vAction := L_getEventCode(kmpDDGTOMapCtx.vgEventContext);
+  gloLogPrj.libDbg('Action: '||vAction, LOCATION);
+  IF (vAction = 'BUNDLEADD') THEN
+    -- charge
+    L_bookAddToBundle(pi_TlgType);
+  ELSIF (vAction = 'BUNDLEREM') THEN
+    -- displace
+    L_bookRemoveFromBundle(pi_TlgType);
+  ELSE
+    gloErr4PES.raiseNotYetImplemented(vAction);
+  END IF;
+
+END bookProcessStateMultiL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   bookDelayReportL22PES
+--
+-- DESCRIPTION: handle "delay report"
+--
+--              analyse the GTO mapping objects
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE bookDelayReportL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'bookDelayReportL22PES';
+  vOT         AnlagenZeit%ROWTYPE;
+BEGIN
+  vOT := kmpDDGTOMapCtx.tgAnlagenZeit(1);
+  L_bookOT(pi_TlgType, vOT, LOCATION);
+END bookDelayReportL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   bookShiftReportL22PES
+--
+-- DESCRIPTION: handle "shift report"
+--
+--              analyse the GTO mapping objects
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE bookShiftReportL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'bookShiftReportL22PES';
+  vOT          AnlagenZeit%ROWTYPE;
+BEGIN
+  vOT := kmpDDGTOMapCtx.tgAnlagenZeit(1);
+  vOT.AZKlasse1 := entAnlagenZeitPES.AZKLASSE1_SCHICHT;
+
+  -- check if line is valid for shift logon / logout
+  kmpOTPES.checkLine4Shift (vOT.Anlage);
+
+  L_bookOT(pi_TlgType, vOT, LOCATION);
+END bookShiftReportL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   bookStockImageL22PES
+--
+-- DESCRIPTION: handle "stock image"
+--
+--              analyse the GTO mapping objects
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE bookStockImageL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'bookStockImageL22PES';
+  vEC         gloDefPrj.typEreigniskontextPrj;
+  vLO         gloDefPES.typLagerort;
+  vEAttr_L    gloDef.typEreignisAttr_L;
+  vMeId_L     gloDefPES.typME_ID_L;
+  vMatPrjRec  gloDefPrj.typMatPrjRec;
+  vLager      LAGER%ROWTYPE;
+BEGIN
+  gloLogPrj.trace(pi_TlgType, LOCATION);
+  -- see PES-WTM
+  -- read the line for the current one
+  L_setEventContext(vEC);
+
+  -- 1. move all materials in location scope to the PES lost location
+  L_selMeIdL4Location(kmpDDGTOMapCtx.vgYard, vMeId_L);
+
+  IF vMeId_L.count() = 0 THEN
+    gloLogPRJ.trace('No Material found in requested location scope!!', LOCATION);
+  END IF;
+
+  vLO.FeldBez := entLagerPES.FELDBEZ_VERLORENE_MATS;
+  FOR i IN 1..vMeId_L.count()
+  LOOP
+    tabMat.sel(vMeId_L(i), vMatPrjRec.vMat);
+    kmpPES.MatLagern(vMatPrjRec, vEC, vEAttr_L, vLO);
+  END LOOP;
+
+  -- 2. move all materials to the given location
+  FOR vIdx IN 1..kmpDDGTOMapCtx.tgLager.count()
+  LOOP
+    vLO := NULL;
+    vLager := kmpDDGTOMapCtx.tgLager(vIdx);
+
+    vLO.FeldBez  := vLager.FeldBez;
+    vLO.ReiheBez := vLager.ReiheBez;
+    vLO.PlatzBez := vLager.PlatzBez;
+    vLO.LageNr   := vLager.LageNr;
+
+    vLO.Lvu := vLager.Lvu;
+    vLO.Lvo := vLager.Lvo;
+    vLO.Pil := vLager.Pil;
+
+    vLO.KoorX := vLager.KoorX;
+    vLO.KoorY := vLager.KoorY;
+    vLO.KoorZ := vLager.KoorZ;
+
+    -- look for material and store it
+    tabMat.sel(vLager.Me_Id, vMatPrjRec.vMat);
+
+    -- when unknown, create the location
+    kmpLagerPES.checkExistPosition(vLO, NULL);
+
+    -- every material need it's own SubsystemId, so later
+    -- cancel material event will be possible
+    vEC.SubSystemId := NULL;
+
+    IF (vMatPrjRec.vMat.P_STATUS = entMatPES.P_STATUS_AVISIERT) THEN
+      kmpPES.MatVereinnahmung(vMatPrjRec, vEC, vEAttr_L,  vLO);
+    ELSE
+      kmpPES.MatLagern(vMatPrjRec, vEC, vEAttr_L, vLO);
+    END IF;
+  END LOOP;
+END bookStockImageL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   bookPingL22PES
+--
+-- DESCRIPTION: handle "ping"
+--
+--              analyse the GTO mapping objects
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE bookPingL22PES(
+  pi_TlgType IN gloTlg.typTlgType
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'bookPingL22PES';
+BEGIN
+  gloLogPrj.trace(pi_TlgType, LOCATION);
+  -- send ping acknowledge
+  kmpGGenIPCPESL2Prj.asyPingAckPES2L2(
+       kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_HEADER || '.' || gloDefPESL2.DDATTR_TELEGRAMSEQNO),
+       kmpDDGTOMapper.getGTOAttrString(gloDefPESL2.DDATTR_HEADER || '.' || gloDefPESL2.DDATTR_SENDER));
+END bookPingL22PES;
+
+-- =========================================================================
+--
+-- PROCEDURE:   bookPingAckL22PES
+--
+-- DESCRIPTION: handle "ping acknowledgement"
+--
+--              analyse the GTO mapping objects
+--
+-- PRECONDITION:
+--
+-- HISTORY:     tgx 11.06.2012 created
+--
+-- =========================================================================
+PROCEDURE bookPingAckL22PES(
+  pi_TlgType  IN        gloTlg.typTlgType
+)
+IS
+  LOCATION    CONSTANT  gloLog.typLocation  := PACKNAME||'bookPingAckL22PES';
+  vTlgInfo              gloTlg.typTlgInfo   := gloTlg.getTlgInfo;
+  vTlg                  tlgPESxL2.TPingAckL22PES;
+  vBuf                  tc_csvBuf3.TBuffer;
+BEGIN
+  gloLogPrj.trace(pi_TlgType, LOCATION);
+
+
+  -- no dd mapping needed for ping acks
+  tc_csvBuf3.convertTo(gloTlg.getCLOBData(), vBuf);
+  -- tc_stream.readFromCLOB(gloTlg.getCLOBData(), vBuf);
+  -- now the buffer should be filled with the tlg data
+  tlgPESxL2.load( vBuf, vTlg );
+  -- set the attributes
+  vTlgInfo.attr1 := vTlg.Header.TelegramType;
+  vTlgInfo.attr2 := vTlg.Header.Sender;
+  vTlgInfo.attr3 := vTlg.Header.Receiver;
+  GloTlg.setTlgInfo( vTlgInfo );
+END bookPingAckL22PES;
+
+-- =========================================================================
+--
+-- FUNCTION:    getSpontaneousReworkStepType
+--
+-- DESCRIPTION: The line of the ProdReportL22PES message was unexpected, so
+--              a spontaneous rework will be created. By looking at the step
+--              types allowed for the line (AGTYP2ANLAGE), more than one entry
+--              was found that is also classified as allowing spontaneous rework.
+--              This procedure gives the project a chance to decide which step
+--              type should be used. For example, it could be that the message
+--              contains the information directly or indirectly. If no choice
+--              is done here, the highest priority step type will be used.
+--
+-- HISTORY:     NL  2016-03-14 created
+--
+-- @param pi_StepTypeList   List of step types that could be used for the rework,
+--                          i.e. all step types of this list are acceptable for
+--                          the line (in AGTYP2ANLAGE) and are classified as
+--                          allowing spontaneous rework. The list is sorted (DESC)
+--                          according to the priority AGTYP2ANLAGE.PRIO.
+--                          If the project does not make any choice in this
+--                          procedure, the first entry will be used.
+-- @param pi_Mat            Material for which the rework will be created.
+-- @param pi_EC             Event context (could be incomplete or inconsistent).
+-- @param pi_InputMatIdList List of MatId of the input material units.
+-- @param pi_Line           Line at which the rework will be created.
+-- @param pi_Tlg            The whole L2 message triggering this use case.
+-- @return                  The chosen rework step type.
+--
+-- @throws none
+--
+-- =========================================================================
+FUNCTION getSpontaneousReworkStepType(
+  pi_StepTypeList   IN tabAG_STAMMDATEN.typTabPK,
+  pi_Mat            IN MAT%ROWTYPE,
+  pi_EC             IN gloDefPrj.typEreigniskontextPrj,
+  pi_InputMatIdList IN gloDefPES.typME_ID_L,
+  pi_Line           IN ANLAGE%ROWTYPE,
+  pi_Tlg            IN gloTlg.typTlgType
+) RETURN AG_STAMMDATEN.AGTYP%TYPE
+IS
+  vClassified       VARCHAR2(1);
+--  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getSpontaneousReworkStepType';
+BEGIN
+  -- <<< PES-USEREXIT >>>
+  RETURN NULL;
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   preCreateSpontaneousRework
+--
+-- DESCRIPTION: user-exit for the creation of spontaneous rework
+--
+-- HISTORY:     jso 2022-08-10 created
+--
+-- @param pio_Mat            First input material.
+-- @param pio_EC             Event context.
+-- @param pi_InputMatIdList  List of MatId of all input material units.
+-- @param pi_Line            Line triggering the spontaneous rework.
+-- @param pi_Tlg             The whole ProdReportL22PES message.
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE preCreateSpontaneousRework (
+  pio_Mat           IN OUT NOCOPY MAT%ROWTYPE,
+  pio_EC            IN OUT NOCOPY gloDefPrj.typEreigniskontextPrj,
+  pi_InputMatIdList IN            gloDefPES.typME_ID_L,
+  pi_Line           IN            ANLAGE%ROWTYPE,
+  pi_Tlg            IN            gloTlg.typTlgType
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'preCreateSpontaneousRework';
+  vPE     PROGRAMMEREIGNIS%ROWTYPE;
+  tPGZ    gloDefPrj.typPgzPrjRec_L;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  -- materials which are already scheduled should be removed from the PG otherwise the spontaneous rework
+  -- cannot be created and so the production cannot be booked.
+  IF kmpCheckPESPrj.isMatgeplant4PG(pio_Mat,tPGZ(1).vPGZ.PG_ID,tPGZ(1).vPGZ.LFD_ZEILE,tPGZ(1).vPGZ.Lfd_Zeile_Sub)
+  THEN
+    tabPGZ.sel(tPGZ(1).vPGZ.PG_ID,tPGZ(1).vPGZ.LFD_ZEILE,tPGZ(1).vPGZ.Lfd_Zeile_Sub,tPGZ(1).vPGZ);
+
+    vPE.Pg_ID := tPGZ(1).vPGZ.Pg_ID;
+    kmpSEM.beginTransaction;
+    kmpSEMPg.MATAusplanen( 
+      pi_PE           => vPE
+     ,pi_PgzPrjRec_L  => tPGZ
+    );
+    kmpSEM.endTransaction;
+  END IF;
+
+  -- <<< PRJ-CUSTOMIZE >>>
+
+  gloLogPrj.traceOut('', LOCATION);
+END preCreateSpontaneousRework;
+
+-- =================================================================
+END kmpGArbPESL2Prj;

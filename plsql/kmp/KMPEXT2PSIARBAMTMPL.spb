@@ -1,0 +1,1248 @@
+create or replace PACKAGE BODY
+-- last update $Author: a.mukherjee $ $Date:: 2024-12-10 18:26:48 +0530 #$ $Revision: 13729 $
+kmpEXT2PSIArbAMTmpl AS
+-- ===========================================================================
+--
+-- Copyright (C) 2018 PSI Metals
+--
+-- PACKAGE:     kmpEXT2PSIArbAMTmpl
+--
+-- DESCRIPTION: Telegramm for interface EXT2PSI.
+--
+-- HISTORY:     Generated with version 5.21.1-metals Mon Oct 16 11:01:50 CEST 2023
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+PACKNAME  CONSTANT gloLog.typLocation := 'kmpTlgEXT2PSIArbPrx.';
+
+-- local types
+-- ---------------
+--SUBTYPE typTlgData IS gloTlg.typTlgData;      -- force short payload (string)
+--SUBTYPE typTlgData IS tc_csvBuf2.TBuffer;     -- force large payload (CLOB)
+SUBTYPE typTlgData IS tlgEXT2PSI.vgBuf_%TYPE; -- dynamic detection via tlg-Pkg
+
+-- local variables
+-- ---------------
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getTlgData (short payload version)
+--
+-- DESCRIPTION: Returns TlgData corresponding to actual used payload type.
+--
+--  This method is overloaded (version for short and long payload type).
+--  Corresponding to the actual used payload type, the correct version is used
+--  automatically. Therefore the implementation of the TlgHandler can be
+--  unchanged, when changing payload type from short to long or vice versa.
+--
+--  If short payload type is used, just the given payload (passed directly
+--  to the TlgHandler from TlgConsumer) is returned.
+--  If long payload type is used, the CLOB payload is retreived and returned
+--  (the given payload is not used, because it is not filled by the TlgConsumer
+--  in this case).
+--
+-- HISTORY:     mma 2009-09-10 created
+--
+-- @param po_TlgData    Telegram buffer (copied from short payload)
+-- @param pi_TlgData    Short payload passed to TlgHandler by TlgConsumer.
+--
+-- @throws      none
+--
+-- ===========================================================================
+PROCEDURE L_getTlgData (
+  po_TlgData    OUT     NOCOPY gloTlg.typTlgData,
+  pi_TlgData    IN      gloTlg.typTlgData)
+IS
+BEGIN
+  po_TlgData := pi_TlgData;
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getTlgData (long payload version)
+--
+-- DESCRIPTION: Returns TlgData corresponding to actual used payload type.
+--
+--  See L_getTlgData (short payload version) for details.
+--
+-- HISTORY:     mma 2009-09-10 created
+--
+-- @param po_TlgData    Telegram buffer (copied from long payload)
+-- @param pi_TlgData    Short payload passed to TlgHandler by TlgConsumer.
+--                      (can be ommited when no dynamic payload type detection
+--                      is needed and just long payload is used).
+--
+-- @throws      none
+--
+-- ===========================================================================
+PROCEDURE L_getTlgData (
+  po_TlgData    OUT     NOCOPY tc_csvBuf2.TBuffer,
+  pi_TlgData    IN      gloTlg.typTlgData := NULL)
+IS
+BEGIN
+  tc_stream.readFromCLOB(gloTlg.getCLOBData(), po_TlgData);
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   processHeaderTlg
+--
+-- DESCRIPTION: .
+--
+--  
+--
+-- HISTORY:     Generated on Mon Oct 16 11:01:50 CEST 2023
+--
+-- @param pi_TlgType  Type (name) of the telegram
+-- @param pi_TlgData  Payload of the telegram
+-- @param pi_Date     Date/time when the telegram was enqueued
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE processHeaderTlg(
+  pi_TlgType IN gloTlg.typTlgType,
+  pi_TlgData IN gloTlg.typTlgData,
+  pi_Date IN DATE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'processHeaderTlg';
+  vTlg      TlgEXT2PSI.THeaderTlg;
+  vTlgData  typTlgData; -- payload type defined for this interface
+  vTlgInfo  gloTlg.typTlgInfo := gloTlg.getTlgInfo;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- Transform telegram into PL/SQL structure.
+  L_getTlgData (vTlgData, pi_TlgData);
+  TlgEXT2PSI.load(vTlgData, vTlg);
+--  vTlgInfo.Attr1 := 'xxxx: ' || vTlg.xxxx;
+  gloTlg.setTlgInfo(vTlgInfo);
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END processHeaderTlg;
+-- ===========================================================================
+--
+-- PROCEDURE:   processEXT2PSI
+--
+-- DESCRIPTION: .
+--
+--  
+--
+-- HISTORY:     Generated on Mon Oct 16 11:01:50 CEST 2023
+--
+-- @param pi_TlgType  Type (name) of the telegram
+-- @param pi_TlgData  Payload of the telegram
+-- @param pi_Date     Date/time when the telegram was enqueued
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE processEXT2PSI(
+  pi_TlgType IN gloTlg.typTlgType,
+  pi_TlgData IN gloTlg.typTlgData,
+  pi_Date IN DATE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'processEXT2PSI';
+  vTlg      TlgEXT2PSI.TEXT2PSI;
+  vTlgData  typTlgData; -- payload type defined for this interface
+  vTlgInfo  gloTlg.typTlgInfo := gloTlg.getTlgInfo;
+BEGIN
+
+ BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- Transform telegram into PL/SQL structure.
+  L_getTlgData (vTlgData, pi_TlgData);
+  TlgEXT2PSI.load(vTlgData, vTlg);
+
+  gloTlg.setTlgInfo(vTlgInfo);
+
+  loadMDFile(vTlg);
+  
+    -- send ack to my romeo if required
+  if UPPER(vTlg.Header.sender) = UPPER('Romeo') then
+    kmpPSI2MYROMEOGenAMTmpl.sendMyRomeoAck(vTlg.Header.senttime,'OK');
+  end if;
+  
+  
+    EXCEPTION 
+        WHEN OTHERS then
+        
+     -- send nack to my romeo if required
+      if UPPER(vTlg.Header.sender) = UPPER('Romeo') then
+        kmpPSI2MYROMEOGenAMTmpl.sendMyRomeoAck(vTlg.Header.senttime,'NOK');
+      end if;
+    
+        raise;
+        
+    end;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END processEXT2PSI;
+
+PROCEDURE insertSystem (
+    pi_systemName in varchar2) 
+IS
+ vSqlQuery varchar2(255);
+ vInsertSystemQuery varchar2(255);
+ vLinecount number;
+BEGIN
+      vSqlQuery :=' select count(*) from GLO_SYSTEM where SYSTEM = '||q'[']'|| pi_systemName||q'[']';
+        writelog ('sqlQuery:' || vSqlQuery);
+        EXECUTE IMMEDIATE vSqlQuery INTO vLinecount; 
+         writelog('linecount:' || vLinecount);
+
+         IF vLinecount = 0 THEN
+                vInsertSystemQuery := 'insert into  GLO_SYSTEM (SYSTEM, DISPLAYTEXT,DESCRIPTION,DTCREATED,DTUPDATED) 
+                VALUES ('||q'[']'|| 'EXT' ||q'[']' ||','||q'[']'|| 'EXT' ||q'[']' ||', '||q'[']'|| 'External data for PSI system' ||q'[']' ||',  sysdate, sysdate)';
+             writelog ('sqlQuery:' || vInsertSystemQuery);
+                 EXECUTE IMMEDIATE vInsertSystemQuery; 
+         END IF;
+END;
+
+FUNCTION mdEncodeStringBeforeInsert 
+(
+  pi_StringToEncode IN VARCHAR2 
+)RETURN VARCHAR2 AS 
+BEGIN
+  RETURN REPLACE(pi_StringToEncode,'''','''''');
+END mdEncodeStringBeforeInsert;
+
+
+PROCEDURE loadMDFile(
+   pi_rec IN TlgEXT2PSI.TEXT2PSI
+)
+IS
+BEGIN
+   DECLARE 
+    vSqlStmt long :='';
+    vSqlStmtComment long :='';
+    vTableToLoad varchar2(100);
+   BEGIN 
+    FOR i IN 1..pi_rec.ExternalDataCount  
+        LOOP
+         vTableToLoad := hashTableName(pi_rec.ExternalData(i).Code,pi_rec.ExternalData(i).vType);
+
+        -- create table if not exists.		
+		vSqlStmt:=' create table '||vTableToLoad ||'  (
+        Key varchar2(500) not null,
+		Type varchar2(32) not null,
+         CDCode varchar2(50)  not null,
+         DataName varchar2(50)  not null,
+         DataValue varchar2(512)  not null,
+         DataLevel varchar2(32) null,
+		 DirtyFlag number(10) not null
+        )   ';  
+        
+        vSqlStmtComment := ' COMMENT ON TABLE '||vTableToLoad ||' IS  '||q'[']'||'Code : '|| pi_rec.ExternalData(i).Code  ||q'[']';
+          
+          writelog('vSqlStmt ' || vSqlStmt); 
+          writelog('svSqlStmtComment ' || vSqlStmtComment); 
+        
+        BEGIN
+                EXECUTE IMMEDIATE vSqlStmt;
+                EXECUTE IMMEDIATE vSqlStmtComment;
+                EXCEPTION WHEN OTHERS
+                THEN IF SQLCODE = -955
+                 THEN NULL;
+                 ELSE RAISE;
+                 END IF;
+        END;
+
+		--purge old data
+		vSqlStmt:='delete from '|| vTableToLoad || ' where KEY = '||q'[']'|| pi_rec.ExternalData(i).Key ||q'[']' || ' AND TYPE = '||q'[']'|| pi_rec.ExternalData(i).vType ||q'[']';
+        writelog('sql_stmt:loadMDFile' || vSqlStmt);   
+		EXECUTE IMMEDIATE vSqlStmt;
+
+		FOR j IN 1..pi_rec.ExternalData(i).DataCount
+        LOOP
+            IF pi_rec.ExternalData(i).Data(j).DataValue is not null THEN
+                vSqlStmt := 'insert into '|| vTableToLoad || 
+                ' ( KEY, TYPE, CDCODE, DATANAME, DATAVALUE,DATALEVEL,DIRTYFLAG ) values 
+                ('||q'[']'|| pi_rec.ExternalData(i).Key||q'[']'||',
+                '||q'[']'|| pi_rec.ExternalData(i).vType||q'[']'||', '||q'[']'|| pi_rec.ExternalData(i).Code||q'[']'||',
+                '||q'[']'|| mdEncodeStringBeforeInsert(pi_rec.ExternalData(i).Data(j).DataName)||q'[']'||', '||q'[']'|| mdEncodeStringBeforeInsert(pi_rec.ExternalData(i).Data(j).DataValue)||q'[']'||',
+                '||q'[']'|| pi_rec.ExternalData(i).Data(j).DataLevel||q'[']'||', '||q'[']'|| '0' ||q'[']' ||')';
+                BEGIN
+                    writelog('sql_stmt:loadMDFile in the loop' || vSqlStmt);   
+                    EXECUTE IMMEDIATE vSqlStmt;
+                END;
+            END IF;
+        END LOOP;
+
+      END LOOP; 
+
+       if UPPER(pi_rec.Header.islastmessage) = UPPER('TRUE')  then
+		  -- Launch master data feeding
+		  feedMasterData(pi_rec.ExternalData(1).Code, pi_rec.ExternalData(1).vType, null);
+		end if;
+    
+   END;
+END;
+
+PROCEDURE insertOrUpdateText(
+pi_TableName  varchar2,
+pi_TableKeyName varchar2,
+pi_TableKeyValue varchar2,
+pi_LanguageCode varchar2,
+pi_Description varchar2
+)
+IS
+vSqlstmt varchar2(2048);
+vLinecount integer;
+BEGIN
+
+    writelog('insertOrUpdateText languageCode :' || pi_LanguageCode || ' ' ||pi_TableKeyValue);
+    writelog('insertOrUpdateText description :' || pi_Description || ' ' || pi_TableKeyValue);
+
+    IF pi_LanguageCode is not null AND pi_Description is not null THEN
+
+      vSqlstmt := 'SELECT COUNT(*) FROM ' || pi_TableName || ' where ' || pi_TableKeyName ||' = ' || q'[']' || pi_TableKeyValue || q'[']'  || ' and  LNGCODE = '  || q'[']' || pi_LanguageCode || q'[']' ;           
+        writelog(' insertOrUpdateText sqlstmt:' || vSqlstmt);
+        EXECUTE IMMEDIATE vSqlstmt INTO vLinecount; 
+        writelog('linecount:' || vLinecount);
+
+
+        IF vLinecount > 0 THEN
+            --UPDATE
+            vSqlstmt := 'UPDATE ' || pi_TableName || ' SET 
+                        BESCHREIBUNG = ' || q'[']' || mdEncodeStringBeforeInsert(SUBSTR(pi_Description,1,80)) || q'[']'  || ',
+                        DISPLAYTEXT  = ' || q'[']' || mdEncodeStringBeforeInsert(SUBSTR(pi_Description,1,30))  || q'[']'  || ' 
+                       WHERE '|| pi_TableKeyName ||' = ' || q'[']' || pi_TableKeyValue || q'[']'  || ' and  LNGCODE = '  || q'[']' || pi_LanguageCode || q'[']' || ' and system = '  || q'[']' ||'EXT'|| q'[']'  ; 
+            writelog('insertOrUpdateText update:' || vSqlstmt);
+            EXECUTE IMMEDIATE vSqlstmt;
+
+        ELSE
+         vSqlstmt := 'INSERT into ' || pi_TableName || ' ('||pi_TableKeyName||',LNGCODE, BESCHREIBUNG, DISPLAYTEXT, ERSTELLER, ERSTELLDATUM, AENDERER, AENDDATUM, SYSTEM)  values ( '
+                         || q'[']' || pi_TableKeyValue || q'[']'  || ',
+                         ' || q'[']' || pi_LanguageCode || q'[']'  || ' ,
+                         ' || q'[']' || mdEncodeStringBeforeInsert(SUBSTR(pi_Description,1,80))  || q'[']'  || ',
+                         ' || q'[']' || mdEncodeStringBeforeInsert(SUBSTR(pi_Description,1,30)) || q'[']'  || ',
+                         ' || q'[']' || 'EXT' || q'[']'  || ' , sysdate, 
+                         ' || q'[']' || 'EXT' || q'[']'  || ', sysdate,
+                         ' || q'[']' || 'EXT' || q'[']' || ' )';
+         writelog('insertOrUpdateText insert:' || vSqlstmt);
+         EXECUTE IMMEDIATE vSqlstmt;
+
+        END IF;
+
+    END IF;
+
+END insertOrUpdateText;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   processRD4PSI2PSI
+--
+-- DESCRIPTION: .
+--
+--  
+--
+-- HISTORY:     2023-03-01 17:27:15 +0100 
+--
+-- @param pi_cdCode     The CD code
+--
+-- @throws none
+--
+-- ===========================================================================
+   PROCEDURE feedMasterData (
+        pi_Code          IN VARCHAR2,
+        pi_Type          IN VARCHAR2,
+        pi_TriggerByData IN VARCHAR2 DEFAULT NULL
+    ) IS
+
+        vCdTempTable                 VARCHAR2(255);
+        vMainTargetTable             VARCHAR2(255);
+        vMainType                    VARCHAR2(255);
+        vMainOrdre                   VARCHAR2(255);
+        vMainKey                     VARCHAR2(255);
+        vSqlStmt                     VARCHAR2(2048);
+        vSqlStmt1                    VARCHAR2(2048);
+        vSqlStmt2                    VARCHAR2(2048);
+        vDefaultValueWhereStmt       VARCHAR2(512);
+        vSqlUpdateDirtyFlag          VARCHAR2(512);
+        vLineCount                   NUMBER;
+        vDataValue                   VARCHAR2(512);
+
+  -- Cursor hierarchy
+        vSqlQueryHier                VARCHAR2(2048);
+        TYPE cursorHier IS REF CURSOR;
+        vCursorHier                  cursorHier;
+        vRowCountHier                NUMBER(28);
+        vCurTxtHier                  VARCHAR2(299);
+        vtCodeListRow                CodeList;
+
+  -- Cursor 1
+        vSqlQuery1                   VARCHAR2(2048);
+        TYPE cursor1 IS REF CURSOR;
+        vCursor1                     cursor1;
+        vRowCount1                   NUMBER(28);
+        vCurTxt1                     VARCHAR2(299);
+        vtDataTargetRow              DataTarget;
+
+  -- Cursor get by ref data
+        vSqlQueryLoadByRef           VARCHAR2(2048);
+
+  -- Cursor 2
+        vSqlQuery2                   VARCHAR2(2048);
+        TYPE cursor2 IS REF CURSOR;
+        vCursor2                     cursor2;
+        vRowCount2                   NUMBER(28);
+        vCurTxt2                     VARCHAR2(299);
+        vtDataConfDataRow            DataConfigAndData;
+
+  -- Cursor 3
+        vSqlQuery3                   VARCHAR2(2048);
+        TYPE cursor3 IS REF CURSOR;
+        vCursor3                     cursor3;
+        vRowCount3                   NUMBER(28);
+        vCurTxt3                     VARCHAR2(299);
+        vtAllDataConfDataRow         DataConfigAndData;
+
+  -- Cursor 4 
+        vSqlQuery4                   VARCHAR2(2048);
+        TYPE cursor4 IS REF CURSOR;
+        vCursor4                     cursor4;
+        vRowCount4                   NUMBER(28);
+        vCurTxt4                     VARCHAR2(299);
+        vtAllRoutingConfigAndDataRow RoutingConfigAndData;
+        vDefaultDateFormat           VARCHAR2(100);
+        vMessageDateFormat           VARCHAR2(100) := 'MM/DD/YYYY HH24:MI:SS TZH:TZM';
+        vDate                        DATE;
+		
+  -- tracking
+        vSqlIsRecordAlreadyExistTempStmt VARCHAR2(2048);
+        vSqlIsRecordAlreadyExistFinalStmt VARCHAR2(2048);
+        vSqlIsRecordAlreadyExistWhereStmt VARCHAR2(2048);
+        vIsRecordeZlreadyExistCount  NUMBER(28);
+        vCodeExistInHierarchy NUMBER(28);
+    -- for MD Sync to OD
+  vCountGenElm NUMBER;
+  vQMOPName VARCHAR2(50);
+  vQMCharName VARCHAR2(40);
+  vInstrType VARCHAR2(10);
+  vQmInstrType VARCHAR2(10);
+  vInstrDesc VARCHAR2(30);
+  sql_statement_1 VARCHAR2(2048);
+  sql_statement_2 VARCHAR2(2048);
+  sql_statement_3 VARCHAR2(2048);
+  sql_statement_4 VARCHAR2(2048);
+  sql_statement_5 VARCHAR2(2048);
+  insertflagod BOOLEAN:= FALSE;
+  updateflagod BOOLEAN:= FALSE;
+    BEGIN
+        SELECT
+            value
+        INTO vDefaultDateFormat
+        FROM
+            v$nls_parameters
+        WHERE
+            parameter = 'NLS_DATE_FORMAT';
+
+        vCdTempTable := hashtablename(pi_Code, pi_Type);
+        IF ( pi_Type = 'Hierarchy' ) THEN
+            -- Loop to recover the Concept that must be loaded by the level 1 hierarchy  received
+            vSqlQueryHier := 'SELECT DISTINCT  CODE from xmdrouting where LOWER(triggerbyrefdata) = '
+                             || q'[']'
+                             || lower(pi_Code)
+                             || q'[']';
+            writelog('query 1:' || vSqlQueryHier);
+            OPEN vCursorHier FOR vSqlQueryHier;
+
+            LOOP
+                vRowCountHier := vCursorHier%rowcount;
+                FETCH vCursorHier INTO vtCodeListRow;
+                EXIT WHEN vCursorHier%notfound;
+                -- Launch the feeding of each Concept that is loaded by the current level 1 hierarchy
+                feedMasterData(vtCodeListRow.code, 'ConceptDefinition', pi_Code); -- Add upper to pi_CdCode
+            END LOOP;
+
+            CLOSE vCursorHier;
+        END IF;
+
+        --Loop on insert/updates to make
+        vSqlQuery1 := 'SELECT DISTINCT '
+                      || vCdTempTable
+                      || '.Type, '
+                      || 'xmdrouting.TargetTable, '
+                      || 'xmdrouting.TriggerByRefData, '
+                      || 'xmdrouting.Ordre,'
+                      || vCdTempTable
+                      || '.Key ,'
+                      || vCdTempTable
+                      || '.DataName '
+                      || 'FROM '
+                      || vCdTempTable
+                      || ', xmdrouting '
+                      || 'WHERE UPPER('
+                      || vCdTempTable
+                      || '.CDCode) = UPPER(xmdrouting.code) AND '
+                      || vCdTempTable
+                      || '.Type = xmdrouting.type AND '
+                      || vCdTempTable
+                      || '.DataName = xmdrouting.property AND '
+                      || 'xmdrouting.whereclause = '
+                      || q'[']'
+                      || 'Y'
+                      || q'[']'
+                      || ' AND '
+                      || vCdTempTable
+                      || '.DirtyFlag = 0  '
+                      || ' ORDER BY xmdrouting.Ordre';
+
+        writelog('query 1:' || vSqlQuery1);
+        writelog('Beginning cursor1 for key ' || vMainKey);
+        OPEN vCursor1 FOR vSqlQuery1;
+
+        LOOP
+            vRowCount1 := vCursor1%rowcount;
+            FETCH vCursor1 INTO vtDataTargetRow;
+            EXIT WHEN vCursor1%notfound;
+         
+    -- feed the data for the concept if it should not be trigger by a level 1 hierarchy
+    -- or if the function as been trigger by the level 1 hierarchy associatd to the concept
+
+            IF ( vtDataTargetRow.triggerbydata IS NULL OR pi_TriggerByData IS NULL )		-- int�gration master data no hierarchy
+
+            OR ( vtDataTargetRow.triggerbydata IS NOT NULL OR pi_TriggerByData IS NULL )  -- Int�gration master data avec hierarchy
+
+            OR ( vtDataTargetRow.triggerbydata IS NULL OR pi_TriggerByData IS NOT NULL )  -- Int�gration MD par hierarchy
+
+             THEN
+                vMainTargetTable := vtDataTargetRow.targettable;
+                vMainType := vtDataTargetRow.type;
+                vMainOrdre := vtDataTargetRow.ordre;
+                vMainKey := vtDataTargetRow.key;
+                writelog('Key to manage : ' || vMainKey);
+                vLineCount := 0;
+      -- Check if data must be loaded (available on the level 1 hierarchy)  
+                IF pi_TriggerByData IS NOT NULL THEN
+                    vSqlQueryLoadByRef := 'SELECT count(distinct XMD_WK_HIERARCHY.Key)  '
+                                          || 'from XMD_WK_HIERARCHY, '
+                                          || vCdTempTable
+                                          || ' WHERE '
+                                          || vCdTempTable
+                                          || '.key ='
+                                          || q'[']'
+                                          || vMainKey
+                                          || q'[']'
+                                          || ' AND '
+                                          || vCdTempTable
+                                          || '.DataName  = '
+                                          || q'[']'
+                                          || 'ConceptInformationCode'
+                                          || q'[']'
+                                          || ' and 
+                               UPPER(XMD_WK_HIERARCHY.CDCODE) = UPPER('
+                                          || q'[']'
+                                          || pi_TriggerByData
+                                          || q'[']'
+                                          || ') AND 
+                                XMD_WK_HIERARCHY.DataName = '
+                                          || q'[']'
+                                          || 'ConceptInformationCode'
+                                          || q'[']'
+                                          || ' AND '
+                                          || vCdTempTable
+                                          || '.DataValue = XMD_WK_HIERARCHY.DataValue';
+
+                    writelog('vSqlQueryLoadByReffor key '
+                             || vMainKey
+                             || ':'
+                             || vSqlQueryLoadByRef);
+                    EXECUTE IMMEDIATE vSqlQueryLoadByRef
+                    INTO vCodeExistInHierarchy;
+                    writeLog('QUBR -> vLineCount = ' || vLineCount);
+                END IF;
+                
+          -- Get keys to check if insert or update
+                vSqlQuery2 := 'SELECT '
+                              || vCdTempTable
+                              || '.Type, '
+                              || vCdTempTable
+                              || '.CDCode, '
+                              || vCdTempTable
+                              || '.DataName, '
+                              || vCdTempTable
+                              || '.DataValue, '
+                              || 'xmdrouting.TargetTable, '
+                              || 'xmdrouting.TargetColumn, '
+                              || 'xmdrouting.TargetColumnMaxLength, '
+                              || 'xmdrouting.TargetDataType, '
+                              || 'xmdrouting.WhereClause, '
+                              || 'xmdrouting.Ordre '
+                              || 'FROM '
+                              || vCdTempTable
+                              || ', xmdrouting '
+                              || 'WHERE UPPER('
+                              || vCdTempTable
+                              || '.CDCode) = UPPER(xmdrouting.code) AND '
+                              || vCdTempTable
+                              || '.Type = xmdrouting.type AND '
+                              || vCdTempTable
+                              || '.DataName = xmdrouting.property AND '
+                              || vCdTempTable
+                              || '.Type = '
+                              || q'[']'
+                              || vMainType
+                              || q'[']'
+                              || ' AND '
+                              || vCdTempTable
+                              || '.Key = '
+                              || q'[']'
+                              || vMainKey
+                              || q'[']'
+                              || ' AND '
+                              || 'xmdrouting.WhereClause = '
+                              || q'[']'
+                              || 'Y'
+                              || q'[']'
+                              || ' AND '
+                              || 'xmdrouting.TargetTable = '
+                              || q'[']'
+                              || vMainTargetTable
+                              || q'[']'
+                              || ' AND '
+                              || 'xmdrouting.Ordre = '
+                              || q'[']'
+                              || vMainOrdre
+                              || q'[']';
+
+                writelog('query 2 for key '
+                         || vMainKey
+                         || ':'
+                         || vSqlQuery2);
+                vSqlStmt1 := '';
+                vSqlIsRecordAlreadyExistWhereStmt := '';
+                writelog('Beginning cursor2 for key ' || vMainKey);
+                OPEN vCursor2 FOR vSqlQuery2;
+
+                LOOP
+                    vRowCount2 := vCursor2%rowcount;
+                    FETCH vCursor2 INTO vtDataConfDataRow;
+                    EXIT WHEN vCursor2%notfound;
+                    writelog('In loop. vSqlStmt1 : ' || vSqlStmt1);
+                    IF vtDataConfDataRow.targetcolumnmaxlength IS NULL THEN
+                        vDataValue := vtDataConfDataRow.datavalue;
+                    ELSE
+                        vDataValue := substr(vtDataConfDataRow.datavalue, 1, vtDataConfDataRow.targetcolumnmaxlength);
+                    END IF;
+
+                    vSqlStmt1 := vSqlStmt1
+                                 || vtDataConfDataRow.targetcolumn
+                                 || ' = '
+                                 || q'[']'
+                                 || vDataValue
+                                 || q'[']'
+                                 || ' AND ';
+                    
+                    IF vtDataConfDataRow.targetcolumn != 'LNGCODE' THEN
+                        vSqlIsRecordAlreadyExistWhereStmt := vSqlIsRecordAlreadyExistWhereStmt
+                                                          || 'A.'
+                                                          || vtDataConfDataRow.targetcolumn
+                                                          || ' = '
+                                                          || q'[']'
+                                                          || vDataValue
+                                                          || q'[']'
+                                                          || ' AND ';
+                    END IF;
+                    writelog('vSqlIsRecordAlreadyExistWhereStmt = ' || vSqlIsRecordAlreadyExistWhereStmt);
+                END LOOP;
+
+                CLOSE vCursor2;
+                writelog('End cursor2 for key ' || vMainKey);
+
+          -- Get default value for the Where statement
+                vDefaultValueWhereStmt := getroutingdefaultvaluestatement(pi_Code, vMainTargetTable, vMainOrdre, vMainKey);
+                writelog('vSqlStmt1 pre concat : ' || vSqlStmt1);
+                vSqlStmt1 := vSqlStmt1 || vDefaultValueWhereStmt;
+                writelog('vSqlStmt1 post concat : ' || vSqlStmt1);
+                vSqlIsRecordAlreadyExistWhereStmt := vSqlIsRecordAlreadyExistWhereStmt || vDefaultValueWhereStmt;
+                writelog('vSqlIsRecordAlreadyExistWhereStmt = ' || vSqlIsRecordAlreadyExistWhereStmt);
+
+          -- Remove last 'AND'
+                vSqlStmt1 := substr(vSqlStmt1, 1, length(vSqlStmt1) - 5);
+                vSqlIsRecordAlreadyExistWhereStmt := substr(vSqlIsRecordAlreadyExistWhereStmt, 1, length(vSqlIsRecordAlreadyExistWhereStmt) - 5);
+
+          -- Build check query and execute
+                vSqlStmt := 'SELECT COUNT(*) FROM '
+                            || vMainTargetTable
+                            || ' WHERE '
+                            || vSqlStmt1;
+                writelog('sqlstmt for key '
+                         || vMainKey
+                         || ':'
+                         || vSqlStmt);
+                EXECUTE IMMEDIATE vSqlStmt
+                INTO vLineCount;
+                writelog('linecount for key '
+                        || vMainKey
+                        || ':'
+                        || vLineCount);
+                         
+                vSqlIsRecordAlreadyExistFinalStmt := 'SELECT COUNT(*) FROM '
+                                             || vMainTargetTable
+                                             || ' A, '
+                                             || vCdTempTable
+                                             || ' B WHERE B.TYPE = ''ConceptInformation'''
+                                             ||' AND B.DATANAME = ''ConceptInformationCode'' AND B.KEY LIKE (REGEXP_SUBSTR('''
+                                             || vMainKey
+                                             || ''', ''\d*'')) AND '
+                                             || vSqlIsRecordAlreadyExistWhereStmt;
+                -- get rid of eventual lngcode statement in the where clause of the query
+                vSqlIsRecordAlreadyExistFinalStmt := REGEXP_REPLACE(vSqlIsRecordAlreadyExistFinalStmt ,' AND LNGCODE = ''.{2}''','',1,0,'i');
+                
+                EXECUTE IMMEDIATE vSqlIsRecordAlreadyExistFinalStmt INTO vIsRecordeZlreadyExistCount;
+                
+                writelog('vSqlIsRecordAlreadyExistFinalStmt = ' ||vSqlIsRecordAlreadyExistFinalStmt);
+                writelog('vIsRecordeZlreadyExistCount = ' || vIsRecordeZlreadyExistCount);
+                writelog('vCodeExistInHierarchy = ' || vCodeExistInHierarchy);
+                
+                IF vLineCount > 0 OR vIsRecordeZlreadyExistCount > 0 or (vCodeExistInHierarchy > 0 or vCodeExistInHierarchy is null) THEN 
+          -- Loop on all the temp table
+                vSqlStmt := '';
+                vSqlStmt1 := '';
+                vSqlStmt2 := '';
+                vSqlQuery3 := 'SELECT '
+                              || vCdTempTable
+                              || '.Type, '
+                              || vCdTempTable
+                              || '.CDCode, '
+                              || vCdTempTable
+                              || '.DataName, '
+                              || vCdTempTable
+                              || '.DataValue, '
+                              || 'xmdrouting.TargetTable, '
+                              || 'xmdrouting.TargetColumn, '
+                              || 'xmdrouting.TargetColumnMaxLength, '
+                              || 'xmdrouting.TargetDataType, '
+                              || 'xmdrouting.WhereClause, '
+                              || 'xmdrouting.Ordre '
+                              || 'FROM '
+                              || vCdTempTable
+                              || ', xmdrouting '
+                              || 'WHERE UPPER('
+                              || vCdTempTable
+                              || '.CDCode) = UPPER(xmdrouting.code) AND '
+                              || vCdTempTable
+                              || '.Type = xmdrouting.type  AND '
+                              || vCdTempTable
+                              || '.DataName = xmdrouting.property AND '
+                              || vCdTempTable
+                              || '.Type = '
+                              || q'[']'
+                              || vMainType
+                              || q'[']'
+                              || '  AND '
+                              || vCdTempTable
+                              || '.Key = '
+                              || q'[']'
+                              || vMainKey
+                              || q'[']'
+                              || ' AND '
+                              || 'xmdrouting.TargetTable = '
+                              || q'[']'
+                              || vMainTargetTable
+                              || q'[']'
+                              || ' AND '
+                              || 'xmdrouting.Ordre = '
+                              || q'[']'
+                              || vMainOrdre
+                              || q'[']'
+                              || ' ORDER BY xmdrouting.ordre';
+
+                writelog('query 3 for key '
+                         || vMainKey
+                         || ':'
+                         || vSqlQuery3);
+                vSqlQuery4 := 'SELECT
+                          xmdrouting.Code,
+                          xmdrouting.Type,
+                          xmdrouting.TargetTable, 
+                          xmdrouting.TargetColumn, 
+                          xmdrouting.TargetColumnMaxLength,
+                          xmdrouting.Ordre,
+                          xmdrouting.Property ,
+                          xmdrouting.WhereClause
+                          from xmdrouting
+                          Where   
+                          xmdrouting.Ordre = '
+                              || q'[']'
+                              || vMainOrdre
+                              || q'[']'
+                              || ' AND 
+                          xmdrouting.TargetTable = '
+                              || q'[']'
+                              || vMainTargetTable
+                              || q'[']'
+                              || ' AND
+                          UPPER(xmdrouting.Code) = UPPER('
+                              || q'[']'
+                              || pi_Code
+                              || q'[']'
+                              || ') AND
+                          xmdrouting.Type = '
+                              || q'[']'
+                              || 'DefaultValue'
+                              || q'[']';
+
+                writelog('query 4 for key '
+                         || vMainKey
+                         || ':'
+                         || vSqlQuery4);
+                writelog('Beginning cursor3 for key ' || vMainKey);
+                OPEN vCursor3 FOR vSqlQuery3;
+
+                LOOP
+                    vRowCount3 := vCursor3%rowcount;
+                    writelog('Cursor 3 for key '
+                             || vMainKey
+                             || ', v_rowcount3 = '
+                             || vRowCount3);
+                    FETCH vCursor3 INTO vtAllDataConfDataRow;
+                    EXIT WHEN vCursor3%notfound;
+
+               -- Check datatype of target and convert if needed
+                    IF vtAllDataConfDataRow.targetdatatype IS NOT NULL THEN
+                        IF vtAllDataConfDataRow.targetdatatype = 'OneCharBoolean' THEN
+                            IF ( vtAllDataConfDataRow.datavalue = 'True' ) THEN
+                                vtAllDataConfDataRow.datavalue := 'Y';
+                            ELSE
+                                vtAllDataConfDataRow.datavalue := 'N';
+                            END IF;
+
+                        ELSIF vtAllDataConfDataRow.targetdatatype = 'DATE' THEN
+                            IF vtAllDataConfDataRow.datavalue IS NOT NULL THEN
+                                vDate := to_timestamp_tz(vtAllDataConfDataRow.datavalue, vMessageDateFormat);
+                                vtAllDataConfDataRow.datavalue := to_char(vDate, vDefaultDateFormat);
+                            END IF;
+                        ELSIF vtAllDataConfDataRow.targetdatatype = 'CharacteristicType' THEN
+                            IF ( vtAllDataConfDataRow.datavalue = 'T' ) THEN
+                                vtAllDataConfDataRow.datavalue := 'C';
+                            END IF;
+                        END IF;
+                    END IF;
+
+                    IF vtAllDataConfDataRow.targetcolumnmaxlength IS NULL THEN
+                        vDataValue := vtAllDataConfDataRow.datavalue;
+                    ELSE
+                        vDataValue := substr(vtAllDataConfDataRow.datavalue, 1, vtAllDataConfDataRow.targetcolumnmaxlength);
+                    END IF;
+
+                    IF vLineCount = 0 THEN
+                        writelog('Cursor 3 for key '
+                                 || vMainKey
+                                 || ', linecount = 0');
+                -- Handle INSERT
+                        vSqlStmt1 := vSqlStmt1
+                                     || vtAllDataConfDataRow.targetcolumn
+                                     || ',';
+                        writelog('Cursor 3 for key '
+                                 || vMainKey
+                                 || ', linecount = 0, sqlstmt1 = '
+                                 || vSqlStmt1);
+                        vSqlStmt2 := vSqlStmt2
+                                     || q'[']'
+                                     || mdencodestringbeforeinsert(vDataValue)
+                                     || q'[']'
+                                     || ',';
+
+                        writelog('Cursor 3 for key '
+                                 || vMainKey
+                                 || ', linecount = 0, sqlstmt2 = '
+                                 || vSqlStmt2);
+                    ELSE
+                        writelog('Cursor 3 for key '
+                                 || vMainKey
+                                 || ', linecount != 0');
+                        IF vtAllDataConfDataRow.whereclause = 'N' THEN
+                            writelog('Cursor 3 for key '
+                                     || vMainKey
+                                     || ', WhereClause = N');
+                  -- Handle values
+                            vSqlStmt1 := vSqlStmt1
+                                         || vtAllDataConfDataRow.targetcolumn
+                                         || ' = '
+                                         || q'[']'
+                                         || mdencodestringbeforeinsert(vDataValue)
+                                         || q'[']'
+                                         || ',';
+
+                            writelog('Cursor 3 for key '
+                                     || vMainKey
+                                     || ', WhereClause = N, sqlstmt1 = '
+                                     || vSqlStmt1);
+                        ELSE
+                            writelog('Cursor 3 for key '
+                                     || vMainKey
+                                     || ', WhereClause != N');
+                  -- Handle keys
+                            vSqlStmt2 := vSqlStmt2
+                                         || vtAllDataConfDataRow.targetcolumn
+                                         || ' = '
+                                         || q'[']'
+                                         || mdencodestringbeforeinsert(vDataValue)
+                                         || q'[']'
+                                         || ' AND ';
+
+                            writelog('Cursor 3 for key '
+                                     || vMainKey
+                                     || ', WhereClause != N, sqlstmt2'
+                                     || vSqlStmt2);
+                        END IF;
+
+                    END IF;
+
+                END LOOP;
+
+                CLOSE vCursor3;
+                writelog('End cursor3 for key ' || vMainKey);
+
+          -- ADD default value to query
+                writelog('Beginning cursor4 for key ' || vMainKey);
+                OPEN vCursor4 FOR vSqlQuery4;
+
+               LOOP
+                    vRowCount4 := vCursor4%rowcount;
+                    FETCH vCursor4 INTO vtAllRoutingConfigAndDataRow;
+                    EXIT WHEN vCursor4%notfound;                   
+                -- Handle INSERT
+                    IF vLineCount = 0 THEN
+                        vSqlStmt1 := vSqlStmt1
+                                     || vtAllRoutingConfigAndDataRow.targetcolumn
+                                     || ',';
+                        vSqlStmt2 := vSqlStmt2
+                                     || vtAllRoutingConfigAndDataRow.property
+                                     || ',';
+                -- Handle UPDATE
+                    ELSE
+					
+						if vtAllRoutingConfigAndDataRow.whereclause= 'N' then										
+							vsqlstmt1 := vsqlstmt1
+										 || vtAllRoutingConfigAndDataRow.targetcolumn
+										 || ' = '
+										 || vtAllRoutingConfigAndDataRow.property
+										 || ',';
+						else 
+							vSqlStmt2 := vSqlStmt2
+                                     || vtAllRoutingConfigAndDataRow.targetcolumn
+                                     || ' = '
+                                     || vtAllRoutingConfigAndDataRow.property
+                                     || ' and ';
+						end if;
+                    END IF;
+
+                    writelog('Cursor 4 for key '
+                             || vMainKey
+                             || ', sqlstmt1 = '
+                             || vSqlStmt1
+                             || ', sqlstmt2 = '
+                             || vSqlStmt2);
+
+                END LOOP;	
+
+                CLOSE vCursor4;
+                writelog('End cursor4 for key ' || vMainKey);
+
+          -- Build insert/update query
+                writelog('vSqlStmt1 length = ' || length(vSqlStmt1));
+                IF length(vSqlStmt1) > 0 THEN
+                    writelog('QUBR : Build insert/update query');
+                    vSqlStmt1 := substr(vSqlStmt1, 1, length(vSqlStmt1) - 1);
+		  -- first condition : integration master data no hierarchy
+          -- second condition : Integration MD par hierarchy
+          -- third condition : If MD integration triggered by hierarchy but concept info code already exists
+                   IF vLineCount = 0 AND ( ( vtDataTargetRow.TRIGGERBYDATA IS NULL AND pi_TriggerByData IS NULL )
+                                        OR ( vtDataTargetRow.TRIGGERBYDATA IS NOT NULL AND pi_TriggerByData IS NOT NULL )
+                                        OR ( vtDataTargetRow.TRIGGERBYDATA IS NOT NULL AND (vIsRecordeZlreadyExistCount != NULL OR vIsRecordeZlreadyExistCount > 0)) 
+                                        ) THEN
+
+              -- Handle INSERT
+                        vSqlStmt2 := substr(vSqlStmt2, 1, length(vSqlStmt2) - 1);
+                        vSqlStmt := 'INSERT INTO '
+                                    || vMainTargetTable
+                                    || ' ('
+                                    || vSqlStmt1
+                                    || ')'
+                                    || ' VALUES ('
+                                    || vSqlStmt2
+                                    || ')';
+                        -- Set insert flag for simultaneous insert in FM & OD
+                        IF vSqlStmt IS NOT NULL AND vMainTargetTable IN ('VLGENERALELEM','QMOPERATION','QMCHARACTERISTIC','VLINSTRTYPE') THEN
+                        insertflagod := TRUE;
+                        END IF;
+
+                    ELSE
+                        IF vLineCount > 0 THEN
+              -- Handle UPDATE
+                            vSqlStmt2 := substr(vSqlStmt2, 1, length(vSqlStmt2) - 5);
+                            vSqlStmt := 'UPDATE '
+                                        || vMainTargetTable
+                                        || ' SET '
+                                        || vSqlStmt1
+                                        || ' WHERE '
+                                        || vSqlStmt2
+                                        || ' and system  = '
+                                        || q'[']'
+                                        || 'EXT'
+                                        || q'[']';
+
+                            IF length(vDefaultValueWhereStmt) > 0 THEN
+                                vSqlStmt := vSqlStmt
+                                            || ' AND '
+                                            || vDefaultValueWhereStmt;
+                                vSqlStmt := substr(vSqlStmt, 1, length(vSqlStmt) - 5);
+                            END IF;
+                        -- Set update flag for simultaneous update in FM & OD
+                        IF vSqlStmt IS NOT NULL AND vMainTargetTable IN ('VLGENERALELEM','QMOPERATION','QMCHARACTERISTIC','VLINSTRTYPE') THEN
+                        updateflagod := TRUE;
+                        END IF;
+                        END IF;
+                    END IF;
+
+                    IF vSqlStmt IS NOT NULL THEN
+                        writelog('final query for key '
+                                 || vMainKey
+                                 || ':'
+                                 || vSqlStmt);
+                        EXECUTE IMMEDIATE vSqlStmt;
+                        vSqlUpdateDirtyFlag := ' Update '
+                                               || vCdTempTable
+                                               || ' SET DirtyFlag = 1 where '
+                                               || vCdTempTable
+                                               || '.Type = '
+                                               || q'[']'
+                                               || vMainType
+                                               || q'[']'
+                                               || ' AND '
+                                               || vCdTempTable
+                                               || '.Key=  '
+                                               || q'[']'
+                                               || vMainKey
+                                               || q'[']';
+
+                        writelog('update dirty flag query:' || vSqlUpdateDirtyFlag);
+                        EXECUTE IMMEDIATE vSqlUpdateDirtyFlag;
+                    END IF;
+
+                END IF;
+				-- MESSC-5 Master Data RD4SU interface: MES => OD 
+				-- MESSC-83 VLGENERALELEM to PPC.PPC_MD_DOMAINS
+      IF   insertflagod OR updateflagod THEN			
+				IF vMainTargetTable = 'VLGENERALELEM' THEN
+				kmpRD4PSIMDODSyncPrx.syncDomainFM2OD (pi_DomainName => pi_code);
+				END IF;
+
+				--MESSC-157 Synchronization of test catalogue master data in OD
+				IF vMainTargetTable =  'QMOPERATION' THEN
+				sql_statement_1 := 'select distinct '||vCdTempTable||'.datavalue from '||vCdTempTable|| ' where ' || vCdTempTable || '.Type = ' || q'[']' || 'ConceptInformation' || q'[']' || ' AND ' ||vCdTempTable ||'.DataName = ' || q'[']' || 'ConceptInformationCode' || q'[']' || ' AND ' || vCdTempTable || '.Key = ' || q'[']' || vMainKey || q'[']' ;
+				EXECUTE IMMEDIATE sql_statement_1 into vQMOPName;
+				sql_statement_4 := 'select distinct '||vCdTempTable||'.datavalue from '||vCdTempTable|| ' where ' || vCdTempTable || '.Type = ' || q'[']' || 'Attribute' || q'[']' || ' AND ' ||vCdTempTable ||'.DataName = ' || q'[']' || 'TST_INSTRUCTION_T_QFE' || q'[']' || ' AND ' || vCdTempTable || '.Key = ' || q'[']' || vMainKey || q'[']' ;
+				EXECUTE IMMEDIATE sql_statement_4 into vQmInstrType;
+				kmpRD4PSIMDODSyncPrx.syncTestTypeFM2OD (pi_TestType => vQMOPName,
+                                                  pi_InstrType => vQmInstrType);
+				END IF;
+          
+				IF vMainTargetTable = 'QMCHARACTERISTIC' THEN
+				sql_statement_2 := 'select distinct '||vCdTempTable||'.datavalue from '||vCdTempTable|| ' where ' || vCdTempTable || '.Type = ' || q'[']' || 'ConceptInformation' || q'[']' || ' AND ' ||vCdTempTable ||'.DataName = ' || q'[']' || 'ConceptInformationCode' || q'[']' || ' AND ' || vCdTempTable || '.Key = ' || q'[']' || vMainKey || q'[']' ;
+				EXECUTE IMMEDIATE sql_statement_2 into vQMCharName; 
+				kmpRD4PSIMDODSyncPrx.syncTestCharFM2OD (pi_Characteristic => vQMCharName);      
+				END IF;
+          
+				IF vMainTargetTable = 'VLINSTRTYPE' THEN
+				sql_statement_3 := 'select distinct '||vCdTempTable||'.datavalue from '||vCdTempTable|| ' where ' || vCdTempTable || '.Type = ' || q'[']' || 'ConceptInformation' || q'[']' || ' AND ' ||vCdTempTable ||'.DataName = ' || q'[']' || 'ConceptInformationCode' || q'[']' || ' AND ' || vCdTempTable || '.Key = ' || q'[']' || vMainKey || q'[']' ;
+				EXECUTE IMMEDIATE sql_statement_3 into vInstrType;
+				sql_statement_5 := 'select distinct '||vCdTempTable||'.datavalue from '||vCdTempTable|| ' where ' || vCdTempTable || '.Type = ' || q'[']' || 'ConceptInformation' || q'[']' || ' AND ' ||vCdTempTable ||'.DataName = ' || q'[']' || 'ShortDescription' || q'[']' || ' AND ' || vCdTempTable || '.Key = ' || q'[']' || vMainKey || q'[']' ;          
+				EXECUTE IMMEDIATE sql_statement_5 into vInstrDesc;
+				kmpRD4PSIMDODSyncPrx.syncInstrTypeFM2OD (pi_InstrTypeID => vInstrType,
+                                                  pi_InstrTypeDesc => vInstrDesc);
+				END IF;
+        insertflagod := FALSE;
+        updateflagod := FALSE;     
+      END IF;				
+				-- MESSC-5 Master Data RD4SU interface: MES => OD
+
+            END IF;
+			END IF;
+
+        END LOOP;
+
+        CLOSE vCursor1;
+        writelog('End cursor1 for key ' || vMainKey);
+
+  -- Update the dirty flag of rows used by the routing table to insert/update data
+ /* OPEN vCursor1 FOR vSqlQuery1;
+    LOOP
+      vRowCount1 := vCursor1%ROWCOUNT;
+      FETCH vCursor1 INTO vtDataTargetRow; 
+          EXIT WHEN vCursor1%NOTFOUND;        
+        -- Update DirtyFlag of modified data
+      vSqlUpdateDirtyFlag :=' Update ' ||  vCdTempTable || ' SET DirtyFlag = 1 where '
+      ||  vCdTempTable  || '.Type = ' || q'[']' ||   vtDataTargetRow.Type || q'[']' || ' AND ' 
+      ||  vCdTempTable  || '.Key=  ' || q'[']' || vtDataTargetRow.Key || q'[']' ;
+
+      writelog('update dirty flag query:' || vSqlUpdateDirtyFlag);
+      EXECUTE IMMEDIATE vSqlUpdateDirtyFlag;
+
+      EXIT WHEN vCursor1%NOTFOUND;
+    END LOOP;
+  CLOSE vCursor1; */
+
+    END feedMasterData;
+
+FUNCTION getRoutingDefaultValueStatement
+(
+  pi_Code IN VARCHAR2,
+  pi_MainTargetTable IN VARCHAR2,
+  pi_MainOrder IN NUMBER,
+  pi_MainKey IN VARCHAR2
+)
+RETURN VARCHAR2 AS
+  vDefaultValueWhereStmt VARCHAR2(512);
+  vSqlQueryRoutingDefaultValue VARCHAR2(2048);
+  TYPE RoutingDefaultValueCursor IS REF CURSOR;
+  vRoutingDefaultValueCursor RoutingDefaultValueCursor;
+  vRoutingDefaultValueRowCount NUMBER(28);
+  vRoutingDefaultValueText VARCHAR2(299);
+  vtRoutingDefaultValueRow RoutingDefaultValue;
+BEGIN
+  vDefaultValueWhereStmt := '';
+  vSqlQueryRoutingDefaultValue := 
+  'SELECT
+      xmdrouting.TargetColumn,
+      xmdrouting.Property
+  FROM
+      xmdrouting
+  WHERE
+      xmdrouting.Code = '|| q'[']' ||  pi_Code || q'[']' ||' AND
+      xmdrouting.TargetTable = '|| q'[']' ||  pi_MainTargetTable || q'[']' ||' AND
+      xmdrouting.WhereClause = '|| q'[']' || 'Y' || q'[']' ||' AND
+      xmdrouting.Type = '|| q'[']' || 'DefaultValue' || q'[']' ||' AND
+      xmdrouting.Ordre = '|| q'[']' ||  pi_MainOrder || q'[']';
+
+  writelog('vSqlQueryRoutingDefaultValue for key ' || pi_MainKey || ':' || vSqlQueryRoutingDefaultValue);
+
+  writeLog('Beginning vRoutingDefaultValueCursor for key ' || pi_mainKey);
+  OPEN vRoutingDefaultValueCursor FOR vSqlQueryRoutingDefaultValue;
+    LOOP
+        vRoutingDefaultValueRowCount := vRoutingDefaultValueCursor%ROWCOUNT;
+        FETCH vRoutingDefaultValueCursor INTO vtRoutingDefaultValueRow; 
+        EXIT WHEN vRoutingDefaultValueCursor%NOTFOUND;                   
+        vDefaultValueWhereStmt := vDefaultValueWhereStmt || vtRoutingDefaultValueRow.TargetColumn || ' = ' || vtRoutingDefaultValueRow.Property || ' AND ';
+        writeLog('Cursor vRoutingDefaultValueCursor for key ' || pi_mainKey || ', vDefaultValueWhereStmt = ' || vDefaultValueWhereStmt);
+    END LOOP;
+  CLOSE vRoutingDefaultValueCursor;
+  writeLog('End vRoutingDefaultValueCursor for key ' || pi_mainKey || ', vDefaultValueWhereStmt = ' || vDefaultValueWhereStmt);
+  return vDefaultValueWhereStmt;
+END getRoutingDefaultValueStatement;
+
+
+
+FUNCTION isTableExists
+ (
+  tableName IN VARCHAR2 
+)
+RETURN BOOLEAN AS 
+  sqlquery VARCHAR2(2048);
+  l_cnt INTEGER;
+BEGIN
+	sqlquery := 'SELECT COUNT(*)
+                 FROM dba_tables
+                 WHERE table_name = ' || q'[']' || tableName || q'[']';
+
+    writelog('isTableExists sqlquery:' || sqlquery);				 
+	EXECUTE IMMEDIATE sqlquery INTO l_cnt; 
+    writelog('isTableExists result:' || l_cnt);
+    return l_cnt > 0;
+
+END isTableExists;
+
+
+FUNCTION hashTableName(
+pi_Name in varchar2,
+pi_Type in varchar2
+)
+return varchar2 as
+  pi_Name_Final VARCHAR2(128);
+begin
+    pi_Name_Final := REPLACE(UPPER(pi_Name), '+', '_');
+    if(pi_Type = 'Hierarchy') then
+        return 'XMD_WK_HIERARCHY';
+    else
+         if(LENGTH(pi_Name_Final) > 23) then
+         -- dbms_output.put_line(SUBSTR(pi_conceptName,1,22));        
+         -- dbms_output.put_line(dbms_crypto.hash(UTL_RAW.CAST_TO_RAW('NN_DEFECT_ORIGIN_QFE+DEFECT_LOC_SU'), dbms_crypto.HASH_MD5)); 
+          -- dbms_output.put_line(dbms_crypto.hash(UTL_RAW.CAST_TO_RAW('NN_DEFECT_ORIGIN_QFE+DEFECT_LOC_SA'), dbms_crypto.HASH_MD5)); 
+          -- dbms_output.put_line(   'XMD_WK_' || SUBSTR(pi_conceptName,1,17) || SUBSTR(dbms_crypto.hash(UTL_RAW.CAST_TO_RAW(pi_conceptName), dbms_crypto.HASH_MD5),1,5));    
+          return  'XMD_WK_' || SUBSTR(pi_Name_Final,1,17) || SUBSTR(dbms_crypto.hash(UTL_RAW.CAST_TO_RAW(pi_Name_Final), dbms_crypto.HASH_MD5),1,5);
+                   
+        else
+            return 'XMD_WK_'||pi_Name_Final;
+        end if;
+    end if;
+
+end;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   writelog
+--
+-- DESCRIPTION: .
+--
+-- HISTORY:     2023-03-03 10:54:15 +0100 
+--
+-- @param logstring     The log string
+--
+-- @throws none
+--
+PROCEDURE writelog(
+  logstring IN VARCHAR2
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'writelog';
+BEGIN
+    --gloLogPrj.TraceIn ('',LOCATION);
+    gloLogPrj.Dbg ('Debug '|| logstring, LOCATION);
+    --gloLogPrj.TraceOut ('',LOCATION);
+
+    --INSERT INTO xtmplog
+    --VALUES (TO_CHAR(SYSTIMESTAMP, 'YYYY-MM-DD HH24:MI:SS.FF3' ), logstring);
+    --COMMIT;
+END writelog;
+-- ===========================================================================
+-- PROCEDURE:   ErrorHandler
+--
+-- DESCRIPTION: General error handler.
+--
+-- HISTORY:     Generated on Mon Oct 16 11:01:50 CEST 2023
+--
+-- @param pi_TlgType  Type (name) of the telegram
+-- @param pi_TlgData  Payload of the telegram
+-- @param pi_Date     Date/time when the telegram was enqueued
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE ErrorHandler(
+  pi_SQLCode IN INTEGER,
+  pi_ErrMesg IN VARCHAR2,
+  pi_TlgType IN gloTlg.typTlgType,
+  pi_Data IN gloTlg.typTlgData,
+  pi_DTCreated IN DATE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'ErrorHandler';
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  gloLogPrj.Err ('Error '|| pi_SQLCode ||' ' || pi_ErrMesg, LOCATION);
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END ErrorHandler;
+
+--=============================================================================
+END kmpEXT2PSIArbAMTmpl;

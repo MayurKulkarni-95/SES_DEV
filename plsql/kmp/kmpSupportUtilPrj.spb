@@ -1,0 +1,933 @@
+create or replace PACKAGE BODY        kmpSupportUtilPrj AS
+-- ===========================================================================
+--
+-- PACKAGE:      kmpSupportUtilPrj
+--
+-- DESCRIPTION:  project specifc functions for support reporting
+--
+-- HISTORY:      Created: C. de Groot July 13, 2016 - CQ13382
+--
+-- ===========================================================================
+--
+-- Local constants
+-- ---------------
+PACKNAME     CONSTANT VARCHAR2(20) := 'kmpSupportUtilPrj.';
+
+
+-- ===========================================================================
+--
+-- PROCEDURE:   dispatch
+--
+-- DESCRIPTION: This function is used to run multiple procedures in this package
+--              the reason for this procedure is to handle the day light savings
+--              of the GLO_TIMER that is calling this procedure
+--
+--
+-- HISTORY:     Created: C. de Groot July 13, 2016 - CQ13382
+--              Mani.Saxena modification for our cyclic job
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE dispatch(
+  pi_Ide         IN INTEGER := NULL,
+  pi_Code        IN Gloipc.typMesgCode := NULL,
+  pi_Data        IN Gloipc.typMesgBuf := NULL,
+  pi_Sender      IN Gloipc.typIPCName := NULL,
+  pi_Prio        IN INTEGER := NULL,
+  pi_DTCreated   IN DATE := NULL
+)
+
+IS
+  LOCATION              Glolog.typContext := PACKNAME || 'dispatch';
+  vCurrentInterval      NUMBER;
+  vCurrentTimestamp     TIMESTAMP WITH TIME ZONE;
+  vNextTimestamp        TIMESTAMP WITH TIME ZONE;
+  vGLO_TIMER_NAME       SUPPORT_UTIL_INSTR.GLO_TIMER_NAME%TYPE := pi_Code;
+  vCurrentHour          NUMBER;
+  vNextIntervalHour     NUMBER;
+  vLogWasEnabled        BOOLEAN := FALSE;
+
+BEGIN
+  --Disable logging based on the constant
+  IF kmpSupportUtilPrj.DETAILED_LOGGING = Glo.FLAG_NO
+  THEN
+    vLogWasEnabled := gloLog.isEnabled;
+    gloLog.disable;
+  END IF;
+
+  gloLogPrj.traceIn('Executing Utility Checks', LOCATION);
+
+-- This section is used to automatically increment the GLO_TIMER start time for daylight savings time changes.
+-- If it will be used, you will most likely need to change the time zone and validate this method
+-- correctly identifies your daylight savings time change.
+--  IF pi_Code IS NOT NULL THEN
+--
+--    gloLogPrj.dbg('Checking next interval time for daylight savings', LOCATION);
+--    
+--    SELECT INTERVAL INTO vCurrentInterval
+--    FROM GLO_TIMER
+--    WHERE NAME = vGLO_TIMER_NAME;
+--
+--    --These two timestamps are used in testing to simulate daylight savings change
+----      vCurrentTimestamp := (SYSTIMESTAMP AT TIME ZONE 'Us/Eastern' - INTERVAL '2' DAY);
+----      vNextTimestamp := ((SYSTIMESTAMP AT TIME ZONE 'Us/Eastern' - INTERVAL '2' DAY) + INTERVAL '1' SECOND * vCurrentInterval);
+--    vCurrentTimestamp := SYSTIMESTAMP AT TIME ZONE 'Us/Eastern';
+--    vNextTimestamp := (SYSTIMESTAMP AT TIME ZONE 'Us/Eastern') + INTERVAL '1' SECOND * vCurrentInterval;
+--
+--    --Check if adding the interval to the current time is equal to adding
+--    --the interval to the next timestamp. (If the interval is added to a variable containing
+--    --the current timestamp, daylight savings is not taken into account.  If the interval is added
+--    --to SYSTIMESTAMP then daylight savings is taken into account)
+--    vCurrentHour := Extract(hour from TO_TIMESTAMP(TO_CHAR((vCurrentTimestamp + vCurrentInterval/24/60/60), 'DD-MON-YYYY HH24:MI:SS'),'DD-MON-YYYY HH24:MI:SS'));
+--    vNextIntervalHour := Extract(hour from TO_TIMESTAMP(TO_CHAR(vNextTimestamp, 'DD-MON-YYYY HH24:MI:SS'),'DD-MON-YYYY HH24:MI:SS'));
+--
+--    IF vCurrentHour < vNextIntervalHour THEN
+--      gloLogPrj.detail('Daylight savings change detected, changing GLO_TIMER DTSTART for ' || vGLO_TIMER_NAME, LOCATION);
+--      gloLogPrj.detail('Must change time back an hour', location);
+--      BEGIN
+--        UPDATE GLO_TIMER
+--        SET DTSTART = TO_TIMESTAMP((TO_CHAR(vNextTimestamp, 'DD-MON-YYYY') || ' ' || TO_CHAR(TO_TIMESTAMP(TO_CHAR(DTSTART, 'HH:MI:SS AM'),'HH:MI:SS AM') - INTERVAL '1' HOUR,'HH:MI:SS AM')),'DD-MON-YYYY HH:MI:SS AM')
+--        WHERE NAME = vGLO_TIMER_NAME;
+--      EXCEPTION
+--        WHEN OTHERS THEN
+--          gloLogPrj.detail(SUBSTR(SQLERRM|| ' - ' ||DBMS_UTILITY.FORMAT_ERROR_STACK(), 1, 100), location);
+--      END;
+--
+--    ELSIF vCurrentHour > vNextIntervalHour THEN
+--      gloLogPrj.detail('Daylight savings change detected, changing GLO_TIMER DTSTART for ' || vGLO_TIMER_NAME, LOCATION);
+--      gloLogPrj.detail('Must change time forward an hour', location);
+--      BEGIN
+--        UPDATE GLO_TIMER
+--        SET DTSTART = TO_TIMESTAMP((TO_CHAR(vNextTimestamp, 'DD-MON-YYYY') || ' ' || TO_CHAR(TO_TIMESTAMP(TO_CHAR(DTSTART, 'HH:MI:SS AM'),'HH:MI:SS AM') + INTERVAL '1' HOUR,'HH:MI:SS AM')),'DD-MON-YYYY HH:MI:SS AM')
+--        WHERE NAME = vGLO_TIMER_NAME;
+--      EXCEPTION
+--        WHEN OTHERS THEN
+--          gloLogPrj.detail(SUBSTR(SQLERRM|| ' - ' ||DBMS_UTILITY.FORMAT_ERROR_STACK(), 1, 100), location);
+--      END;
+--    ELSE
+--      gloLogPrj.detail('No daylight savings change detected', LOCATION);
+--    END IF;
+--  END IF;
+
+  executeUtilChecks(pi_GLO_TIMER_NAME => vGLO_TIMER_NAME);
+
+  gloLogPrj.traceOut('Finished checkSupportUtil', LOCATION);
+
+  --Enable logging if it was disabled at the beginning of the procedure
+  IF kmpSupportUtilPrj.DETAILED_LOGGING = Glo.FLAG_NO
+  THEN
+    IF vLogWasEnabled THEN
+      gloLog.enable;
+    END IF;
+  END IF;
+
+END dispatch;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   sendMail
+--
+-- DESCRIPTION: Send an email to recipients with the specified message and subject
+--
+--
+-- HISTORY:     Created: C. de Groot July 13, 2016 - CQ13382
+--
+-- EXCEPTION:
+--
+--
+-- ===========================================================================
+PROCEDURE sendMail(
+  pi_EmailAddr    IN VARCHAR2 := NULL,
+  pi_Subject      IN VARCHAR2 := NULL,
+  pi_Msg          IN VARCHAR2 := NULL
+)
+
+IS
+  LOCATION        gloLog.typContext := PACKNAME || 'sendMail';
+  vConn           utl_smtp.connection;
+  vSubject        VARCHAR2(200) := NULL;
+  vDatabase       VARCHAR2(50) := NULL;
+  vTmpEmailAddr   VARCHAR2(500);
+  vEmailAddrCnt   NUMBER := 0;
+  vIdx            NUMBER;
+BEGIN
+
+    gloLogPrj.traceIn('Sending email to: ' || pi_EmailAddr, LOCATION);
+
+    IF (pi_EmailAddr IS NULL) THEN
+      gloLogPrj.dbg('No email address specified, so leaving', LOCATION);
+      RETURN;
+    END IF;
+
+    -- Handle exceptions while sending the email
+    BEGIN
+      -- Get the database name
+      SELECT UPPER(sys_context('USERENV','DB_NAME')) INTO vDatabase
+      FROM DUAL;
+
+      -- Build the subject line
+      --vSubject := 'Subject: ' || pi_Subject || ' (' || vDatabase || ')';
+      vSubject := 'Subject: ' || pi_Subject ;                                   -- changes done by Mani(1140600) on 05-feb-25
+
+      -- Open up the connection
+      vConn := utl_smtp.open_connection(SMTP_HOST, SMTP_PORT);
+      utl_smtp.helo(vConn, SMTP_HOST);
+      utl_smtp.mail(vConn, SEND_EMAIL_ADDR);
+
+      vTmpEmailAddr := pi_EmailAddr;
+
+      -- Loop through the email address recipients
+      WHILE ((vTmpEmailAddr IS NOT NULL) AND (vEmailAddrCnt < 10))
+      LOOP
+        -- Get the index of the email address separator
+        vIdx := INSTR(vTmpEmailAddr, ';');
+
+        -- No separator found, then just add what's left to the recipient list
+        IF (vIdx = 0) THEN
+          vEmailAddrCnt := vEmailAddrCnt + 1;
+          utl_smtp.rcpt(vConn, vTmpEmailAddr);
+          vTmpEmailAddr := NULL;
+
+        -- Separator found so add the email address and remove it from the string
+        ELSE
+          vEmailAddrCnt := vEmailAddrCnt + 1;
+          utl_smtp.rcpt(vConn, SUBSTR(vTmpEmailAddr,1,vIdx-1));
+          vTmpEmailAddr := SUBSTR(vTmpEmailAddr,vIdx+1);
+        END IF;
+      END LOOP;
+
+      utl_smtp.open_data(vConn);
+      utl_smtp.write_data(vConn, 'To: '   || pi_EmailAddr || utl_tcp.CRLF);
+      utl_smtp.write_data(vConn, 'From: ' || SEND_EMAIL_ADDR || utl_tcp.CRLF);
+      utl_smtp.write_data(vConn, vSubject || utl_tcp.CRLF);
+
+      -- Set Content Type
+      utl_smtp.write_data(vConn, 'Content-Type: text/html' || utl_tcp.CRLF);
+      utl_smtp.write_data(vConn, '<html><body>' || utl_tcp.CRLF);
+
+      -- Set email body text
+      utl_smtp.write_data(vConn, utl_tcp.CRLF || pi_Msg);
+
+      -- End off the email
+      utl_smtp.close_data(vConn);
+      utl_smtp.quit(vConn);
+
+    -- When we have a problem, just log an error
+    EXCEPTION
+      WHEN OTHERS THEN
+        IF gloErr.loopOnSQLCode(SQLCODE) THEN
+          RAISE;
+        END IF;
+        gloLogPrj.err('Exception sending email ' || SQLERRM || ' - ' ||DBMS_UTILITY.FORMAT_ERROR_STACK(),LOCATION);
+    END;
+
+    gloLogPrj.traceOut('Sent email...', LOCATION);
+END sendMail;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   executeUtilChecks
+--
+-- DESCRIPTION: Created a general procedure to loop through the SUPPORT_UTIL_INSTR table
+--              and execute the queries in the table, format emails and send the emails
+--              to the recipients specified in the table.
+--
+-- HISTORY:     Created: C. de Groot July 28, 2016 - CQ13382
+--
+-- EXCEPTION:
+--
+--
+--
+-- ===========================================================================
+PROCEDURE executeUtilChecks(
+  pi_GLO_TIMER_NAME        SUPPORT_UTIL_INSTR.GLO_TIMER_NAME%TYPE := NULL
+)
+IS
+  LOCATION           Glolog.typContext := PACKNAME || 'executeUtilChecks';
+  vSourceCursor      INTEGER;
+  ignore             INTEGER;
+  vDescTab           DBMS_SQL.DESC_TAB;
+  vColCnt            NUMBER;
+  vSampleChar        VARCHAR2(4000);
+  vSampleNum         NUMBER;
+  vSampleDate        DATE;
+  vSampleNChar       NVARCHAR2(4000);
+  vMsg               VARCHAR2(32700);
+  vEmptyResult       BOOLEAN := TRUE;
+  vDataIssueText     VARCHAR2 (200) := '<b>The query returned too much data!<br>The list below is NOT the full set of data returned, run the query manually to get the full list.</b><br><br>';
+  vCloseTableText    VARCHAR2 (60):= '</table><br><span style="display:inline-block; width: 10;">';
+BEGIN
+  gloLogPrj.traceIn('Executing Utility Checks', LOCATION);
+
+  -- Loop through all entries in the SUPPORT_UTIL_INSTR
+  FOR vi IN (SELECT *
+             FROM SUPPORT_UTIL_INSTR
+             WHERE GLO_TIMER_NAME IS NOT NULL
+               AND GLO_TIMER_NAME = NVL(pi_GLO_TIMER_NAME, GLO_TIMER_NAME)
+             ORDER BY SUPPORT_UTIL_INSTR_ID)
+  LOOP
+    -- Only execute the queries and send emails for active entries in the table
+    IF vi.ACTV_FLG = glo.FLAG_YES THEN
+
+      IF vi.QUERY_TEXT IS NOT NULL THEN
+
+        BEGIN
+
+          gloLogPrj.detail('Executing Utility Check For ' || vi.SUPPORT_UTIL_INSTR_SHORT_DESC, LOCATION);
+
+          -- Open a cursor that references the current QUERY_TEXT column
+          vSourceCursor := DBMS_SQL.OPEN_CURSOR;
+          DBMS_SQL.PARSE(vSourceCursor, vi.QUERY_TEXT, DBMS_SQL.NATIVE);
+
+          -- Get information about the cursor (column count and column descriptive information)
+          DBMS_SQL.DESCRIBE_COLUMNS(vSourceCursor, vColCnt, vDescTab);
+
+          -- Loop through each column in the cursor
+          FOR i IN 1 .. vColCnt LOOP
+            -- If the current column type is a string
+            IF (vDescTab(i).col_type = 1) THEN
+              -- Define a new column of type string with a size value of the maximum entry in this column of the cursor
+              DBMS_SQL.DEFINE_COLUMN(vSourceCursor, i, vSampleChar, vDescTab(i).col_max_len);
+            -- If the current column type is a number
+            ELSIF (vDescTab(i).col_type = 2) THEN
+              -- Define a new column of type number
+              DBMS_SQL.DEFINE_COLUMN(vSourceCursor, i, vSampleNum);
+            -- If the current column type is a date
+            ELSIF (vDescTab(i).col_type = 12) THEN
+              -- Define a new column of type date
+              DBMS_SQL.DEFINE_COLUMN(vSourceCursor, i, vSampleDate);
+            ELSIF (vDescTab(i).col_type = 96) THEN
+              -- Define a new column of type date
+              DBMS_SQL.DEFINE_COLUMN(vSourceCursor, i, vSampleNChar, vDescTab(i).col_max_len);
+            END IF;
+          END LOOP;
+
+          -- Execute the query contained by the cursor
+          ignore := DBMS_SQL.EXECUTE(vSourceCursor);
+          vEmptyResult := True;
+
+          -- Prepare the pre table text of the email by replacing line breaks with the HTML <br> character for formating
+          -- then set up the HTML initialization of the table
+          vMsg := REPLACE(vi.PRE_TABLE_TEXT, CHR(10), '<br>') || '<br><br><table border=1 cellpadding="10"><tr>';
+
+          -- Loop through each column in the cursor
+          FOR i IN 1..vColCnt
+          LOOP
+            -- Add the names of each column as the first row in the HTML table
+            vMsg := vMsg || '<td align=Center><b>' || vDescTab(i).col_name || '</b></td>';
+          END LOOP;
+
+          -- End the first row of the table
+          vMsg := vMsg || '</tr>';
+
+          -- Loop through each row returned by the cursor
+          WHILE DBMS_SQL.FETCH_ROWS(vSourceCursor) > 0
+          LOOP
+
+            -- Set the boolean value when there is results from the query
+            vEmptyResult := False;
+            -- Set up a new row in the HTML table for each row of the cursor
+            vMsg := vMsg || '<font size="2"><tr>';
+            FOR i IN 1 .. vColCnt LOOP
+              -- Initialize the value variables to null for each entry returned by the cursor
+              vSampleChar := null;
+              vSampleNum := null;
+              vSampleDate := null;
+              vSampleNChar := null;
+
+              -- If the current column value is a string assign it to the string temporary variable to be put in the HTML table
+              IF (vDescTab(i).col_type = 1) THEN
+                DBMS_SQL.COLUMN_VALUE(vSourceCursor, i, vSampleChar);
+              -- If the current column value is a number assign it to the number temporary variable to be put in the HTML table
+              ELSIF (vDescTab(i).col_type = 2) THEN
+                DBMS_SQL.COLUMN_VALUE(vSourceCursor, i, vSampleNum);
+              -- If the current column value is a date assign it to the date temporary variable to be put in the HTML table
+              ELSIF (vDescTab(i).col_type = 12) THEN
+                DBMS_SQL.COLUMN_VALUE(vSourceCursor, i, vSampleDate);
+              -- If the current column value is a date assign it to the nString temporary variable to be put in the HTML table
+              ELSIF (vDescTab(i).col_type = 96) THEN
+                DBMS_SQL.COLUMN_VALUE(vSourceCursor, i, vSampleNChar);
+              END IF;
+
+              -- Save the variable that was populated into the HTML table cell
+              vMsg := vMsg || '<td align=left><b>' || vSampleChar || vSampleNum || vSampleDate || vSampleNChar || '</b></td>';
+
+            END LOOP;
+            -- End the row of the table once all of the columns have been finished
+            vMsg := vMsg || '</tr></font>';
+          END LOOP;
+
+          -- Add the post table text to the message and replace line breaks with the HTML <br> character for formating
+          vMsg := vMsg || vCloseTableText || REPLACE(vi.POST_TABLE_TEXT, CHR(10), '<br>');
+
+          -- If there is results then send the email
+          IF NOT vEmptyResult THEN
+            sendMail(vi.SUPPORT_UTIL_EMAIL_ADDR_TEXT, vi.EMAIL_SUBJECT_TEXT, vMsg);
+          ELSE
+            gloLogPrj.detail('No results are returned for the query with SUPPORT_UTIL_INSTR_ID: ' || vi.SUPPORT_UTIL_INSTR_ID || ', no email is sent', LOCATION);
+          END IF;
+
+          DBMS_SQL.CLOSE_CURSOR(vSourceCursor);
+        EXCEPTION
+        WHEN VALUE_ERROR THEN
+          gloLogPrj.detail('SUPPORT_UTIL_INSTR_ID = ' || vi.SUPPORT_UTIL_INSTR_ID || 'returned too many results to be stored!', LOCATION);
+          vMsg := SUBSTR(vMsg, 0, LENGTH(vMsg) - LENGTH(vDataIssueText || vCloseTableText));
+          vMsg := vDataIssueText || vMsg || vCloseTableText;
+          sendMail(vi.SUPPORT_UTIL_EMAIL_ADDR_TEXT, vi.EMAIL_SUBJECT_TEXT, vMsg);
+
+          DBMS_SQL.CLOSE_CURSOR(vSourceCursor);
+        WHEN OTHERS THEN
+          gloLogPrj.detail('General exception, check query text: ' || SQLERRM || ' - ' ||DBMS_UTILITY.FORMAT_ERROR_STACK(), LOCATION);
+          sendMail(vi.SUPPORT_UTIL_EMAIL_ADDR_TEXT, vi.EMAIL_SUBJECT_TEXT, 'Error running report with SUPPORT_UTIL_INSTR_ID = ' || vi.SUPPORT_UTIL_INSTR_ID ||
+          '<br>ERROR: ' || SQLERRM || ' - ' ||DBMS_UTILITY.FORMAT_ERROR_STACK()|| '<br>Run query manually');
+
+          DBMS_SQL.CLOSE_CURSOR(vSourceCursor);
+        END;
+
+      ELSE
+        gloLogPrj.detail('No query text found, not sending mail', LOCATION);
+      END IF;
+    -- If the ACTIVE flag is set to 'N'
+    ELSE
+      gloLogPrj.detail(vi.SUPPORT_UTIL_INSTR_SHORT_DESC || ' is not active, skipping email.', LOCATION);
+    END IF;
+
+  END LOOP;
+
+  gloLogPrj.traceOut('Completed Executing Utility Checks', LOCATION);
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_genTCQStats
+--
+-- DESCRIPTION: Created a procedure to loop perform the post promotion checks
+--
+-- HISTORY:     Created: C. de Groot December 6, 2019 - FINMES-240
+--
+-- EXCEPTION:
+--
+--
+--
+-- ===========================================================================
+PROCEDURE L_genTCQStats(
+  pi_TCQList            IN     VARCHAR2,
+  pi_PromotionStartDate IN     DATE,
+  pi_FontSize           IN     VARCHAR2,
+  pi_ErrorTextColor     IN     VARCHAR2,
+  pi_PassTextColor      IN     VARCHAR2,
+  pio_EmailText         IN OUT VARCHAR2
+)
+IS
+  LOCATION                     Glolog.typContext := PACKNAME || 'L_genTCQStats';
+  vErrorQueryText              VARCHAR2(500);
+  vErrorCount                  NUMBER;
+  vMessageCount                NUMBER;
+  vMessageQueryText            VARCHAR2(500);
+  vUnprocessedMessageCount     NUMBER;
+  vUnprocessedMessageQueryText VARCHAR2(500);
+  vRecentMessage               DATE;
+  vRecentMessageQueryText      VARCHAR2(500);
+  vTCQDescription              VARCHAR2(500);
+BEGIN
+  FOR vi IN (SELECT TRIM(REGEXP_SUBSTR(pi_TCQList, '[^;]+', 1, LEVEL)) TCQName
+             FROM DUAL
+             CONNECT BY LEVEL <= REGEXP_COUNT(pi_TCQList, ';')+1)
+  LOOP
+    IF vi.TCQName IS NOT NULL
+    THEN
+      vErrorCount := 0;
+      vMessageCount := 0;
+      vUnprocessedMessageCount := 0;
+      vRecentMessage := NULL;
+      vTCQDescription := NULL;
+
+      vMessageQueryText := 'SELECT COUNT(1) FROM ' || vi.TCQName || ' WHERE ENQ_TIME >= :PromotionStart';
+      EXECUTE IMMEDIATE vMessageQueryText INTO vMessageCount USING pi_PromotionStartDate;
+
+      vRecentMessageQueryText := 'SELECT MAX(ENQ_TIME) FROM ' || vi.TCQName ;
+      EXECUTE IMMEDIATE vRecentMessageQueryText INTO vRecentMessage;
+
+      IF vMessageCount = 0
+      THEN
+        pio_EmailText := pio_EmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_ErrorTextColor || '">Fail</td>';
+        pio_EmailText := pio_EmailText || '<td>' || vi.TCQName || '</td>';
+        pio_EmailText := pio_EmailText || '<td align=Center><font color="' || pi_ErrorTextColor || '">0</td>';
+        pio_EmailText := pio_EmailText || '<td align=Center><font color="' || pi_PassTextColor || '">0</td>';
+        pio_EmailText := pio_EmailText || '<td align=Center><font color="' || pi_PassTextColor || '">0</td>';
+        pio_EmailText := pio_EmailText || '<td align=Center>' || vRecentMessage || '</td>';
+        pio_EmailText := pio_EmailText || '<td>No messages have been submitted to ' || vi.TCQName || '.</td>';
+
+      ELSE
+        vErrorQueryText := 'SELECT COUNT(1) FROM ' || vi.TCQName || ' WHERE ERRORINFO IS NOT NULL AND ENQ_TIME >= :PromotionStart';
+        EXECUTE IMMEDIATE vErrorQueryText INTO vErrorCount USING pi_PromotionStartDate;
+        IF vErrorCount <> 0
+        THEN
+          vTCQDescription := vTCQDescription || vi.TCQName || ' has ' || vErrorCount || ' errored messages.<br>';
+        END IF;
+
+        vUnprocessedMessageQueryText := 'SELECT COUNT(1) FROM ' || vi.TCQName || ' WHERE STATE = 1 AND ENQ_TIME >= :PromotionStart';
+        EXECUTE IMMEDIATE vUnprocessedMessageQueryText INTO vUnprocessedMessageCount USING pi_PromotionStartDate;
+        IF vUnprocessedMessageCount <> 0
+        THEN
+          vTCQDescription := vTCQDescription || vi.TCQName || ' has ' || vUnprocessedMessageCount || ' unprocessed messages.<br>';
+        END IF;
+
+        IF vUnprocessedMessageCount = 0 AND vErrorCount = 0
+        THEN
+          pio_EmailText := pio_EmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_PassTextColor || '">Pass</td>';
+          pio_EmailText := pio_EmailText || '<td>' || vi.TCQName || '</td>';
+          pio_EmailText := pio_EmailText || '<td align=Center><font color="' || pi_PassTextColor || '">' || vMessageCount || '</td>';
+          pio_EmailText := pio_EmailText || '<td align=Center><font color="' || pi_PassTextColor || '">' || vUnprocessedMessageCount || '</td>';
+          pio_EmailText := pio_EmailText || '<td align=Center><font color="' || pi_PassTextColor || '">' || vErrorCount || '</td>';
+          pio_EmailText := pio_EmailText || '<td align=Center>' || vRecentMessage || '</td>';
+          pio_EmailText := pio_EmailText || '<td></td>';
+        ELSE
+          pio_EmailText := pio_EmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_ErrorTextColor || '">Fail</td>';
+          pio_EmailText := pio_EmailText || '<td>' || vi.TCQName || '</td>';
+          pio_EmailText := pio_EmailText || '<td align=Center><font color="' || pi_PassTextColor || '">' || vMessageCount || '</td>';
+          IF vUnprocessedMessageCount <> 0
+          THEN
+            pio_EmailText := pio_EmailText || '<td align=Center><font color="' || pi_ErrorTextColor || '">' || vUnprocessedMessageCount || '</td>';
+          ELSE
+            pio_EmailText := pio_EmailText || '<td align=Center><font color="' || pi_PassTextColor || '">' || vUnprocessedMessageCount || '</td>';
+          END IF;
+
+          IF vErrorCount <> 0
+          THEN
+            pio_EmailText := pio_EmailText || '<td align=Center><font color="' || pi_ErrorTextColor || '">' || vErrorCount || '</td>';
+          ELSE
+            pio_EmailText := pio_EmailText || '<td align=Center><font color="' || pi_PassTextColor || '">' || vErrorCount || '</td>';
+          END IF;
+          pio_EmailText := pio_EmailText || '<td align=Center>' || vRecentMessage || '</td>';
+          pio_EmailText := pio_EmailText || '<td>' || vTCQDescription || '</td>';
+
+        END IF;
+      END IF;
+    -- Add 2 cells next to each queue for Assignee and Comments.
+    pio_EmailText := pio_EmailText || '<td></td><td></td>';
+
+    END IF;
+    pio_EmailText := pio_EmailText || '</tr></font>';
+  END LOOP;
+
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   executeMiscPromotionChecks
+--
+-- DESCRIPTION: This procedure will execute miscellaneous checks that will
+--              pass back text to be used in an HTML email
+--
+-- HISTORY:     Created: C. de Groot December 6, 2019 - FINMES-240
+--
+-- EXCEPTION:
+--
+--
+--
+-- ===========================================================================
+PROCEDURE executeMiscPromotionChecks(
+  pi_PromotionStartDate IN     DATE
+ ,pi_ErrorTextColor     IN     VARCHAR2
+ ,pi_PassTextColor      IN     VARCHAR2
+ ,pi_FontSize           IN     VARCHAR2
+ ,pio_MiscEmailText     IN OUT VARCHAR2
+)
+IS
+  LOCATION               Glolog.typContext := PACKNAME || 'executeMiscPromotionChecks';
+  vPrintJobCount         NUMBER := 0;
+  vFailedPrintJobs       NUMBER := 0;
+  vUnprocessedPrintJobs  NUMBER := 0;
+  vERPAttrErrorCount     NUMBER := 0;
+  vTCQErrorCount         NUMBER := 0;
+  vGLOIPCErrCount        NUMBER := 0;
+  vGLOIPCCount           NUMBER := 0;
+  vERPControlCount       NUMBER := 0;
+  vL2ControlCount        NUMBER := 0;
+BEGIN
+  gloLogPrj.traceIn('Executing Misc Promotion Checks', LOCATION);
+
+  pio_MiscEmailText := pio_MiscEmailText || '<font size="3">Output Server Checks:<br></font>';
+  pio_MiscEmailText := pio_MiscEmailText || '<table border=1 cellpadding="10"><tr>';
+  pio_MiscEmailText := pio_MiscEmailText || '<td align=Center><b>RESULT</b></td>';
+  pio_MiscEmailText := pio_MiscEmailText || '<td align=Center><b>DESCRIPTION</b></td>';
+  pio_MiscEmailText := pio_MiscEmailText || '<td align=Center><b>ASSIGNEE</b></td>';
+  pio_MiscEmailText := pio_MiscEmailText || '<td align=Center><b>COMMENTS</b></td>';
+  pio_MiscEmailText := pio_MiscEmailText || '</tr>';
+
+  -- Will either use a set of defined output server names to check, or if the OUTPUT_SERVERS constant
+  -- is empty, then it will check the distinct output servers that have processed print jobs
+  FOR vi IN (SELECT TRIM(REGEXP_SUBSTR(OUTPUT_SERVERS, '[^;]+', 1, LEVEL)) OUTPUT_SERVER_NAME
+             FROM DUAL
+             WHERE OUTPUT_SERVERS IS NOT NULL
+             CONNECT BY LEVEL <= REGEXP_COUNT(OUTPUT_SERVERS, ';')+1
+             UNION
+             SELECT DISTINCT BEARB
+             FROM PSIDRUAUFTRAG
+             WHERE OUTPUT_SERVERS IS NULL)
+  LOOP
+    SELECT COUNT(1)
+    INTO vPrintJobCount
+    FROM PSIDRUAUFTRAG
+    WHERE DATANL >= pi_PromotionStartDate
+      AND BEARB = vi.OUTPUT_SERVER_NAME;
+
+    IF vPrintJobCount = 0
+    THEN
+      pio_MiscEmailText := pio_MiscEmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_ErrorTextColor || '">Fail</td>';
+      pio_MiscEmailText := pio_MiscEmailText || '<td>No print jobs have been processed on ' || vi.OUTPUT_SERVER_NAME || '.' ||
+                    '<br><i>See knowledge article ' ||
+                    '<a href="https://amamericas.service-now.com/nav_to.do?uri=kb_knowledge.do?sys_id=2f847f2a1b254c141c0fdb91dd4bcb4b">KB0017415-EN</a>' ||
+                    ' to help troubleshoot.</i></td>';
+    ELSE
+      pio_MiscEmailText := pio_MiscEmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_PassTextColor || '">Pass</td>';
+      pio_MiscEmailText := pio_MiscEmailText || '<td>Print jobs have been processed on ' || vi.OUTPUT_SERVER_NAME || '.</td>';
+    END IF;
+    pio_MiscEmailText := pio_MiscEmailText || '<td></td><td></td></tr></font>';
+  END LOOP;
+
+  FOR vi IN (SELECT TRIM(REGEXP_SUBSTR(OUTPUT_SERVERS, '[^;]+', 1, LEVEL)) OUTPUT_SERVER_NAME
+             FROM DUAL
+             WHERE OUTPUT_SERVERS IS NOT NULL
+             CONNECT BY LEVEL <= REGEXP_COUNT(OUTPUT_SERVERS, ';')+1
+             UNION
+             SELECT DISTINCT BEARB
+             FROM PSIDRUAUFTRAG
+             WHERE OUTPUT_SERVERS IS NULL)
+  LOOP  
+    SELECT COUNT(1)
+    INTO vFailedPrintJobs
+    FROM PSIDRUAUFTRAG
+    WHERE DATANL >= pi_PromotionStartDate
+      AND DRUAUFSTNR = '20'
+      AND BEARB = vi.OUTPUT_SERVER_NAME;
+
+    IF vFailedPrintJobs > 0
+    THEN
+      pio_MiscEmailText := pio_MiscEmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_ErrorTextColor || '">Fail</td>';
+      pio_MiscEmailText := pio_MiscEmailText || '<td>There are ' || vFailedPrintJobs || ' failed print jobs on ' || vi.OUTPUT_SERVER_NAME || ' (DRUAUFSTNR = 20).' ||
+                    '<br><i>See knowledge article ' ||
+                    '<a href="https://amamericas.service-now.com/nav_to.do?uri=kb_knowledge.do?sys_id=2f847f2a1b254c141c0fdb91dd4bcb4b">KB0017415-EN</a>' ||
+                    ' to help troubleshoot.</i></td>';
+    ELSE
+      pio_MiscEmailText := pio_MiscEmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_PassTextColor || '">Pass</td>';
+      pio_MiscEmailText := pio_MiscEmailText || '<td>There are no failed print jobs on ' || vi.OUTPUT_SERVER_NAME || ' (DRUAUFSTNR = 20).</td>';
+    END IF;
+    pio_MiscEmailText := pio_MiscEmailText || '<td></td><td></td></tr></font>';
+  END LOOP;
+
+  FOR vi IN (SELECT TRIM(REGEXP_SUBSTR(OUTPUT_SERVERS, '[^;]+', 1, LEVEL)) OUTPUT_SERVER_NAME
+             FROM DUAL
+             WHERE OUTPUT_SERVERS IS NOT NULL
+             CONNECT BY LEVEL <= REGEXP_COUNT(OUTPUT_SERVERS, ';')+1
+             UNION
+             SELECT DISTINCT BEARB
+             FROM PSIDRUAUFTRAG
+             WHERE OUTPUT_SERVERS IS NULL)
+  LOOP  
+    SELECT COUNT(1)
+    INTO vUnprocessedPrintJobs
+    FROM PSIDRUAUFTRAG
+    WHERE DATANL >= pi_PromotionStartDate
+      AND DRUAUFSTNR IN ('10','40')
+      AND BEARB = vi.OUTPUT_SERVER_NAME;
+
+    IF vUnprocessedPrintJobs > 0
+    THEN
+      pio_MiscEmailText := pio_MiscEmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_ErrorTextColor || '">Fail</td>';
+      pio_MiscEmailText := pio_MiscEmailText || '<td>There are ' || vUnprocessedPrintJobs || ' unprocessed print jobs on ' || vi.OUTPUT_SERVER_NAME 
+                    || ' (DRUAUFSTNR = 40).<br><i>See knowledge article ' ||
+                    '<a href="https://amamericas.service-now.com/nav_to.do?uri=kb_knowledge.do?sys_id=2f847f2a1b254c141c0fdb91dd4bcb4b">KB0017415-EN</a>' ||
+                    ' to help troubleshoot.</i></td>';
+    ELSE
+      pio_MiscEmailText := pio_MiscEmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_PassTextColor || '">Pass</td>';
+      pio_MiscEmailText := pio_MiscEmailText || '<td>There are no unprocessed print jobs on ' || vi.OUTPUT_SERVER_NAME || ' (DRUAUFSTNR = 40).</td>';
+    END IF;
+    pio_MiscEmailText := pio_MiscEmailText || '<td></td><td></td></tr></font>';
+  END LOOP;
+
+  pio_MiscEmailText := pio_MiscEmailText || '</table><br><span style="display:inline-block; width: 10;">';
+
+  pio_MiscEmailText := pio_MiscEmailText || '<font size="3">Error Table Checks:<br></font>';
+  pio_MiscEmailText := pio_MiscEmailText || '<table border=1 cellpadding="10"><tr>';
+  pio_MiscEmailText := pio_MiscEmailText || '<td align=Center><b>RESULT</b></td>';
+  pio_MiscEmailText := pio_MiscEmailText || '<td align=Center><b>DESCRIPTION</b></td>';
+  pio_MiscEmailText := pio_MiscEmailText || '<td align=Center><b>ASSIGNEE</b></td>';
+  pio_MiscEmailText := pio_MiscEmailText || '<td align=Center><b>COMMENTS</b></td>';
+  pio_MiscEmailText := pio_MiscEmailText || '</tr>';
+
+  SELECT COUNT(1)
+  INTO vERPAttrErrorCount
+  FROM ERP_ATTRERROR
+  WHERE ERSTELLDATUM >= pi_PromotionStartDate;
+
+  IF vERPAttrErrorCount > 0
+  THEN
+    pio_MiscEmailText := pio_MiscEmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_ErrorTextColor || '">Fail</td>';
+    pio_MiscEmailText := pio_MiscEmailText || '<td>There are ' || vERPAttrErrorCount || ' entries in <b>ERP_ATTRERROR</b>.' ||
+                  '<br><br><i>Records are added to this table when there is an issue processing attributes from L4 and Primary  receive messages.' ||
+                  '<br>The message may or may not fail depending on whether the attribute failing is a required attribute for the message.' ||
+                  '<br>You should look at the entries in this table since the start of the promotion and investigate the error messages.</i></td>';
+  ELSE
+    pio_MiscEmailText := pio_MiscEmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_PassTextColor || '">Pass</td>';
+    pio_MiscEmailText := pio_MiscEmailText || '<td>There are no entries in <b>ERP_ATTRERROR</b>.</td>';
+  END IF;
+  pio_MiscEmailText := pio_MiscEmailText || '<td></td><td></td></tr></font>';
+
+/*  SELECT COUNT(1)
+  INTO vTCQErrorCount
+  FROM TCQ_ERROR_R
+  WHERE ENQ_TIME >= pi_PromotionStartDate;
+*/
+
+  IF vTCQErrorCount > 0
+  THEN
+    pio_MiscEmailText := pio_MiscEmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_ErrorTextColor || '">Fail</td>';
+    pio_MiscEmailText := pio_MiscEmailText || '<td>There are ' || vTCQErrorCount || ' entries in <b>TCQ_ERROR_R</b>.' ||
+                  '<br><br><i>Records are added to this table when there unrecoverable errors when processing a message.' ||
+                  '<br>I think this may happen if PES isn''t able to put the message in any of the queues.' ||
+                  '<br>This could be due to missing data in the XML or the message isn''t configured for any queues.' ||
+                  '<br>You should look at the entries in this table since the start of the promotion and investigate the error messages.</i></td>';
+  ELSE
+    pio_MiscEmailText := pio_MiscEmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_PassTextColor || '">Pass</td>';
+    pio_MiscEmailText := pio_MiscEmailText || '<td>There are no entries in <b>TCQ_ERROR_R</b>.</td>';
+  END IF;
+  pio_MiscEmailText := pio_MiscEmailText || '<td></td><td></td></tr></font>';
+
+  SELECT COUNT(1)
+  INTO vGLOIPCErrCount
+  FROM GLO_IPCERR
+  WHERE DTANGELEGT >= pi_PromotionStartDate;
+
+  IF vGLOIPCErrCount > 0
+  THEN
+    pio_MiscEmailText := pio_MiscEmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_ErrorTextColor || '">Fail</td>';
+    pio_MiscEmailText := pio_MiscEmailText || '<td>There are ' || vGLOIPCErrCount || ' entries in <b>GLO_IPCERR</b>.' ||
+                  '<br><br><i>A record is added to this table when one of the GEN processes has an error generating a send message to put in a *_S queue' ||
+                  '<br>You should look at the entries in this table since the start of the promotion and investigate the error messages.</i></td>';
+  ELSE
+    pio_MiscEmailText := pio_MiscEmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_PassTextColor || '">Pass</td>';
+    pio_MiscEmailText := pio_MiscEmailText || '<td>There are no entries in <b>GLO_IPCERR</b>.</td>';
+  END IF;
+  pio_MiscEmailText := pio_MiscEmailText || '<td></td><td></td></tr></font>';
+
+  SELECT COUNT(1)
+  INTO vGLOIPCCount
+  FROM GLO_IPC
+  WHERE DTANGELEGT >= pi_PromotionStartDate;
+
+  IF vGLOIPCCount > 0
+  THEN
+    pio_MiscEmailText := pio_MiscEmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_ErrorTextColor || '">Fail</td>';
+    pio_MiscEmailText := pio_MiscEmailText || '<td>There are ' || vGLOIPCCount || ' entries in <b>GLO_IPC</b>.' ||
+                  '<br><br><i>Monitor the backlog of messages are processed in GLO_IPC. If the volume of records steadily increases after the promotion is complete please' ||
+                  '<br>investigate why the related GEN process is not processing these GLO_IPC requests.' ||
+                  '<br>This table is used whenever PES is generating a send message for a *_S queue.' ||
+                  '<br>When something in PES triggers sending a message in an outbound queue, the related data is collected and and entry is added to this table.' || 
+                  '<br>From here the corresponding GEN process will pick up the record, create the GEN message and then remove the record from the table.</i></td>';
+  ELSE
+    pio_MiscEmailText := pio_MiscEmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_PassTextColor || '">Pass</td>';
+    pio_MiscEmailText := pio_MiscEmailText || '<td>There are no entries in <b>GLO_IPC</b>.</td>';
+  END IF;
+  pio_MiscEmailText := pio_MiscEmailText || '<td></td><td></td></tr></font>';
+  pio_MiscEmailText := pio_MiscEmailText || '</table><br><span style="display:inline-block; width: 10;">';
+
+  pio_MiscEmailText := pio_MiscEmailText || '<font size="3">Control Table Checks:<br></font>';
+  pio_MiscEmailText := pio_MiscEmailText || '<table border=1 cellpadding="10"><tr>';
+  pio_MiscEmailText := pio_MiscEmailText || '<td align=Center><b>RESULT</b></td>';
+  pio_MiscEmailText := pio_MiscEmailText || '<td align=Center><b>DESCRIPTION</b></td>';
+  pio_MiscEmailText := pio_MiscEmailText || '<td align=Center><b>ASSIGNEE</b></td>';
+  pio_MiscEmailText := pio_MiscEmailText || '<td align=Center><b>COMMENTS</b></td>';
+  pio_MiscEmailText := pio_MiscEmailText || '</tr>';
+
+  SELECT COUNT(1)
+  INTO vERPControlCount
+  FROM ERP_CONTROL
+  WHERE STATE IN ('error', 'called')
+    AND ERSTELLDATUM >= pi_PromotionStartDate;
+
+  IF vERPControlCount > 0
+  THEN
+    pio_MiscEmailText := pio_MiscEmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_ErrorTextColor || '">Fail</td>';
+    pio_MiscEmailText := pio_MiscEmailText || '<td>There are ' || vERPControlCount || ' "error" or "called" entries in <b>ERP_CONTROL</b>.' ||
+                  '<br><br><i>This table provides details about all send and receive messages for L4, SHIP and PRIMARY queues.' ||
+                  '<br>Successful messages will be in a "sent" state for send messages (since we do not receive an acknowledge) and finished for received messages.' ||
+                  '<br>Entries of concern would be in an "error" or "called" state, meaning the message failed or has not been processed yet.' ||
+                  '<br>You should investigate the errored messages for the "error" records and why messages have not been processed for "called" records since the start of the promotion.</i></td>';
+  ELSE
+    pio_MiscEmailText := pio_MiscEmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_PassTextColor || '">Pass</td>';
+    pio_MiscEmailText := pio_MiscEmailText || '<td>There are no "error" or "called" entries in <b>ERP_CONTROL</b>.</td>';
+  END IF;
+  pio_MiscEmailText := pio_MiscEmailText || '<td></td><td></td></tr></font>';
+
+/*  SELECT COUNT(1)
+  INTO vL2ControlCount
+  FROM L2_CONTROL
+  WHERE STATE = 'sent'
+    AND ERSTELLDATUM >= pi_PromotionStartDate; */
+
+  IF vL2ControlCount > 0
+  THEN
+    pio_MiscEmailText := pio_MiscEmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_ErrorTextColor || '">Fail</td>';
+    pio_MiscEmailText := pio_MiscEmailText || '<td>There are ' || vL2ControlCount || ' "sent" entries in <b>L2_CONTROL</b>.' ||
+                  '<br><br><i>This table provides details about send and receive messages for L2 queues.' ||
+                  '<br>Successful messages will have be in a "finished" state.' ||
+                  '<br>Entries of concern would be in a "sent" state, meaning the message has been sent but PES has not received an acknowledge message yet.' ||
+                  '<br>You should investigate why PES has not received acknowledge messages for the "sent" records since the start of the promotion.</i></td>';
+  ELSE
+    pio_MiscEmailText := pio_MiscEmailText || '<font size="' || pi_FontSize || '"><td align=Center><font color="' || pi_PassTextColor || '">Pass</td>';
+    pio_MiscEmailText := pio_MiscEmailText || '<td>There are no "sent" entries in <b>L2_CONTROL</b>.</td>';
+  END IF;
+  pio_MiscEmailText := pio_MiscEmailText || '<td></td><td></td></tr></font>';
+  pio_MiscEmailText := pio_MiscEmailText || '</table><br><span style="display:inline-block; width: 10;">';
+
+  gloLogPrj.traceIn('Complete Misc Promotion Checks', LOCATION);
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   executeTCQPromotionChecks
+--
+-- DESCRIPTION: This procedure will collect stats on the TCQs and pass
+--              back text that can be used in an HTML email
+--
+-- HISTORY:     Created: C. de Groot December 6, 2019 - FINMES-240
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE executeTCQPromotionChecks(
+  pi_PromotionStartDate IN     DATE
+ ,pi_ErrorTextColor     IN     VARCHAR2
+ ,pi_PassTextColor      IN     VARCHAR2
+ ,pi_FontSize           IN     VARCHAR2
+ ,pio_TCQEmailText      IN OUT VARCHAR2
+)
+IS
+  LOCATION   Glolog.typContext := PACKNAME || 'executeTCQPromotionChecks';
+  vTCQList   VARCHAR2(4000);
+BEGIN
+  gloLogPrj.traceIn('Executing TCQ Promotion Checks', LOCATION);
+
+  pio_TCQEmailText := pio_TCQEmailText || '<font size="3">TCQ Stats:<br></font>';
+  pio_TCQEmailText := pio_TCQEmailText || '<table border=1 cellpadding="10"><tr>';
+  pio_TCQEmailText := pio_TCQEmailText || '<td align=Center><b>RESULT</b></td>';
+  pio_TCQEmailText := pio_TCQEmailText || '<td align=Center><b>TCQ NAME</b></td>';
+  pio_TCQEmailText := pio_TCQEmailText || '<td align=Center><b>TOTAL MESSAGE COUNT</b></td>';
+  pio_TCQEmailText := pio_TCQEmailText || '<td align=Center><b>UNPROCESSED MESSAGES</b></td>';
+  pio_TCQEmailText := pio_TCQEmailText || '<td align=Center><b>FAILED MESSAGES</b></td>';
+  pio_TCQEmailText := pio_TCQEmailText || '<td align=Center><b>MOST RECENT MESSAGE</b></td>';
+  pio_TCQEmailText := pio_TCQEmailText || '<td align=Center><b>DESCRIPTION</b></td>';
+  pio_TCQEmailText := pio_TCQEmailText || '<td align=Center><b>ASSIGNEE</b></td>';
+  pio_TCQEmailText := pio_TCQEmailText || '<td align=Center><b>COMMENTS</b></td>';
+  pio_TCQEmailText := pio_TCQEmailText || '</tr>';
+
+  -- These are examples that can be used to define which messaging queues that want to be monitored
+  -- You could loop through the TC_QUEUES table, but we didn't want to monitor all of the queues
+  -- defined in that table. We also separated them into logical groupings to make them easier to read
+  -- in the resulting email.
+--  pio_TCQEmailText := pio_TCQEmailText || '<tr><td colspan="9" align=Center><b>DSE</b></td></tr>';
+--  vTCQList := 'TCQ_DSE_S;'||
+--              'TCQ_DSE_LINE_SEQ_S;';
+--  L_genTCQStats(pi_TCQList            => vTCQList,
+--                pi_PromotionStartDate => pi_PromotionStartDate,
+--                pi_FontSize           => pi_FontSize,
+--                pi_ErrorTextColor     => pi_ErrorTextColor,
+--                pi_PassTextColor      => pi_PassTextColor,
+--                pio_EmailText         => pio_TCQEmailText);
+--
+--  pio_TCQEmailText := pio_TCQEmailText || '<tr><td colspan="9" align=Center><b>EDI</b></td></tr>';
+--  vTCQList := 'TCQ_EDI_R;'||
+--              'TCQ_EDI_S;'||
+--              'TCQ_EDIHOLD_R;'||
+--              'TCQ_EDIRPT_R;';
+--  L_genTCQStats(pi_TCQList            => vTCQList,
+--                pi_PromotionStartDate => pi_PromotionStartDate,
+--                pi_FontSize           => pi_FontSize,
+--                pi_ErrorTextColor     => pi_ErrorTextColor,
+--                pi_PassTextColor      => pi_PassTextColor,
+--                pio_EmailText         => pio_TCQEmailText);
+
+  pio_TCQEmailText := pio_TCQEmailText || '</table><br><span style="display:inline-block; width: 10;">';
+
+
+  gloLogPrj.traceOut('Complete TCQ Promotion Checks', LOCATION);
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   executePostPromotionChecks
+--
+-- DESCRIPTION: This procedure will run the Misc and TCQ checks and will send an
+--              email to the specified email list, meant to be run after a promotion.
+--
+--              If the pi_checkType is empty or 'ALL' then it will execute both checks
+--              pi_checkType can also be populated with MISC or TCQ to execute only one check
+--
+-- HISTORY:     Created: C. de Groot December 6, 2019 - FINMES-240
+--
+-- EXCEPTION:
+--
+--
+-- ===========================================================================
+PROCEDURE executePostPromotionChecks(
+  pi_PromotionStartDate IN DATE
+ ,pi_EmailAddr          IN VARCHAR2 DEFAULT NULL
+ ,pi_checkType          IN VARCHAR2 DEFAULT 'ALL'
+)
+IS
+  LOCATION           Glolog.typContext := PACKNAME || 'executePostPromotionChecks';
+  vTCQList           VARCHAR2(4000);
+  vEmailSubjectText  VARCHAR2(100) := 'Post Promotion Checklist Results';
+  vEmailAddr         VARCHAR2(500);
+  vMiscEmailText     VARCHAR2(32700) := '';
+  vTCQEmailText      VARCHAR2(32700) := '';
+  vErrorTextColor    VARCHAR2(100) := 'crimson';
+  vPassTextColor     VARCHAR2(100) := 'limegreen';
+  vFontSize          VARCHAR2(10) := '2';
+BEGIN
+  gloLogPrj.traceIn('Starting Post Promotion Checks', LOCATION);
+
+  vEmailAddr := NVL(pi_EmailAddr, SEND_EMAIL_ADDR);
+
+  IF pi_checkType IN ('ALL', 'MISC')
+  THEN
+    executeMiscPromotionChecks(pi_PromotionStartDate, vErrorTextColor, vPassTextColor, vFontSize, vMiscEmailText);
+  END IF;
+
+  IF pi_checkType IN ('ALL', 'TCQ')
+  THEN
+    executeTCQPromotionChecks(pi_PromotionStartDate, vErrorTextColor, vPassTextColor, vFontSize, vTCQEmailText);
+  END IF;
+
+  --Decide which text should have the date and check type header
+  IF vMiscEmailText IS NOT NULL
+  THEN
+    vMiscEmailText := '<font size="3"><b>Promotion Start Time:</b> ' || TO_CHAR(pi_PromotionStartDate, 'Month DD, YYYY HH:MI:SS AM') || '<br>' ||
+                      '<b>Check Type</b>: ' || pi_checkType || '</font><br><br>' || vMiscEmailText;
+  ELSE
+    vTCQEmailText := '<font size="3"><b>Promotion Start Time:</b> ' || TO_CHAR(pi_PromotionStartDate, 'Month DD, YYYY HH:MI:SS AM') || '<br>' ||
+                     '<b>Check Type</b>: ' || pi_checkType || '</font><br><br>' || vTCQEmailText;
+  END IF;
+
+  --Check if the email text can all fit in one email
+  IF LENGTH(vMiscEmailText) + LENGTH(vTCQEmailText) <= 32700 OR
+     vMiscEmailText IS NULL OR
+     vTCQEmailText IS NULL
+  THEN
+    kmpSupportUtilPrj.sendMail(vEmailAddr, vEmailSubjectText, vMiscEmailText || vTCQEmailText);
+  ELSE
+    --If the text can't fit in the same email, send the first email
+    kmpSupportUtilPrj.sendMail(vEmailAddr, vEmailSubjectText || ' Part 1', vMiscEmailText ||
+                               '<br>The TCQ checks were too long to be included in this email, they will be sent in the part 2 email.');
+
+    --Populated the date and check type header for the TCQs and send the second email
+    vTCQEmailText := '<font size="3"><b>Promotion Start Time:</b> ' || TO_CHAR(pi_PromotionStartDate, 'Month DD, YYYY HH:MI:SS AM')|| '<br>' ||
+                     '<b>Check Type</b>: ' || pi_checkType || '</font><br><br>' || vTCQEmailText;
+    kmpSupportUtilPrj.sendMail(vEmailAddr, vEmailSubjectText || ' Part 2', vTCQEmailText);
+  END IF;
+END;
+
+END kmpSupportUtilPrj;

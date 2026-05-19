@@ -1,0 +1,30 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: mahmed $ $Date:: 2023-06-06 15:45:05 +0530 #$ $Revision: 121 $
+entAgStammdatenPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     entAgStammdatenPrx
+--
+-- DESCRIPTION: project specific things for table Ag_Stammdaten
+--
+-- HISTORY:     MAH 2023-06-06 created
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'entAgStammdatenPrx.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+
+
+
+-- =========================================================================
+END;

@@ -1,0 +1,498 @@
+CREATE OR REPLACE PACKAGE BODY
+-- (PRJ) last update $Author: rsalt $ $Date:: 2023-10-09 14:25:07 +0530 #$ $Revision: 1158 $
+-- (STD) last update #Author: mborges # #Date:: 2020-12-17 19:51:37 +0100 ## #Revision: 178995 #
+entSEMPgzPrj AS
+-- ===========================================================================
+--
+-- Copyright (C) 2004 PSI-BT
+--
+-- PACKAGE:      entSEMPgzPrj
+--
+-- DESCRIPTION: Utilities zu Anlagenprogramm-Zeile entSEMPgz.
+--
+-- HISTORY:     hau 21.08.2001 Erstellung
+--               gs  04.04.08 outsourced gloDefPESPrj->gloDefPrj
+--               gs  07.04.08 outsourced entSEMPgz. -> entPGZ(ins,upd,del,sel)
+--               gro 2012-03-13 renamed from entSEMPgz.Prj, moved to SEM
+--
+-- ===========================================================================
+
+PACKNAME  CONSTANT VARCHAR2(30) := 'entSEMPgzPrj.';
+
+  METYP_BEARBEITUNG       CONSTANT MatEreignis.METyp%TYPE := 'Bearbeitung';  -- processing
+  METYP_VERBRAUCH         CONSTANT MatEreignis.METyp%TYPE := 'Verbrauch';    -- consumption
+  METYP_ABSATZ            CONSTANT MatEreignis.METyp%TYPE := 'Absatz';       -- charging
+  METYP_EINSATZ           CONSTANT MatEreignis.METyp%TYPE := 'Einsatz';      -- discharging
+  METYP_ANBINDEN          CONSTANT MatEreignis.METyp%TYPE := 'Anbinden';     -- allocate
+  METYP_ABBINDEN          CONSTANT MatEreignis.METyp%TYPE := 'Abbinden';     -- deallocate
+  METYP_ANFUEGUNG         CONSTANT MatEreignis.METyp%TYPE := 'Anfuegung';    -- join
+  METYP_AENDERUNG         CONSTANT MatEreignis.METyp%TYPE := 'Aenderung';    -- update
+
+  KZVERBRAUCH_E       CONSTANT MATEREIGNIS.KZVERBRAUCH%TYPE := 'Einsatz';   -- charging/Einsatz
+  KZVERBRAUCH_Z       CONSTANT MATEREIGNIS.KZVERBRAUCH%TYPE := 'Zusammen';  -- joining/zusammenf¿¿¿gen
+  KZVERBRAUCH_R       CONSTANT MATEREIGNIS.KZVERBRAUCH%TYPE := 'Schrott_R'; -- scrap whole mat/Restschrott
+
+  SUBTYP_OPSFINISH        CONSTANT MatEreignis.METyp%TYPE := 'OPSFinish';    -- end of production on OPS line
+
+-- ===========================================================================
+--
+-- PROCEDURE:    L_calcP_Status2MatzeileLiquid
+--
+-- DESCRIPTION:  calculates P_Status for material row based on heat order
+--               status
+--
+-- HISTORY:      gro 2011-08-18 Creation
+--
+-- ===========================================================================
+PROCEDURE L_calcP_Status2MatzeileLiquid(
+  pi_PGZ        IN      PGZ%ROWTYPE,
+  pio_P_Status  IN OUT  PGZ.P_Status%TYPE
+)
+IS
+  LOCATION     CONSTANT gloLog.typContext := PACKNAME||'L_calcP_Status2MatzeileLiquid';
+  vFag         FAG%ROWTYPE;
+  vFau         FAU%ROWTYPE;
+BEGIN
+  IF tabFau.exist(pi_Pgz.Fa_Nr) THEN
+    tabFau.sel(pi_Pgz.Fa_Nr, vFau, FALSE);
+    CASE vFau.F_Status
+    WHEN entPOLDefPrj.F_STATUS_SMP_PRODUCTION THEN
+      pio_P_Status := entPGZ.P_STATUS_PREPARING;
+    WHEN entPOLDefPrj.F_STATUS_SMP_TECHNCLOSED THEN
+      pio_P_Status := entPGZ.P_STATUS_FINISHED;
+      RETURN;
+    WHEN entPOLDefPrj.F_STATUS_SMP_UNDONE THEN
+      pio_P_Status := entPGZ.P_STATUS_CANCELED;
+      RETURN;
+    ELSE
+      NULL;
+    END CASE;
+  END IF;
+
+  -- Check caster PO step
+  IF tabFag.exist(pi_Pgz.Fa_Nr, pi_Pgz.Ag_Id) THEN
+    tabFag.sel(pi_Pgz.Fa_Nr, pi_Pgz.Ag_Id, vFag, FALSE);
+    CASE vFag.F_Status
+    WHEN entPOLDefPrj.F_STATUS_SMP_PRODUCTION THEN
+      pio_P_Status := entPGZ.P_STATUS_PROCESSING;
+    WHEN entPOLDefPrj.F_STATUS_SMP_TECHNCLOSED THEN
+      pio_P_Status := entPGZ.P_STATUS_FINISHED;
+    ELSE
+      NULL;
+    END CASE;
+  END IF;
+END;
+-- ===========================================================================
+--
+-- PROCEDURE:    L_calcP_Status2MatzeileSolid
+--
+-- DESCRIPTION:  calculates P_Status for material row based on events
+--
+-- HISTORY:      gro 2011-08-18 Creation
+--
+-- ===========================================================================
+PROCEDURE L_calcP_Status2MatzeileSolid(
+  pi_PGZ        IN      PGZ%ROWTYPE,
+  pio_P_Status  IN OUT  PGZ.P_Status%TYPE
+)
+IS
+  LOCATION     CONSTANT gloLog.typContext := PACKNAME||'L_calcP_Status2MatzeileSolid';
+  vMAT         MAT%ROWTYPE;
+  vFound       BOOLEAN := FALSE;
+BEGIN
+  FOR viME IN (
+    SELECT ME_ID, METYP, KZVERBRAUCH, SUBTYP, EREIGNISID, SUBSYSTEM
+    FROM MATEREIGNIS
+    WHERE  ME_ID  = pi_PGZ.ME_ID
+    AND    ( ANLAGE = pi_PGZ.Anlage OR ProxyLineId = pi_Pgz.Anlage)
+    AND    METYP  = METYP_VERBRAUCH
+    AND    KZVERBRAUCH IN (KZVERBRAUCH_Z, KZVERBRAUCH_R)
+    AND    DTSTORNO IS NULL
+    AND    ROWNUM <= 1
+    -- youngest event first
+    ORDER BY EREIGNISID DESC)
+  LOOP
+    gloLogPrj.libDbg('Read only with ME_ID - ME_ID/METyp/SUBTYP/KZVERBRAUCH: '|| viME.ME_Id||'/'
+      || viME.METyp||'/'|| viME.SUBTYP||'/'|| viME.KZVERBRAUCH, LOCATION);
+    -- change to finished
+      pio_P_Status := entPGZ.P_STATUS_FINISHED;
+      vFound := TRUE;
+      EXIT;
+
+  END LOOP;
+
+  IF NOT vFound THEN
+    FOR viME IN (
+      SELECT ME_ID, METYP, KZVERBRAUCH, SUBTYP, EREIGNISID, SUBSYSTEM, FA_Nr, ProxyPOStepId, AG_Id
+      FROM MATEREIGNIS
+      WHERE  ME_ID = pi_PGZ.ME_ID
+      AND    FA_NR = pi_PGZ.FA_NR
+      AND    ( AG_ID = pi_PGZ.AG_ID OR ProxyPOStepId = pi_Pgz.AG_Id )
+      AND    DTSTORNO IS NULL
+      -- youngest event first
+      ORDER BY EREIGNISID DESC)
+    LOOP
+      gloLogPrj.libDbg('Read with FA_NR - ME_ID/METyp/SUBTYP/KZVERBRAUCH: '|| viME.ME_Id||'/'
+        || viME.METyp||'/'|| viME.SUBTYP||'/'|| viME.KZVERBRAUCH, LOCATION);
+      -- change to finished
+      IF (viME.METYP IN (METYP_BEARBEITUNG) )
+--      OR (viME.KZVERBRAUCH IN (KZVERBRAUCH_Z, KZVERBRAUCH_R))
+      THEN
+        IF viME.ProxyPOStepId IS NULL OR
+           entPOLPOStep.isLastInlinePoStep(viME.FA_Nr, viME.AG_Id)
+        THEN
+
+        -- TODO:  Needs to be reviewed
+        --<< PRJ_AMSESTPUB-356  START >> 
+        --pio_P_Status := entPGZ.P_STATUS_FINISHED;
+        pio_P_Status := entPGZ.P_STATUS_PROCESSING;
+        --<< PRJ_AMSESTPUB-356  END >> 
+
+          EXIT;          
+        END IF;
+
+      ELSIF (viME.METYP = METYP_ABBINDEN)
+      THEN
+        -- check if material still exists
+        tabMat.sel(pi_PGZ.Me_Id, vMat, FALSE);
+        IF vMat.P_Status = entMAT.P_STATUS_CONSUMED
+        THEN
+          pio_P_Status := entPGZ.P_STATUS_CANCELED;
+          EXIT;
+        END IF;
+      -- change to booked or keep the old one
+      -- if necessary do a cancel afterwards
+      ELSIF (viME.METYP IN (METYP_ABSATZ, METYP_ANBINDEN))
+      THEN
+        EXIT;
+
+      -- change to in work
+      ELSIF (viME.METYP IN (METYP_EINSATZ, METYP_ANFUEGUNG))
+      OR (viME.KZVERBRAUCH IN (KZVERBRAUCH_E))
+      THEN
+        pio_P_Status := entPGZ.P_STATUS_PROCESSING;
+        EXIT;
+
+      ELSIF (viME.METYP = METYP_AENDERUNG AND viME.SUBTYP = SUBTYP_OPSFINISH) THEN
+        pio_P_Status := entPGZ.P_STATUS_FINISHED;
+        EXIT;
+      END IF;
+
+      -- remaining events are not relevant for state caclulation
+      <<EndLoop_ME>>NULL;
+    END LOOP;
+  END IF;
+
+  RETURN;
+END;
+
+
+
+-- ===========================================================================
+--
+-- FUNCTION:     calcP_Status2Matzeile
+--
+-- BESCHREIBUNG: berechnet den P_Status der Materialzeile auf Basis
+--               von Ereignissen
+--               Rueckgabewert gibt an, ob sich etwas geaendert hat
+--
+-- HISTORIE:     mme 23.10.2003 Ersterstellung
+--               gs  28.04.04   neu: Status vorbereiten integriert
+--               gs  26.01.05   neu: keine Statusberechnung bei Abgebrochen oder unterbrochen
+--               hau 20.07.10   P_Status not changed for deleted (SYS_KZ) row
+--
+-- ===========================================================================
+FUNCTION calcP_Status2Matzeile(
+  pio_PGZ  IN OUT  PGZ%ROWTYPE)
+RETURN BOOLEAN
+IS
+  LOCATION     CONSTANT gloLog.typContext := PACKNAME||'calcP_Status2Matzeile';
+  vChanged     BOOLEAN  := false;
+  vNewP_Status PGZ.P_STATUS%TYPE;
+  vPGZ         PGZ%ROWTYPE := pio_PGZ;
+  vPG          PG%ROWTYPE;
+  vMat         MAT%ROWTYPE;
+  vSystem      PG.System%TYPE;
+BEGIN
+   gloLogPrj.libDbg('ME_id/ FA_Nr/ AG_Id/ P_Status/ SYS_KZ: <'
+     || vPGZ.ME_Id||'/ '|| vPGZ.FA_nr||'/ '|| vPGZ.AG_Id||'/ '||vPGZ.P_STATUS||'/ '||vPGZ.SYS_KZ, LOCATION);
+
+  tabPg.sel(pio_Pgz.Pg_Id, vPg, FALSE);
+  vSystem := vPg.System;
+
+  -- for specific state values there is no calculation possible
+  -- ------------------------------------------------------------------
+  IF vPGZ.P_STATUS IN (entPGZ.P_STATUS_CANCELED)
+     OR vPGZ.SYS_KZ IN (gloDef.Sys_Kz_Geloescht)  THEN
+    gloLogPrj.dbg('No calculation for PG_ID/LFD_ZEILE/LFD_ZEILE_SUB (Materialzeile) '
+     || vPGZ.PG_ID||'/ '|| vPGZ.LFD_ZEILE||'/ '|| vPGZ.LFD_ZEILE_SUB
+     || ', because PGZ.P_Status/SYS_KZ is <'||vPGZ.P_STATUS||'/ '||vPGZ.SYS_KZ||
+        '> and PG.P_Status/SYS_KZ is <'||vPG.P_STATUS||'/ '||vPG.SYS_KZ||'>', LOCATION);
+    RETURN vChanged;
+  END IF;
+
+  --
+  -- calculate state
+  -- ----------------
+  IF entSEMPg.isSMPPg(vPg.Pg_Id) THEN
+    IF vPg.P_Status IN (entPG.P_STATUS_STORED, entPG.P_STATUS_BLOCKED)
+      AND NVL(vPGZ.P_STATUS, entPGZ.P_STATUS_STORED) IN (entPGZ.P_STATUS_STORED, entPGZ.P_STATUS_RELEASED) THEN
+        vNewP_Status := entPGZ.P_STATUS_STORED;
+    ELSE
+      -- for all other states it must be re-calculated starting with booked
+      vNewP_Status := entPGZ.P_STATUS_RELEASED;
+    END IF;
+    L_calcP_Status2MatzeileLiquid(vPgz, vNewP_Status);
+  ELSE
+    IF vPGZ.P_STATUS = entPGZ.P_STATUS_PREPARING THEN
+      vNewP_Status := vPGZ.P_STATUS;
+    ELSIF vPg.P_Status IN (entPG.P_STATUS_STORED, entPG.P_STATUS_BLOCKED)
+      AND NVL(vPGZ.P_STATUS, entPGZ.P_STATUS_STORED) IN (entPGZ.P_STATUS_STORED, entPGZ.P_STATUS_RELEASED) THEN
+        vNewP_Status := entPGZ.P_STATUS_STORED;
+    ELSE
+      -- for all other states it must be re-calculated starting with released
+      vNewP_Status := entPGZ.P_STATUS_RELEASED;
+    END IF;
+    L_calcP_Status2MatzeileSolid(vPgz, vNewP_Status);
+  END IF;
+  -- now do the update
+  -- -----------------
+  vChanged := entSEMPgz.setPgzP_Status(vPgz.Pg_Id, vPgz.Lfd_Zeile, vPgz.Lfd_Zeile_Sub, vNewP_Status);
+
+  pio_PGZ.P_STATUS := vNewP_Status;
+  RETURN vChanged;
+END;
+--
+-- ===========================================================================
+--
+-- FUNCTION:     calcP_Status2FAUZeile
+--
+-- BESCHREIBUNG: berechnet den P_Status der Auftragszeile auf Basis
+--               seiner Materialzeilen
+--               Rueckgabewert gibt an, ob sich etwas geaendert hat
+--
+-- SEE:          kmpSEMPgPrj.calcVolPgrStatus for the calculation regarding volume 
+--               scheduling
+--
+-- HISTORIE:     mme 23.10.2003 Ersterstellung
+--               gro 2011-12-16 moved into PRJ package
+--               gs  2015-04
+--
+-- ===========================================================================
+FUNCTION calcP_Status2FAUZeile(
+  pio_PGZ               IN OUT  PGZ%ROWTYPE)
+RETURN BOOLEAN
+IS
+  LOCATION     CONSTANT gloLog.typContext := PACKNAME||'calcP_Status2FAUZeile';
+  vChanged     BOOLEAN  := false;
+  vNewP_STATUS PGZ.P_STATUS%TYPE;
+  vMinP_STATUS PGZ.P_STATUS%TYPE;
+  vMaxP_STATUS PGZ.P_STATUS%TYPE;
+  vPGZ         PGZ%ROWTYPE := pio_PGZ;
+  vPg          PG%ROWTYPE;
+  vFau         FAU%ROWTYPE;
+  vSystem      PG.System%TYPE;
+BEGIN               
+
+  gloLogPrj.libDbg('ME_id/ FA_Nr/ AG_Id/ P_Status/ SYS_KZ: <'
+     || pio_PGZ.ME_Id||'/ '|| pio_PGZ.FA_nr||'/ '|| pio_PGZ.AG_Id||'/ '||pio_PGZ.P_STATUS||'/ '||pio_PGZ.SYS_KZ, LOCATION);
+  -- betroffene Zeile besorgen
+  -- -------------------------
+  vNewP_Status := vPGZ.P_STATUS;
+
+  tabPg.sel(pio_Pgz.Pg_Id, vPg, FALSE);
+  vSystem := vPg.System;
+
+  --
+  -- jetzt Status aus Materialzeilenstatus ableiten
+  -- (bei bestimmten Statuswerten gibt es grundsaetzlich keine Aenderung)
+  -- ------------------------------------------------------------------
+  IF vPGZ.P_STATUS IN (entPGZ.P_STATUS_INTERRUPTED, entPGZ.P_STATUS_CANCELED) OR
+     vPGZ.SYS_KZ IN (gloDef.Sys_Kz_Geloescht) THEN
+    gloLogPrj.dbg('No calculation for LFD_ZEILE (Auftragszeile)= '||
+                   vPGZ.PG_ID||'/ '|| vPGZ.LFD_ZEILE||'/ '|| vPGZ.LFD_ZEILE_SUB||
+                   ', because PGZ P_Status/ SYS_KZ is <'||vPGZ.P_STATUS||'/ '||vPGZ.SYS_KZ||'>', LOCATION);
+    RETURN vChanged;
+  ELSE
+    -- complicated: sort criteria are in VL table, we wont no NO_DATA_FOUND!
+    -- kompliziert, da Sortierkriterium in anderer Tabelle, ausserdem kein NO DATA FOUND kommen sollte
+    SELECT MIN(VMIN.P_STATUS), MIN(VMAX.P_STATUS)
+    INTO vMinP_STATUS, vMaxP_STATUS
+    FROM VLPGZP_STATUS VMIN, VLPGZP_STATUS VMAX,
+     (SELECT MIN(V.POS) MINPOS, MAX(V.POS) MAXPOS
+      FROM  PGZ, VLPGZP_STATUS V
+      WHERE PGZ.PG_ID = vPGZ.PG_ID
+      AND   PGZ.LFD_ZEILE = vPGZ.LFD_ZEILE
+      -- only material rows
+      AND   PGZ.LFD_ZEILE_SUB <> 0
+      AND   PGZ.P_STATUS = V.P_STATUS
+      -- not relevant for states ...
+      AND   PGZ.P_STATUS NOT IN (entPGZ.P_STATUS_INTERRUPTED)
+     ) P
+    WHERE VMIN.POS = P.MINPOS
+    AND   VMAX.POS = P.MAXPOS;
+     -- all rows are finished (alle sind erledigt)
+    IF (vMinP_STATUS = vMaxP_STATUS) AND (vMaxP_STATUS = entPGZ.P_STATUS_FINISHED) THEN
+      vNewP_STATUS := entPGZ.P_STATUS_FINISHED;
+    -- COM-SEM-202:... or all rows are canceled (alle sind abgebrochen)
+    ELSIF (vMinP_STATUS = vMaxP_STATUS) AND (vMaxP_STATUS = entPGZ.P_STATUS_CANCELED) THEN
+      vNewP_STATUS := entPGZ.P_STATUS_CANCELED;
+    -- COM-SEM-546:... all rows are canceled or finished
+    ELSIF (vMinP_STATUS = entPGZ.P_STATUS_CANCELED) AND (vMaxP_STATUS = entPGZ.P_STATUS_FINISHED) THEN
+      vNewP_STATUS := entPGZ.P_STATUS_FINISHED;
+    -- ... or it exist one finished row (mind. einer ist erledigt)
+    ELSIF (vMaxP_STATUS = entPGZ.P_STATUS_FINISHED) THEN
+      vNewP_STATUS := entPGZ.P_STATUS_PROCESSING;
+    -- else give the maximum existing state or the old state
+    ELSE
+    -- if one is cancelled and released or processing rows exist
+      IF (vMaxP_STATUS = entPGZ.P_STATUS_CANCELED) THEN
+        SELECT MIN(VMAX.P_STATUS)
+        INTO vMaxP_STATUS
+        FROM VLPGZP_STATUS VMAX,
+         (SELECT MAX(V.POS) MAXPOS
+          FROM  PGZ, VLPGZP_STATUS V
+          WHERE PGZ.PG_ID = vPGZ.PG_ID
+          AND   PGZ.LFD_ZEILE = vPGZ.LFD_ZEILE
+          -- only material rows
+          AND   PGZ.LFD_ZEILE_SUB <> 0
+          AND   PGZ.P_STATUS = V.P_STATUS
+          -- not relevant for states ...
+          AND   PGZ.P_STATUS NOT IN (entPGZ.P_STATUS_INTERRUPTED, entPGZ.P_STATUS_CANCELED)
+         ) P
+        WHERE VMAX.POS = P.MAXPOS;
+      END IF;
+      vNewP_STATUS := NVL(vMaxP_STATUS, vPGZ.P_STATUS);
+    END IF;
+  END IF;
+
+  IF vPg.P_Status IN (entPG.P_STATUS_STORED, entPG.P_STATUS_BLOCKED)
+  AND vNewP_Status = entPGZ.P_STATUS_RELEASED THEN
+    vNewP_Status := entPGZ.P_STATUS_STORED;
+  END IF;
+
+  -- and set/write state
+  -- --------------------
+  gloLogPrj.dbg('calculated to OrderRowId = <'||
+                   vPGZ.PG_ID||'/ '|| vPGZ.LFD_ZEILE||'/ '|| vPGZ.LFD_ZEILE_SUB||
+                   '>, new P_Status = <'||vNewP_Status||'>', LOCATION);
+  vChanged := entSEMPgz.setPgzP_Status(vPgz.Pg_Id, vPgz.Lfd_Zeile, vPgz.Lfd_Zeile_Sub, vNewP_Status);
+
+  pio_PGZ.P_STATUS := vNewP_Status;
+  RETURN vChanged;
+END;
+--
+-- ===========================================================================
+--
+-- PROCEDURE:     fillPos
+--
+-- BESCHREIBUNG: new calculation of PGZ.POS
+--
+-- HISTORIE:     gs 29.04.04 erstellt
+--
+-- ===========================================================================
+PROCEDURE fillPos (
+  pi_PG_Id         IN  PGZ.PG_ID%TYPE,
+  pi_force         IN  BOOLEAN:=FALSE,
+  pi_WithException IN  BOOLEAN := TRUE)
+IS
+  LOCATION gloLog.typLocation := PACKNAME || 'fillPos';
+  vPOS     INTEGER := 0;
+BEGIN
+  gloLogPrj.traceIn('PG_Id='||pi_PG_Id,LOCATION);
+  FOR viPGZ IN (SELECT pg_id, lfd_zeile, lfd_zeile_sub, POS  FROM PGZ
+                WHERE PG_id = pi_PG_Id AND
+                      lfd_zeile_sub <>0 AND-- nur die Materialzeilen
+                      SYS_KZ <> gloDef.SYS_KZ_GELOESCHT
+                ORDER BY lfd_zeile,lfd_zeile_sub)
+  LOOP
+    -- Positionszähler erhöhen
+    vPOS := vPOS + 1;
+    -- Da Pos nur gesetzt werden soll, wenn noch nicht vorhanden wird hier
+    -- nochmals geprüft und gegebenenfalls die Routine verlassen
+    IF viPGZ.POS IS NOT NULL AND NOT pi_Force THEN
+      gloLogPrj.warn('Fill of position stopped: POS is already filled!',LOCATION);
+      EXIT;
+    END IF;
+
+    IF viPgz.Pos IS NULL OR viPgz.Pos != vPos THEN
+      UPDATE PGZ SET POS=vPOS
+      WHERE PG_Id = viPGZ.PG_Id
+      AND lfd_zeile = viPGZ.lfd_zeile
+      AND lfd_zeile_sub = viPGZ.lfd_zeile_sub;
+    END IF;
+
+  END LOOP;
+
+  IF vPos = 0 THEN
+    -- Keine PGZ gefunden zu PG_Id, zB da Matzeilen noch nicht existieren
+    IF pi_WithException THEN
+      GloErr4GLO.RaiseRowNotExist(pi_TABLE => 'PGZ',
+                   pi_PRIMARYKEY => pi_PG_ID);
+    END IF;
+  END IF;
+
+END fillPos;
+--
+-- =========================================================================
+--
+-- FUNCTION:    toString
+--
+-- DESCRIPTION: returns a string for logging.
+--
+-- HISTORY:     mme 2010-11-11 created
+--
+-- @throws none
+--
+-- =========================================================================
+FUNCTION toString (
+  pi_PGZ         IN      PGZ%ROWTYPE)
+RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'toString';
+BEGIN
+  RETURN 'PGZ='||pi_PGZ.PG_ID||'/'||pi_PGZ.LFD_ZEILE||'/'||pi_PGZ.Lfd_Zeile_Sub;
+END;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getVolPgRow
+--
+-- DESCRIPTION: Returns the most appropriate volume PgRow (order row) for 
+--              the given POStep.                   
+--
+-- HISTORIE:    tchrzan 03-08-2019 created
+--
+-- ===========================================================================
+FUNCTION getVolPgRow(
+  pi_POId     IN Pgz.FA_Nr%TYPE,
+  pi_POStepId IN Pgz.AG_Id%TYPE,
+  pi_PgId     IN Pgz.PG_Id%TYPE
+) RETURN PgZ%ROWTYPE
+IS
+BEGIN
+  -- the standard uses a heuristic in case there are multiple PgRows
+  -- for the given POStep. Adjust if needed!
+  RETURN entSemPgz.getVolPgRowImpl(pi_POId, pi_POStepId, pi_PgId);
+END;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getAction4RemovePgRow
+--
+-- DESCRIPTION: Decides how to handle removing PgRow from a schedule: delete
+--              or cancel the PgRow?               
+--
+-- HISTORIE:    tchrzan 03-19-2019 created
+--
+-- ===========================================================================
+FUNCTION getAction4RemovePgRow(
+  pi_PgRow   IN PgZ%ROWTYPE
+) RETURN entSEMPgz.TypRemovePgRowAction
+IS
+BEGIN
+  RETURN entSEMPgz.getAction4RemovePgRowImpl(pi_PgRow);
+END;
+-- ===========================================================================
+--
+END entSEMPgzPrj;

@@ -1,0 +1,494 @@
+CREATE OR REPLACE PACKAGE BODY 
+-- last update $Author: carlos $ $Date:: 2024-02-29 17:04:41 +0530 #$ $Revision: 3228 $
+dlgQDViewInterfacePrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     dlgQDViewInterfacePrx
+--
+-- DESCRIPTION: general interface to store QD related views.
+--
+-- HISTORY:     zliu 2023-12-29 created
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'dlgQDViewInterfacePrx.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+-- ===========================================================================
+--
+-- PROCEDURE:   L_updXQD_RESULT_VD
+--
+-- DESCRIPTION: Description.
+--
+-- HISTORY:     zliu 2023-12-30 created
+--
+-- @param pi_Par1   Description for parameter pi_Par1
+-- @param pio_Par2  Description for parameter pio_Par2
+-- @param po_Par3   Description for parameter po_Par3
+-- @param pi_Par4   Description for optional parameter pi_Par4
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE L_updXQD_RESULT_VD (
+  pi_ME_ID        IN      MAT.ME_ID%TYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_updXQD_RESULT_VD';
+  vOldData           XQD_RESULT_VD%ROWTYPE;
+  vNewData           XQD_RESULT_VD%ROWTYPE;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  -- revert data
+  UPDATE XMAT_QD SET FLAG_QUALIFIED = 'N' WHERE ME_ID = pi_ME_ID;
+
+  SELECT * INTO vOldData
+    FROM XQD_RESULT_VD
+   WHERE ME_ID = pi_ME_ID;
+
+  vNewData  := vOldData;
+  vNewData.FLAG_QUALIFIED := 'Y';
+
+  dlgQDViewPrx.updXQD_RESULT_VD (
+    pi_Old                 => vOldData
+   ,pi_New                 => vNewData
+  );
+
+  gloLogPrj.traceOut('', LOCATION);
+END L_updXQD_RESULT_VD;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_checkProcedureDefined
+--
+-- DESCRIPTION: Checks if procedure exists inside DLGQDVIEWPRX package.
+--
+-- @throws DataInsufficient
+--
+-- ===========================================================================
+PROCEDURE L_checkProcedureDefined (
+  pi_tableName        IN     VARCHAR2
+)
+IS
+  vProcedureName            VARCHAR2(60 CHAR); 
+  vgCount                   NUMBER;
+BEGIN
+  vProcedureName:= 'UPD' || UPPER(pi_tableName);
+  SELECT COUNT (*) INTO vgCount FROM ALL_PROCEDURES WHERE object_name = 'DLGQDVIEWPRX' and procedure_NAME = vProcedureName;
+  IF vgCount = 0 THEN
+
+    gloErr4GLO.raiseDataInsufficient(pi_FIELDLIST => vProcedureName || ' not found.');
+
+  END IF;
+END L_checkProcedureDefined;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_checkVariablesDefined
+--
+-- DESCRIPTION: Checks if variables for view data exists inside DLGQDVIEWPRX package.
+--
+-- @throws DataInsufficient
+--
+-- ===========================================================================
+PROCEDURE L_checkVariablesDefined (
+  pi_tableName        IN     VARCHAR2
+)
+IS
+  vOldVariableName          VARCHAR2(60 CHAR);
+  vNewVariableName          VARCHAR2(60 CHAR); 
+  vgCount                   NUMBER;
+BEGIN
+
+  vOldVariableName:= 'VG' || UPPER(pi_tableName) || 'OLD';
+  vNewVariableName:= 'VG' || UPPER(pi_tableName) || 'NEW';
+  SELECT COUNT(*) INTO vgcount 
+    FROM all_identifiers
+    WHERE object_name = 'DLGQDVIEWINTERFACEPRX'
+    AND object_type = 'PACKAGE'
+    AND type = 'VARIABLE'
+    AND ( NAME = vOldVariableName OR NAME = vNewVariableName );
+  
+    gloLogPrj.dbg('vartiables: ' || vOldVariableName || ' and ' || vNewVariableName || ',  found: ' ||  vgCount, PACKNAME || 'L_checkVariablesDefined');
+  IF vgCount <> 2 THEN
+
+    gloErr4GLO.raiseDataInsufficient( 'Variables needed for ' || pi_tableName || ' data not found.');
+
+  END IF;
+  
+END L_checkVariablesDefined;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   storeViews
+--
+-- DESCRIPTION: store views.
+--
+-- HISTORY:     zliu 2023-12-29 created
+--
+-- @param pi_DlGtoAttr       all attributes of dialog GTO object to DDSystem/ObjName
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE storeViews (
+  pi_DlgGtoAttr      IN             typtQDGtoAttrPrx
+)
+IS
+  LOCATION        CONSTANT  gloLog.typLocation := PACKNAME||'storeViews';
+  vtQDGtoAttr               typtQDGtoAttrPrx := pi_DlgGtoAttr;
+  vQuery                    VARCHAR2(1000 CHAR);
+  vPKQuery                  VARCHAR2(1000 CHAR);
+  vTabName                  VARCHAR2(60 CHAR);
+  vProcedureName            VARCHAR2(60 CHAR);
+  vgCount                   NUMBER;
+  vIsLast                   VARCHAR2(24 CHAR);
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+  
+  dlgQDViewPrx.initEK;
+
+  FOR vi IN 1..pi_DlgGtoAttr.COUNT LOOP
+  
+    vTabName:= pi_DlgGtoAttr(vi).TabName;
+    
+    IF vQuery IS NULL THEN
+      L_checkVariablesDefined (vTabName);
+    END IF;
+    
+    vQuery := 'BEGIN dlgQDViewInterfacePrx.vg' || pi_DlgGtoAttr(vi).TabName || 'new.' || pi_DlgGtoAttr(vi).ColName || ' := :1; END;';
+
+    CASE pi_DlgGtoAttr(vi).datatype
+      WHEN 'NUMBER' THEN
+        EXECUTE IMMEDIATE vQuery USING IN pi_DlgGtoAttr(vi).valuenum;
+      WHEN 'DATE' THEN
+        EXECUTE IMMEDIATE vQuery USING IN pi_DlgGtoAttr(vi).valuedate;
+      ELSE
+        EXECUTE IMMEDIATE vQuery USING IN pi_DlgGtoAttr(vi).valuestr;
+    END CASE;
+
+    IF vi = pi_DlgGtoAttr.COUNT
+      OR pi_DlgGtoAttr(vi).TabName <> pi_DlgGtoAttr(vi + 1).TabName
+      OR pi_DlgGtoAttr(vi).PK1 <> pi_DlgGtoAttr(vi + 1).PK1
+      OR pi_DlgGtoAttr(vi).PK2 <> pi_DlgGtoAttr(vi + 1).PK2
+      OR pi_DlgGtoAttr(vi).PK3 <> pi_DlgGtoAttr(vi + 1).PK3
+      OR pi_DlgGtoAttr(vi).PK4 <> pi_DlgGtoAttr(vi + 1).PK4 THEN
+      
+      L_checkProcedureDefined (vTabName);
+      
+      vQuery := 'BEGIN SELECT * INTO dlgQDViewInterfacePrx.vg' || vTabName || 'old FROM ' || vTabName || ' WHERE ';
+      vPKQuery := 'BEGIN SELECT LISTAGG ( DISTINCT(ATTRNAME) , '' = :val2 AND '')
+                    WITHIN GROUP (ORDER BY ATTRNAME) || '' = :val1 ; END;''
+                    INTO dlgQDViewInterfacePrx.vgPKs FROM DDONL_ATTR WHERE OBJNAME = ''' || vTabName || ''' AND FLAGISPK = ''Y''; END;';
+      EXECUTE IMMEDIATE vPKQuery;
+
+      vQuery := vQuery || vgPKs ;
+      
+      SELECT COUNT (*) INTO vgCount FROM DDONL_ATTR WHERE OBJNAME = vTabName  AND FLAGISPK = 'Y';
+
+      CASE vgCount
+        WHEN 1 THEN EXECUTE IMMEDIATE vQuery USING pi_DlgGtoAttr(vi).PK1;
+        WHEN 2 THEN EXECUTE IMMEDIATE vQuery  USING pi_DlgGtoAttr(vi).PK1, pi_DlgGtoAttr(vi).PK2;
+        WHEN 3 THEN EXECUTE IMMEDIATE  REGEXP_REPLACE( vQuery, 'val2', 'val3' , 1 , 1)  USING pi_DlgGtoAttr(vi).PK1, pi_DlgGtoAttr(vi).PK2, pi_DlgGtoAttr(vi).PK3;
+        ELSE  EXECUTE IMMEDIATE REGEXP_REPLACE( REGEXP_REPLACE( vQuery, 'val2', 'val3' , 1 , 1), 'val2', 'val4' , 1 , 1) 
+              USING pi_DlgGtoAttr(vi).PK1, pi_DlgGtoAttr(vi).PK2, pi_DlgGtoAttr(vi).PK2, pi_DlgGtoAttr(vi).PK4;
+      END CASE;
+
+    -- for rework definition we need to know last step
+      IF vTabName = 'XQD_REWORK_VD' AND ( vi = pi_DlgGtoAttr.COUNT OR pi_DlgGtoAttr(vi).TabName <> 'XQD_REWORK_VD' ) THEN
+
+        vIsLast := ', TRUE';
+
+      END IF;
+
+      vQuery := 'BEGIN dlgQDViewPrx.upd' || vTabName || '( dlgQDViewInterfacePrx.vg' || vTabName || 'old, dlgQDViewInterfacePrx.vg' || vTabName || 'new' || vIsLast || '); END;';
+
+      EXECUTE IMMEDIATE vQuery;
+
+      vQuery := 'BEGIN dlgQDViewInterfacePrx.vg' || pi_DlgGtoAttr(vi).TabName || 'new := NULL; dlgQDViewInterfacePrx.vg' || pi_DlgGtoAttr(vi).TabName || 'old := NULL; END;';
+
+      EXECUTE IMMEDIATE vQuery;
+
+      vQuery := NULL;
+
+    END IF;
+
+  END LOOP;
+
+  gloLogPrj.traceOut('', LOCATION);
+
+END storeViews;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_checkSimulationParams
+--
+-- DESCRIPTION: Check rework simulation parameters.
+--
+-- HISTORY:     usr 2024-01-05 created
+--
+-- @param pi_ME_ID   Material to do simulation
+-- @param po_Char_L  simulation result
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE L_checkSimulationParams (
+  pi_CoilLength         IN      NUMBER
+ ,pi_CoilWidth          IN      NUMBER        
+ ,pi_Trim               IN      NUMBER
+ ,pi_CutHead            IN      NUMBER
+ ,pi_CutCenter          IN      NUMBER
+ ,pi_CutTail            IN      NUMBER
+ ,pi_CenterOffset       IN      NUMBER 
+)
+IS
+BEGIN
+  IF pi_CutHead + pi_CutCenter + pi_CutTail > pi_CoilLength THEN
+    gloErr4PRJMD.raiseCutoutExceedCoilLength(pi_CoilLength / 1000); 
+  END IF;
+  IF pi_CutCenter + pi_CenterOffset > pi_CoilLength THEN
+    gloErr4PRJMD.raiseCutAndOffsetExceedLength(pi_CoilLength / 1000); 
+  END IF;
+  IF pi_Trim > pi_CoilWidth THEN
+   gloErr4PRJMD.raiseTrimExceedWidth(pi_CoilWidth); 
+  END IF;
+END L_checkSimulationParams;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_showConfirmationMsg
+--
+-- DESCRIPTION: shows confirmation message when overlap exists.
+--
+-- HISTORY:     usr 2024-01-05 created
+--
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE L_showConfirmationMsg (
+  pi_cutPoint         IN      NUMBER,
+  pi_CheckName        IN      gloConfirmation2.typCheckName 
+)
+IS
+  vMessage             gloConfirmation2.typValueStr;
+BEGIN
+  IF gloConfirmation2.isEnabled THEN
+    IF NOT gloConfirmation2.isCheckConfirmed(pi_CheckName) THEN
+      gloConfirmation2.setCheckObjName(gloConfirmation2.SIMPLE_CONFIRMATION_OBJNAME);
+      IF pi_CheckName = 'OverlapHead' THEN
+        vMessage := gloLang.translate4Client(gloMsg4PRJMD.packOverlapHead(
+                                                    pi_CUTPOINT => pi_cutPoint / 1000));
+      ELSE
+        vMessage := gloLang.translate4Client(gloMsg4PRJMD.packOverlapTail(
+                                                    pi_CUTPOINT => pi_cutPoint / 1000));
+      END IF;
+      gloConfirmation2.addCheckAttrValueStr(
+            gloConfirmation2.MESSAGE_ATTRNAME,
+            vMessage);
+      gloConfirmation2.requestConfirmation(
+            pi_CheckName => pi_CheckName);
+    END IF;
+  END IF;
+END L_showConfirmationMsg;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   reworkSimulate
+--
+-- DESCRIPTION: rework simulate for material.
+--
+-- HISTORY:     usr 2024-01-05 created
+--
+-- @param pi_ME_ID   Material to do simulation
+-- @param po_Char_L  simulation result
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE reworkSimulate (
+  pi_ME_ID            IN      MAT.ME_ID%TYPE
+ ,pi_Trim             IN      NUMBER 
+ ,pi_CutHead          IN      NUMBER
+ ,pi_CutCenter        IN      NUMBER
+ ,pi_CutTail          IN      NUMBER
+ ,pi_CenterOffset     IN      NUMBER
+ ,po_Char_L           OUT     NOCOPY TypTGenericChar
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'reworkSimulate';
+  vChar_L            TypTGenericChar := TypTGenericChar();
+  vChar              TypRGenericChar;
+  vMatRec            MAT%ROWTYPE;
+  vTrim              NUMBER := NVL ( pi_Trim, 0);
+  vCutHead           NUMBER := NVL ( pi_CutHead * 1000, 0);  
+  vCutCenter         NUMBER := NVL ( pi_CutCenter * 1000, 0);  
+  vCutTail           NUMBER := NVL ( pi_CutTail * 1000, 0); 
+  vCenterOffset      NUMBER := NVL ( pi_CenterOffset * 1000, 0);   
+  vHeadWeight        NUMBER := 0;
+  vCenterWeight      NUMBER := 0;
+  vTailWeight        NUMBER := 0;
+  vRestWeight1       NUMBER := 0;
+  vRestWeight2       NUMBER := 0;
+  vBreite            NUMBER;
+  vWeight            NUMBER;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+  tabMAT.sel(pi_ME_ID, vMatRec );
+
+  L_checkSimulationParams (
+    pi_CoilLength    =>      entMatPES.calcLength ( vMatRec.GEW, vMatRec.BREITE , vMatRec.DICKE )
+    ,pi_CoilWidth    =>      vMatRec.BREITE        
+    ,pi_Trim         =>      vTrim
+    ,pi_CutHead      =>      vCutHead
+    ,pi_CutCenter    =>      vCutCenter
+    ,pi_CutTail      =>      vCutTail
+    ,pi_CenterOffset =>      vCenterOffset  
+  );
+  vBreite := vMatRec.BREITE - vTrim;
+  vWeight:= entMatPES.calcWeight ( vMatRec.LAENGE, vBreite , vMatRec.DICKE );
+  vHeadWeight := entMatPES.calcWeight ( vCutHead, vBreite , vMatRec.DICKE );
+  vTailWeight :=entMatPES.calcWeight ( vCutTail, vBreite , vMatRec.DICKE );
+  vCenterWeight := entMatPES.calcWeight ( vCutCenter, vBreite , vMatRec.DICKE );
+
+  -- head cut
+  IF vCutHead > 0 AND
+      vCutCenter = 0 AND
+      vCutTail = 0 THEN
+    vRestWeight1 := vWeight - vHeadWeight;
+  END IF;
+
+  -- tail cut
+  IF vCutHead = 0 AND
+      vCutCenter = 0 AND
+      vCutTail > 0 THEN
+    vRestWeight1 := vWeight - vTailWeight;
+  END IF;
+
+  -- center cut
+  IF vCutHead = 0 AND
+      vCutCenter > 0 AND
+      vCutTail = 0 THEN
+
+    IF vCenterOffset = 0 THEN
+      vRestWeight1 := (vWeight - vCenterWeight) /2;
+      vRestWeight2 := vRestWeight1;
+    ELSE
+      vRestWeight1 := entMatPES.calcWeight ( vCenterOffset, vBreite , vMatRec.DICKE );
+      vRestWeight2 := vWeight - (vCenterWeight + vRestWeight1);
+    END IF;
+  END IF;
+
+  -- head and tail cut 
+  IF vCutHead > 0 AND
+      vCutCenter = 0 AND
+      vCutTail > 0 THEN
+    vRestWeight1 := vWeight - ( vHeadWeight + vTailWeight );
+  END IF;
+
+  -- head and center cut
+  IF vCutHead > 0 AND
+      vCutCenter > 0 AND
+      vCutTail = 0 THEN
+    IF vCenterOffset = 0 THEN     
+      vRestWeight2 := vWeight - ( ( vCenterWeight + vWeight ) /2 );
+    ELSIF vCutHead > vCenterOffset THEN
+      L_showConfirmationMsg (
+          pi_cutPoint    =>     vCutHead,
+          pi_CheckName   =>     'OverlapHead' 
+      );
+      vRestWeight2 := 0;
+    ELSE
+      vRestWeight2 := vWeight - (  vCenterWeight + entMatPES.calcWeight ( vCenterOffset, vBreite , vMatRec.DICKE ) );
+    END IF;
+    vRestWeight1 := vWeight - (vHeadWeight + vCenterWeight + vRestWeight2);
+  END IF;
+
+  -- tail and center cut
+  IF vCutHead = 0 AND
+      vCutCenter > 0 AND
+      vCutTail > 0 THEN
+    IF vCenterOffset = 0 THEN
+      vRestWeight1 := vWeight - ( ( vCenterWeight + vWeight ) /2 );
+      vRestWeight2 := vWeight - (vTailWeight + vCenterWeight + vRestWeight1);
+    ELSIF vCutTail > vCenterOffset THEN
+      L_showConfirmationMsg (
+          pi_cutPoint    =>     vCutTail,
+          pi_CheckName   =>     'OverlapTail' 
+      ); 
+      vRestWeight2 := 0;
+      vRestWeight1 := vWeight - (vTailWeight + vCenterWeight + vRestWeight2);
+    ELSE
+      vRestWeight1 := (vWeight - vTailWeight) -(vWeight - entMatPES.calcWeight( vCenterOffset, vBreite , vMatRec.DICKE ));
+      vRestWeight2 := vWeight - ( vTailWeight + vCenterWeight + vRestWeight2 );
+    END IF;
+  END IF; 
+
+    -- head, tail and center cut
+  IF vCutHead > 0 AND
+      vCutCenter > 0 AND
+      vCutTail > 0 THEN
+
+    IF vCenterOffset = 0 THEN
+      vRestWeight1 := vWeight - (( vCenterWeight + vWeight ) / 2  + vHeadWeight );
+      vRestWeight2 := vWeight - (vHeadWeight + vTailWeight + vCenterWeight + vRestWeight1);
+    ELSIF vCutHead > vCenterOffset THEN
+      L_showConfirmationMsg (
+          pi_cutPoint    =>     vCutHead,
+          pi_CheckName   =>     'OverlapHead' 
+      );
+      vRestWeight1 := vWeight - (vTailWeight + vCenterWeight + vHeadWeight);
+      vRestWeight2 := 0;
+    ELSE
+      vRestWeight2 := vWeight - ( vCenterWeight + vTailWeight + entMatPES.calcWeight ( vCenterOffset, vBreite , vMatRec.DICKE ) );
+      vRestWeight1 := vWeight - (vTailWeight + vCenterWeight + vHeadWeight + vRestWeight2);
+    END IF;   
+  END IF; 
+  vChar   := TypRGenericChar();
+  vChar.CHARNAME   := 'REWORK_SIM_NEW_WIDTH';
+  vChar.NVALUE     := vBreite;
+  vChar_L.EXTEND();
+  vChar_L(vChar_L.COUNT) := vChar;
+  vChar   := TypRGenericChar();
+  vChar.CHARNAME   := 'REWORK_SIM_HEAD_WEIGHT';
+  vChar.NVALUE     := vHeadWeight;
+  vChar_L.EXTEND();
+  vChar_L(vChar_L.COUNT) := vChar;
+  vChar   := TypRGenericChar();
+  vChar.CHARNAME   := 'REWORK_SIM_CENTER_WEIGHT';
+  vChar.NVALUE     := vCenterWeight;
+  vChar_L.EXTEND();
+  vChar_L(vChar_L.COUNT) := vChar;
+  vChar   := TypRGenericChar();
+  vChar.CHARNAME   := 'REWORK_SIM_TAIL_WEIGHT';
+  vChar.NVALUE     := vTailWeight;
+  vChar_L.EXTEND();
+  vChar_L(vChar_L.COUNT) := vChar;
+  vChar   := TypRGenericChar();
+  vChar.CHARNAME   := 'REWORK_SIM_REST_WEIGHT1';
+  vChar.NVALUE     := vRestWeight1;
+  vChar_L.EXTEND();
+  vChar_L(vChar_L.COUNT) := vChar;
+  vChar   := TypRGenericChar();
+  vChar.CHARNAME   := 'REWORK_SIM_REST_WEIGHT2';
+  vChar.NVALUE     := vRestWeight2;
+  vChar_L.EXTEND();
+  vChar_L(vChar_L.COUNT) := vChar;  
+  po_Char_L := vChar_L;
+  
+  gloLogPrj.traceOut('', LOCATION);
+END reworkSimulate;
+
+-- ===========================================================================
+END dlgQDViewInterfacePrx;

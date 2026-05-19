@@ -1,0 +1,94 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: HBrieger $ $Date:: 2018-03-20 15:16:15 +0100 #$ $Revision: 1880 $
+kmpESMGenCallPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2018 PSI Metals
+--
+-- PACKAGE:     kmpESMGenCallPrx
+--
+-- DESCRIPTION: Sending of IPC message for interface ESM.
+--
+-- HISTORY:     Generated with version 5.24.1-metals Thu Jul 06 16:35:12 CEST 2023
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+PACKNAME     CONSTANT gloLog.typLocation := 'kmpESMGenCallPrx.';
+
+-- local types
+-- ---------------
+
+-- local variables
+-- ---------------
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendIPCMsg
+--
+-- DESCRIPTION: sends asynchronous message to GEN-process.
+--
+-- HISTORY:     Generated on Thu Jul 06 16:35:12 CEST 2023
+--
+-- ===========================================================================
+PROCEDURE L_sendIPCMsg(
+  pi_MesgBuf  IN gloIpcESMPrx.typMesgBuf_GENTLG_ESM
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_sendIPCMsg';
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  gloIpcESMPrx.sendMesg_GENTLG_ESM(gloIpcESMPrx.IPC_MESGCODE_GENTLG_ESM, pi_MesgBuf);
+  gloLogPrj.TraceOut ('',LOCATION);
+END L_sendIPCMsg;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   callSendScheduleDataSnd
+--
+-- DESCRIPTION: call for asynchronous creation of telegram ScheduleDataSnd.
+--
+-- HISTORY:     Generated on Thu Jul 06 16:35:12 CEST 2023
+--
+-- ===========================================================================
+PROCEDURE callSendScheduleDataSnd(
+   pi_Anlage    IN     PG.ANLAGE%TYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'ScheduleDataSnd';
+  vMsgbuf gloIpcESMPrx.typMesgBuf_GENTLG_ESM;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  vMsgbuf.TlgId := TlgESMPrx.TLG_ScheduleDataSnd;
+  vMsgbuf.vAnlage := pi_Anlage;
+
+  L_sendIPCMsg(vMsgbuf);
+  gloLogPrj.TraceOut ('',LOCATION);
+END;
+-- ===========================================================================
+--
+-- PROCEDURE:   callSendMaterialDataSnd
+--
+-- DESCRIPTION: call for asynchronous creation of telegram MaterialDataSnd.
+--
+-- HISTORY:     Generated on Thu Jul 06 16:35:12 CEST 2023
+--
+-- ===========================================================================
+PROCEDURE callSendMaterialDataSnd(
+  pi_Anlage    IN     PG.ANLAGE%TYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'MaterialDataSnd';
+  vMsgbuf gloIpcESMPrx.typMesgBuf_GENTLG_ESM;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  vMsgbuf.TlgId := TlgESMPrx.TLG_MaterialDataSnd;
+  vMsgbuf.vAnlage := pi_Anlage;
+  
+  L_sendIPCMsg(vMsgbuf);
+  gloLogPrj.TraceOut ('',LOCATION);
+END;
+
+END kmpESMGenCallPrx;
+

@@ -1,0 +1,1812 @@
+create or replace PACKAGE BODY
+-- last update $Author: mani.saxena $ $Date:: 2026-01-16 10:41:48 +0530 #$ $Revision: 32477 $
+kmpReportDocPathPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2024 PSI Metals
+--
+-- PACKAGE:     kmpReportDocPathPrx
+--
+-- DESCRIPTION: Project specific report generation to send to DocPath.
+--
+-- HISTORY:     sbarreras 2024-08-09 created
+--              Mani.saxena 2026-01-15 modification yo use XML constants and removal of Base64 comments
+                --(Example) Old Syntax SELECT XMLCONCAT(vGlobalHeader,vXmlHeader,vXmlFilters,vXmlStatisticVal,vGlobalFooter) INTO concatenated_xml FROM DUAL;
+                --vXmlOutput := XMLTYPE('<?xml version="1.0"?><REPORT>'||concatenated_xml.getClobVal()||'</REPORT>').getClobVal();
+                --New Syntax SELECT XMLCONCAT(vXmlHeader,vXmlFilters,vXmlStatisticVal) INTO concatenated_xml FROM DUAL;
+                --vXmlOutput := XMLTYPE(GLOBAL_HEADER||concatenated_xml.getClobVal()||GLOBAL_FOOTER).getClobVal();
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'kmpReportDocPathPrx.';
+
+GLOBAL_HEADER   CONSTANT  VARCHAR2(100) := '<?xml version="1.0"?><REPORT>';
+GLOBAL_FOOTER   CONSTANT  VARCHAR2(100) := '</REPORT>';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_TransformClobToBase64
+--
+-- DESCRIPTION: Transforms an input CLOB to Base64. After the transformation,
+-- it specifically removes the generated carriage return and linefeed chars if any.
+--
+-- HISTORY:     aperez 2024-09-25 created
+--              sbarreras 2024-11-18 modification
+--
+-- ===========================================================================
+FUNCTION L_TransformClobToBase64 (
+  pi_string       IN      CLOB)
+RETURN CLOB
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_TransformClobToBase64';
+  vBase64Out   CLOB;
+ -- vChunkSize NUMBER := 10;
+  ClobLen      INTEGER := DBMS_LOB.GETLENGTH(pi_string);
+  lang_context INTEGER := DBMS_LOB.DEFAULT_LANG_CTX;
+  dest_lob     BLOB;
+  dest_offset  INTEGER := 1;
+  src_offset   INTEGER := 1;
+  read_offset  INTEGER := 1;
+  warning      INTEGER;
+  amount       INTEGER := 1440; -- must be a whole multiple of 3
+  -- size of a whole multiple of 48 is beneficial to get NEW_LINE after each 64 characters
+  buffer       RAW(1440);
+
+BEGIN
+  gloLogPrj.traceIn('INPUT Length: ' || ClobLen, LOCATION);
+
+  IF pi_string IS NULL OR NVL(ClobLen, 0) = 0 THEN
+    return NULL;
+
+  ELSE
+    -- Full conversion gave problems for very long clobs, so it's necessary to split
+    DBMS_LOB.CREATETEMPORARY(dest_lob, TRUE);
+    DBMS_LOB.CONVERTTOBLOB(dest_lob, pi_string, DBMS_LOB.LOBMAXSIZE, dest_offset, src_offset,
+                            DBMS_LOB.DEFAULT_CSID, lang_context, warning);
+    LOOP
+        EXIT WHEN read_offset >= dest_offset;
+        DBMS_LOB.READ(dest_lob, amount, read_offset, buffer);
+        vBase64Out := vBase64Out || UTL_RAW.CAST_TO_VARCHAR2(UTL_ENCODE.BASE64_ENCODE(buffer));
+        read_offset := read_offset + amount;
+    END LOOP;
+    DBMS_LOB.FREETEMPORARY(dest_lob);
+
+  END IF;
+
+  -- Remove Carriage return + Line feed chars, which are not tolerated by DocPath
+  vBase64Out := REPLACE(REPLACE(vBase64Out, CHR(13), ''), CHR(10), '');
+
+  --.Dbg('AFTER TRANSFORMATION TO BASE 64: ' || vBase64Out);
+  gloLogPrj.traceOut('OUTPUT Length: ' || length(vBase64Out), LOCATION);
+
+  RETURN vBase64Out;
+
+END L_TransformClobToBase64;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    getHRProductionAndLocationsReport
+--
+-- DESCRIPTION:  generated the structure of HR Production report needed to
+--               send to DocPath
+--
+-- HISTORY:      sbarreras 2024-08-09 creation
+--
+-- ===========================================================================
+FUNCTION getHRProductionAndLocationsReport(
+  pi_ID          IN  PSIDRUAUFTRAG.BEWNR%TYPE
+) RETURN CLOB
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'getHRProductionAndLocationsReport';
+  ctx_Header    DBMS_XMLGEN.ctxHandle;
+  ctx_DailyProd DBMS_XMLGEN.ctxHandle;
+  ctx_MonthProd DBMS_XMLGEN.ctxHandle;
+  ctx_Stock     DBMS_XMLGEN.ctxHandle;
+  ctx_Shipment  DBMS_XMLGEN.ctxHandle;
+  ctx_DailyFlat DBMS_XMLGEN.ctxHandle;
+  vXmlHeader    XMLType;
+  vXmlDailyProd XMLType;
+  vXmlMonthProd XMLType;
+  vXmlStock     XMLType;
+  vXmlShipment  XMLType;
+  vXmlDailyFlat XMLType;
+  concatenated_xml XMLType;
+  vXmlOutput    CLOB;
+  vBase64Output CLOB;
+
+BEGIN
+  gloLogPrj.traceIn('ID: '||TO_CHAR(pi_id), LOCATION);
+
+  -- XML generation table by table
+
+  -- Header information
+  ctx_Header := DBMS_XMLGEN.newContext(
+                'SELECT BEARB as USERID,
+                 TO_CHAR(gloTimePrj.ToLocalTimeZone(datanl),''YYYY-MM-DD HH24:MI:SS'') as DTGEN
+                 FROM PSIDRUAUFTRAG
+                 WHERE BEWNR = ' || pi_ID );
+  DBMS_XMLGEN.setNullHandling(ctx_Header, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_Header, 'HEADER');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_Header, TRUE);
+  vXmlHeader := DBMS_XMLGEN.getXMLType(ctx_Header);
+  DBMS_XMLGEN.closeContext(ctx_Header);
+
+  -- "PRODUCCION DIARIA DEL DIA" table information
+  ctx_DailyProd := DBMS_XMLGEN.newContext(
+              'SELECT TXTSHIFT                    as SHIFT,
+                      TO_CHAR(DTPROD, ''DD/MM/YYYY'') as DTPROD,
+                      ROUND(DAY_HEATS_NB)         as HEATS_NB,
+                      ROUND(DAY_HR_PROD_NB)       as PROD_NB,
+                      ROUND(DAY_HR_PROD_T)        as PROD_T,
+                      ROUND(DAY_HR_DESBLOQ1A_NB)  as DESBLOQ1A_NB,
+                      ROUND(DAY_HR_DESBLOQ1A_T)   as DESBLOQ1A_T,
+                      ROUND(DAY_HR_DESBLOQ2A_NB)  as DESBLOQ2A_NB,
+                      ROUND(DAY_HR_DESBLOQ2A_T)   as DESBLOQ2A_T,
+                      ROUND(DAY_HR_BCP_NB)        as BCP_NB,
+                      ROUND(DAY_HR_BCP_T)         as BCP_T,
+                      ROUND(DAY_HR_BSP_NB)        as BSP_NB,
+                      ROUND(DAY_HR_BSP_T)         as BSP_T,
+                      ROUND(DAY_HR_CHA_NB)        as CHA_NB,
+                      ROUND(DAY_HR_CHA_T)         as CHA_T
+              FROM XREPHRMPRODUCTION
+              WHERE REPID = ' || pi_ID || ' ORDER BY NSHIFT');
+  DBMS_XMLGEN.setNullHandling(ctx_DailyProd, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_DailyProd, 'DAILYPROD');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_DailyProd, TRUE);
+  vXmlDailyProd := DBMS_XMLGEN.getXMLType(ctx_DailyProd);
+  DBMS_XMLGEN.closeContext(ctx_DailyProd);
+
+  -- "PRODUCCION ACUMULADA MES" table information
+  ctx_MonthProd := DBMS_XMLGEN.newContext(
+              'SELECT TXTSHIFT                      as SHIFT,
+                      TO_CHAR(DTPROD, ''fmMONTH YYYY'', ''NLS_DATE_LANGUAGE=SPANISH'') as DTPROD,
+                      ROUND(MONTH_HEATS_NB)         as HEATS_NB,
+                      ROUND(MONTH_HR_PROD_NB)       as PROD_NB,
+                      ROUND(MONTH_HR_PROD_T)        as PROD_T,
+                      ROUND(MONTH_HR_DESBLOQ1A_NB)  as DESBLOQ1A_NB,
+                      ROUND(MONTH_HR_DESBLOQ1A_T)   as DESBLOQ1A_T,
+                      ROUND(MONTH_HR_DESBLOQ2A_NB)  as DESBLOQ2A_NB,
+                      ROUND(MONTH_HR_DESBLOQ2A_T)   as DESBLOQ2A_T,
+                      ROUND(MONTH_HR_BCP_NB)        as BCP_NB,
+                      ROUND(MONTH_HR_BCP_T)         as BCP_T,
+                      ROUND(MONTH_HR_BSP_NB)        as BSP_NB,
+                      ROUND(MONTH_HR_BSP_T)         as BSP_T,
+                      ROUND(MONTH_HR_CHA_NB)        as CHA_NB,
+                      ROUND(MONTH_HR_CHA_T)         as CHA_T
+              FROM XREPHRMPRODUCTION
+              WHERE REPID = ' || pi_ID || ' ORDER BY NSHIFT');
+  DBMS_XMLGEN.setNullHandling(ctx_MonthProd, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_MonthProd, 'MONTHPROD');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_MonthProd, TRUE);
+  vXmlMonthProd := DBMS_XMLGEN.getXMLType(ctx_MonthProd);
+  DBMS_XMLGEN.closeContext(ctx_MonthProd);
+
+  -- "EXISTENCIA DE BOBINAS EN ACB" table information
+  ctx_Stock := DBMS_XMLGEN.newContext(
+              'SELECT TXTLOCATION               as LOCATION,
+                      ROUND(DCP1A_NB)           as DCP1A_NB,
+                      ROUND(DCP1A_T)            as DCP1A_T,
+                      ROUND(DESBLOQ2A_NB)       as DESBLOQ2A_NB,
+                      ROUND(DESBLOQ2A_T)        as DESBLOQ2A_T,
+                      ROUND(BCP_PARTNER_NB)     as BCP_PARTNER_NB,
+                      ROUND(BCP_PARTNER_T)      as BCP_PARTNER_T,
+                      ROUND(BCP_REST_NB)        as BCP_RESTO_NB,
+                      ROUND(BCP_REST_T)         as BCP_RESTO_T,
+                      ROUND(BSP_NB)             as BSP_NB,
+                      ROUND(BSP_T)              as BSP_T,
+                      ROUND(CHA_NB)             as CHA_NB,
+                      ROUND(CHA_T)              as CHA_T,
+                      ROUND(REWORK_NB)          as REWORK_NB,
+                      ROUND(REWORK_T)           as REWORK_T,
+                      ROUND(DSP1A_NB)           as DSP1A_NB,
+                      ROUND(DSP1A_T)            as DSP1A_T,
+                      ROUND(COMET_NB)           as COMET_NB,
+                      ROUND(COMET_T)            as COMET_T,
+                      ROUND(INSITU_INVOICE_NB)  as INSITU_NB,
+                      ROUND(INSITU_INVOICE_T)   as INSITU_T
+              FROM XREPHRMCOILSACB
+              WHERE REPID = ' || pi_ID || ' ORDER BY POSITION');
+  DBMS_XMLGEN.setNullHandling(ctx_Stock, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_Stock, 'STOCK');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_Stock, TRUE);
+  vXmlStock := DBMS_XMLGEN.getXMLType(ctx_Stock);
+  DBMS_XMLGEN.closeContext(ctx_Stock);
+
+  -- "EXPEDICIONES" table information
+  ctx_Shipment := DBMS_XMLGEN.newContext(
+              'SELECT TXTSHIFT as SHIFT,
+                      ROUND(SHIP_1A_DAY_NB)       as DAY1A_NB,
+                      ROUND(SHIP_1A_DAY_T)        as DAY1A_T,
+                      ROUND(SHIP_1A_MONTH_NB)     as MONTH1A_NB,
+                      ROUND(SHIP_1A_MONTH_T)      as MONTH1A_T,
+                      ROUND(SHIP_2A_DAY_NB)       as DAY2A_NB,
+                      ROUND(SHIP_2A_DAY_T)        as DAY2A_T,
+                      ROUND(SHIP_2A_MONTH_NB)     as MONTH2A_NB,
+                      ROUND(SHIP_2A_MONTH_T)      as MONTH2A_T,
+                      ROUND(SHIP_REUSE_DAY_NB)    as REUSE_DAY_NB,
+                      ROUND(SHIP_REUSE_DAY_T)     as REUSE_DAY_T,
+                      ROUND(SHIP_REUSE_MONTH_NB)  as REUSE_MONTH_NB,
+                      ROUND(SHIP_REUSE_MONTH_T)   as REUSE_MONTH_T
+              FROM XREPHRMPRODUCTION
+              WHERE REPID = ' || pi_ID || ' ORDER BY NSHIFT');
+  DBMS_XMLGEN.setNullHandling(ctx_Shipment, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_Shipment, 'SHIPMENT');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_Shipment, TRUE);
+  vXmlShipment := DBMS_XMLGEN.getXMLType(ctx_Shipment);
+  DBMS_XMLGEN.closeContext(ctx_Shipment);
+
+  -- "PRODUCCION DIARIA DE BOBINAS APLANADAS" table information
+  ctx_DailyFlat := DBMS_XMLGEN.newContext(
+              'SELECT TXTSHIFT                      as SHIFT,
+                      TO_CHAR(DTPROD, ''DD/MM/YYYY'') as DTPROD,
+                      ROUND(DAY_HEATS_NB)           as HEATS_NB,
+                      ROUND(DAY_FLAT_PROD_NB)       as PROD_NB,
+                      ROUND(DAY_FLAT_PROD_T)        as PROD_T,
+                      ROUND(DAY_FLAT_DESBLOQ1A_NB)  as DESBLOQ1A_NB,
+                      ROUND(DAY_FLAT_DESBLOQ1A_T)   as DESBLOQ1A_T,
+                      ROUND(DAY_FLAT_DESBLOQ2A_NB)  as DESBLOQ2A_NB,
+                      ROUND(DAY_FLAT_DESBLOQ2A_T)   as DESBLOQ2A_T,
+                      ROUND(DAY_FLAT_BCP_NB)        as BCP_NB,
+                      ROUND(DAY_FLAT_BCP_T)         as BCP_T,
+                      ROUND(DAY_FLAT_BSP_NB)        as BSP_NB,
+                      ROUND(DAY_FLAT_BSP_T)         as BSP_T,
+                      ROUND(DAY_FLAT_CHA_NB)        as CHA_NB,
+                      ROUND(DAY_FLAT_CHA_T)         as CHA_T
+              FROM XREPHRMPRODUCTION
+              WHERE REPID = ' || pi_ID || ' ORDER BY NSHIFT');
+  DBMS_XMLGEN.setNullHandling(ctx_DailyFlat, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_DailyFlat, 'DAILYFLAT');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_DailyFlat, TRUE);
+  vXmlDailyFlat := DBMS_XMLGEN.getXMLType(ctx_DailyFlat);
+  DBMS_XMLGEN.closeContext(ctx_DailyFlat);
+
+  -- Concatenate all the XML fragments, wrap it in a <report> label and add
+  -- the XML global header.
+  SELECT XMLCONCAT(vXmlHeader,vXmlDailyProd,vXmlMonthProd,vXmlStock,
+    vXmlShipment,vXmlDailyFlat)
+  INTO concatenated_xml FROM DUAL;
+  vXmlOutput := XMLTYPE(GLOBAL_HEADER||concatenated_xml.getClobVal()||GLOBAL_FOOTER).getClobVal();
+
+  -- Remove Carriage return + Line feed chars, which are not tolerated by DocPath
+  vXmlOutput := REPLACE(REPLACE(vXmlOutput, CHR(13), ''), CHR(10), '');
+
+  -- Transform XML to Base 64
+  vBase64Output := L_TransformClobToBase64(vXmlOutput);
+
+  return vBase64Output;
+
+END getHRProductionAndLocationsReport;
+-- ===========================================================================
+--
+-- PROCEDURE:    getSteelShopReport
+--
+-- DESCRIPTION:  generated the structure of Steel Shop report needed to
+--                 send to DocPath
+--
+-- HISTORY:      AMDC 2024-09-13 creation
+--
+-- ===========================================================================
+FUNCTION getSteelShopReport(
+  pi_ID          IN  PSIDRUAUFTRAG.BEWNR%TYPE
+) RETURN CLOB
+IS
+    location constant gloLog.typLocation := PACKNAME ||'getSteelShopReport';
+    vBase64Output  clob;
+    v_user_id      psidruauftrag.bearb%type;
+    v_fecha        varchar2(20);
+    v_secuencia    xrepsteelshopdetail.sequence%type;
+    v_variable     clob;
+    v_separator    varchar2(10) := CHR(13)||CHR(10);
+    v_cont_elem    integer := 0;
+    v_cont_calidad integer := 0;
+
+    cursor coladas (repid_in in integer) is
+        select lfd_zeile   AS colada,
+               grade       AS grado,
+               surfqual    AS calsupf,
+               residlev    AS nivres,
+			         XCARB 		   AS XCARB,
+               copperrej   AS rech,
+               plannedwidth AS ancho,
+               test_po     AS prueba,
+               client      AS cliente,
+               LOGO        AS logo
+        from xrepsteelshopdetail
+        where repid = repid_in;
+
+    cursor elementos_quimicos (repid_in in integer, v_lfd_zeile in integer) is
+        select lfd_zeile      AS colada,
+               element        AS type,
+             toleranceupper   AS max,
+             tolerancelower   AS min
+        from xrepsteelshopchemdetail
+        where repid = repid_in
+          and lfd_zeile = v_lfd_zeile;
+
+    cursor calidades (repid_in in integer, v_lfd_zeile in integer) is
+        select lfd_zeile AS colada,
+               quality   AS calidad,
+               noslabs   AS numplanchones
+        from xrepsteelshopqualdetail
+        where repid = repid_in
+          and lfd_zeile = v_lfd_zeile;
+
+BEGIN
+    gloLogPrj.traceIn('ID: '||TO_CHAR(pi_id), LOCATION);
+
+    select bearb, TO_CHAR(gloTimePrj.ToLocalTimeZone(datanl),'YYYY-MM-DD HH24:MI:SS') into v_user_id,v_fecha
+    from psidruauftrag
+    where bewnr = to_char(pi_id);
+
+    select max(x.sequence) into v_secuencia
+    from xrepsteelshopdetail x
+    where x.repid = to_char(pi_id);
+
+    v_variable := '<?xml version="1.0"?><REPORT><HEADER>'||v_separator;
+
+    if v_user_id is not null then
+       v_variable := v_variable||'<ROW>'||v_separator||'<USERID>'||v_user_id||'</USERID>'||v_separator||'<DTGEN>'||v_fecha||'</DTGEN>'||v_separator||'</ROW>'||v_separator||'</HEADER>'||v_separator;
+    end if;
+
+    if v_secuencia is not null then
+      v_variable := v_variable||'<SECUENCIA>'||v_secuencia||'</SECUENCIA>'||v_separator;
+    end if;
+
+    -- Coladas
+    v_variable := v_variable||'<SCHEDULEREPORT>'||v_separator;
+    for reg_coladas in coladas (pi_id) loop
+
+       v_variable := v_variable||'<ROW>'||v_separator;
+
+       if reg_coladas.colada is not null then
+            v_variable := v_variable||'<COLADA>'||reg_coladas.colada||'</COLADA>'||v_separator;
+       end if;
+
+       if reg_coladas.grado is not null then
+            v_variable := v_variable||'<GRADO>'||reg_coladas.grado||'</GRADO>'||v_separator;
+       end if;
+
+       if reg_coladas.calsupf is not null then
+            v_variable := v_variable||'<CALSUPF>'||reg_coladas.calsupf||'</CALSUPF>'||v_separator;
+       end if;
+
+       if reg_coladas.nivres is not null then
+            v_variable := v_variable||'<NIVRES>'||reg_coladas.nivres||'</NIVRES>'||v_separator;
+       end if;
+
+	   if reg_coladas.XCARB is not null then
+            v_variable := v_variable||'<XCARB>'||reg_coladas.XCARB||'</XCARB>'||v_separator;
+       end if;
+
+       if reg_coladas.rech is not null then
+            v_variable := v_variable||'<RECH>'||reg_coladas.rech||'</RECH>'||v_separator;
+       end if;
+
+       if reg_coladas.ancho is not null then
+            v_variable := v_variable||'<ANCHO>'||reg_coladas.ancho||'</ANCHO>'||v_separator;
+       end if;
+
+       if reg_coladas.prueba is not null then
+            v_variable := v_variable||'<PRU_EBA>'||reg_coladas.prueba||'</PRU_EBA>'||v_separator;
+       end if;
+
+       if reg_coladas.logo is not null then
+            v_variable := v_variable||'<CLIENTE>'||REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(reg_coladas.cliente, '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '"', '&quot;'), '''', '&apos;')||'</CLIENTE>'||v_separator;
+
+       end if;
+           if reg_coladas.cliente is not null then
+            v_variable := v_variable||'<LOGO>'|| reg_coladas.logo||'</LOGO>'||v_separator;
+
+       end if;
+
+
+       -- Element chemicals
+       v_cont_elem := 0; -- The variable is initialized to know if we have to put the label
+       for reg_elem in elementos_quimicos (pi_id,reg_coladas.colada) loop
+
+          if v_cont_elem = 0 then
+             v_variable := v_variable||'<ELEMENTS>'||v_separator;
+          end if;
+
+          v_cont_elem := v_cont_elem +1;
+
+          v_variable := v_variable||'<ELEMENT>'||v_separator;
+
+          if reg_elem.type is not null then
+              v_variable := v_variable||'<TYPE>'||reg_elem.type||'</TYPE>'||v_separator;
+          end if;
+
+          v_variable := v_variable||'<MAX>'||TO_CHAR(reg_elem.max,'FM999999990D000')||'</MAX>'||v_separator;
+
+          v_variable := v_variable||'<MIN>'||TO_CHAR(reg_elem.min,'FM999999990D000')||'</MIN>'||v_separator;
+
+          v_variable := v_variable||'</ELEMENT>'||v_separator;
+
+       end loop;
+
+       if v_cont_elem > 0 then
+          v_variable := v_variable||'</ELEMENTS>'||v_separator;
+       end if;
+
+       -- Quality data
+       v_cont_calidad := 0; -- The variable is initialized to know if we have to put the label <CALIDADESPLANCHONES>
+       for reg_cal in calidades (pi_id,reg_coladas.colada) loop
+
+         if v_cont_calidad = 0 then
+            v_variable := v_variable||'<CALIDADESPLANCHONES>'||v_separator;
+         end if;
+
+         v_cont_calidad := v_cont_calidad + 1;
+
+         v_variable := v_variable||'<CALIDADPLANCHON>'||v_separator;
+
+         if reg_cal.calidad is not null then
+              v_variable := v_variable||'<CALIDAD>'||reg_cal.calidad||'</CALIDAD>'||v_separator;
+         end if;
+
+         if reg_cal.numplanchones is not null then
+              v_variable := v_variable||'<NUMPLANCHONES>'||reg_cal.numplanchones||'</NUMPLANCHONES>'||v_separator;
+         end if;
+
+         v_variable := v_variable||'</CALIDADPLANCHON>'||v_separator;
+
+       end loop;
+
+       if v_cont_calidad > 0 then
+          v_variable := v_variable||'</CALIDADESPLANCHONES>'||v_separator;
+       end if;
+
+       v_variable := v_variable||'</ROW>'||v_separator;
+
+    end loop;
+
+    v_variable := v_variable||'</SCHEDULEREPORT>'||v_separator;
+    v_variable := v_variable||GLOBAL_FOOTER;
+
+         -- Remove Carriage return + Line feed chars, which are not tolerated by DocPath
+   -- v_variable := REPLACE(v_variable, '&', '&amp;');
+   -- v_variable :=DBMS_XMLGEN.CONVERT(v_variable);
+    v_variable := REPLACE(REPLACE(v_variable, CHR(13), ''), CHR(10), '');
+
+    vBase64Output := L_TransformClobToBase64(v_variable);
+
+    return vBase64Output;
+
+END getSteelShopReport;
+-- ===========================================================================
+--
+-- PROCEDURE:    getTundishSummarySchReport
+--
+-- DESCRIPTION:  generated the structure of CC Schedule report needed to
+--                 send to DocPath
+--
+-- HISTORY:      AMDC 2024-09-26 creation
+--
+-- ===========================================================================
+FUNCTION getTundishSummarySchReport(
+  pi_ID          IN  PSIDRUAUFTRAG.BEWNR%TYPE
+) RETURN CLOB
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'getTundishSummarySchReport';
+  ctx_Header        DBMS_XMLGEN.ctxHandle;
+  ctx_SeqCCHead     DBMS_XMLGEN.ctxHandle;
+  ctx_SeqXCARB      DBMS_XMLGEN.ctxHandle;
+  ctx_SeqCCTund     DBMS_XMLGEN.ctxHandle;
+  ctx_SeqCCCust     DBMS_XMLGEN.ctxHandle;
+  ctx_SeqCCSecSum   DBMS_XMLGEN.ctxHandle;
+--  ctx_Shipment  DBMS_XMLGEN.ctxHandle;
+--  ctx_DailyFlat DBMS_XMLGEN.ctxHandle;
+  vXmlHeader       XMLType;
+  vXmlScheduleCCHead XMLType;
+  vXmlScheduleXCARB XMLType;
+  vXmlScheduleTund XMLType;
+  vXmlScheduleCust XMLType;
+  vXmlScheduleSecSum XMLType;
+--  vXmlShipment  XMLType;
+--  vXmlDailyFlat XMLType;
+  concatenated_xml XMLType;
+  vXmlOutput    CLOB;
+  vBase64Output CLOB;
+
+BEGIN
+  gloLogPrj.traceIn('ID: '||TO_CHAR(pi_id), LOCATION);
+
+  -- XML generation table by table
+  -- Header information
+  ctx_Header := DBMS_XMLGEN.newContext(
+                'SELECT BEARB as USERID,
+                 TO_CHAR(gloTimePrj.ToLocalTimeZone(datanl),''YYYY-MM-DD HH24:MI:SS'') as DTGEN
+                 FROM PSIDRUAUFTRAG
+                 WHERE BEWNR = ' || pi_ID );
+  DBMS_XMLGEN.setNullHandling(ctx_Header, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_Header, 'HEADER');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_Header, TRUE);
+  vXmlHeader := DBMS_XMLGEN.getXMLType(ctx_Header);
+  DBMS_XMLGEN.closeContext(ctx_Header);
+
+  -- "CC HEADER Information" table information
+  ctx_SeqCCHead := DBMS_XMLGEN.newContext(
+              'SELECT SEQUENCE as SECUENCIA,
+                      GRADES   as GRADOS,
+                      Remarks  as OBSERVACIONES,
+                      USERIDCREATED as USER_ID,
+                      FORMAT        as FORMATO,
+                      DTCREATED     as DATECREATED
+                      FROM XREPHRMSCHHEAD
+              WHERE ID = '|| pi_ID );
+  DBMS_XMLGEN.setNullHandling(ctx_SeqCCHead, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SeqCCHead, 'CCHEADER');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SeqCCHead, TRUE);
+  vXmlScheduleCCHead := DBMS_XMLGEN.getXMLType(ctx_SeqCCHead);
+  DBMS_XMLGEN.closeContext(ctx_SeqCCHead);
+
+  -- "XCARB Information" table information
+  ctx_SeqXCARB := DBMS_XMLGEN.newContext('Select
+       (Select HEATTYPE  FROM XREPHRMSCHXCARB  WHERE HEATTYPE = ''NORMAL'' AND REPID = ' || pi_ID || ')as HEATTYPE1,
+       (Select  HEATS    FROM XREPHRMSCHXCARB  WHERE HEATTYPE = ''NORMAL'' AND REPID = ' || pi_ID || ')as HEATORDER1,
+       (Select HEATTYPE  FROM XREPHRMSCHXCARB  WHERE HEATTYPE = ''XCARB BAJO CO2''AND REPID = ' || pi_ID || ')as HEATTYPE2,
+       (Select  HEATS    FROM XREPHRMSCHXCARB  WHERE HEATTYPE = ''XCARB BAJO CO2''AND REPID = ' || pi_ID || ')as HEATORDER2,
+       (Select HEATTYPE  FROM XREPHRMSCHXCARB  WHERE HEATTYPE = ''XCARB ULTRABAJO CO2''AND REPID = ' || pi_ID || ')as HEATTYPE3,
+       (Select  HEATS    FROM XREPHRMSCHXCARB  WHERE HEATTYPE = ''XCARB ULTRABAJO CO2''AND REPID = ' || pi_ID || ')as HEATORDER3
+   FROM XREPHRMSCHXCARB
+        WHERE REPID = ' || pi_ID || 'ORDER BY SORTORDER FETCH FIRST ROW ONLY');
+  DBMS_XMLGEN.setNullHandling(ctx_SeqXCARB, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SeqXCARB, 'XCARB');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SeqXCARB, TRUE);
+  vXmlScheduleXCARB := DBMS_XMLGEN.getXMLType(ctx_SeqXCARB);
+  DBMS_XMLGEN.closeContext(ctx_SeqXCARB);
+
+  -- "PROGRAMA DE FABRICACIAN Schedule Detail" table information
+  ctx_SeqCCTund := DBMS_XMLGEN.newContext(
+              'SELECT CASE WHEN LENGTH(SEQTUNDID) > 3 THEN 1 ELSE 0 END AS HEAT_START,
+                      POSITION     						        as N,
+					            SEQTUNDID        					      as COLADA_PLANIFIC,
+					            NOSLABS 							          as N_PL,
+                      GRADE 							            as GRAD,
+                      RESIDLEV 							          as NIVRES,
+                      TO_CHAR(PLANNEDWIDTH,''FM999999990'')				  as ANCHO_CC,
+                      TO_CHAR(PLANNEDLENGTH,''FM999999990D00'')		  as LONG_m,
+                      DUEWEEK						 	            as PC,
+                      ORDERSTEP							          as PEDIDO_PART,
+                      TO_CHAR(OUTWIDTHTGT,''FM999999990'') 				  as ANCHO_HR,
+                      LOWERWIDTHTOLERANCE 				    as ANCHOLOW,
+                      HIGHERWIDTHTOLERANCE 				    as ANCHOHIGH,
+                      TO_CHAR(LOWERTHICKNESSTOLERANCE,''0D999'') 	  as ESPESOR_DE_PEDIDO_LOW,
+                      TO_CHAR(HIGHERTHICKNESSTOLERANCE,''0D999'')   as ESPESOR_DE_PEDIDO_HIGH,
+                      TO_CHAR(OUTTHICKNESSTGT,''FM999999990D00'')   as ESP,
+                      QUALITY                  			  as CALIDAD,
+                      SURFASPECT               			  as A_S,
+                      ADHESCODE                			  as C_A,
+                      QSTANDARD                			  as CLASE_CALIDAD,
+                      FINISHEROUTTEMP          			  as T_SALIDA_ACAB,
+                      WINDINGOUTTEM            			  as T_SALIDA_BOBI,
+                      NOCOILSTGT               			  as N_B,
+                      TO_CHAR(OUTWEIGHTMIN,''FM999990D0'')          as PESO_MIN,
+                      TO_CHAR(OUTWEIGHTMAX,''FM999990D0'')          as PESO_MAX,
+                      TO_CHAR(SINGLEOUTWEIGHTTGT,''FM999990D0'')    as PESO_UNI,
+                      TO_CHAR(TOTALOUTWEIGHTTGT,''FM999990D0'')     as PESO_TOT,
+                      NOCOILSPRODUCED         			  as FABRICADO_N_B,
+                      WEIGHTPRODUCED          			  as FABRICADO_PESO_Kgs,
+                      PACKCODE                			  as FL,
+                      SOLDTOCODE			  			        as SOLDTOCODE,
+                      SOLDTO    			  			        as SOLDTO,
+                      SHIPTOCODE 			  			        as SHIPTOCODE,
+                      SHIPTO    			  			        as SHIPTO,
+					            ORDERLINEREM			  			      as OB1,
+					            MIXREM			   	  			        as OB2,
+                      TRIALREM                        as OB3,
+                      ENDUSEREM 			  			        as OB4,
+					            COILREM				  			          as OB5,
+                      LOGO                            as LOGO
+                  FROM XREPHRMTUNDSCHDETAIL
+              WHERE REPID = '|| pi_ID );
+  DBMS_XMLGEN.setNullHandling(ctx_SeqCCTund, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SeqCCTund, 'CCTUNDISHDETAIL');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SeqCCTund, TRUE);
+  vXmlScheduleTund := DBMS_XMLGEN.getXMLType(ctx_SeqCCTund);
+  DBMS_XMLGEN.closeContext(ctx_SeqCCTund);
+
+  -- "CLIENT DETAIL" table information
+  ctx_SeqCCCust := DBMS_XMLGEN.newContext(
+              'SELECT SOLDTOCODE  as CLIENTE_SOLICITANTE_CODE,
+                      SOLDTO   as CLIENTE_SOLICITANTE,
+                      SHIPTOCODE as CLIENTE_DESTINATARIO_CODE,
+                      SHIPTO    as  CLIENTE_DESTINATARIO,
+                      TONSTGT                   as TONELADAS_PLANIFICADAS
+              FROM XREPHRMTUNDSCHFISUM
+              WHERE ID = '|| pi_ID);
+  DBMS_XMLGEN.setNullHandling(ctx_SeqCCCust, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SeqCCCust, 'CCCUSTOMERDETAILS');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SeqCCCust, TRUE);
+  vXmlScheduleCust := DBMS_XMLGEN.getXMLType(ctx_SeqCCCust);
+  DBMS_XMLGEN.closeContext(ctx_SeqCCCust);
+
+  -- "BOBINAS A MUESTREAR" table information
+  ctx_SeqCCSecSum := DBMS_XMLGEN.newContext(
+              'SELECT COILID as BOBINA,
+                      SEQUENCE as SECUENCIA,
+                      TRACTION as TRACTION,
+                      RESILIENCE as RESILIENCIA
+              FROM XREPHRMTUNDSCHSECSUM
+              WHERE REPID = '|| pi_id);
+  DBMS_XMLGEN.setNullHandling(ctx_SeqCCSecSum, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SeqCCSecSum, 'TUNDISHSEQUENCEDETAIL');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SeqCCSecSum, TRUE);
+  vXmlScheduleSecSum := DBMS_XMLGEN.getXMLType(ctx_SeqCCSecSum);
+  DBMS_XMLGEN.closeContext(ctx_SeqCCSecSum);
+
+ /*
+  -- "EXPEDICIONES" table information
+  ctx_Shipment := DBMS_XMLGEN.newContext(
+              'SELECT TXTSHIFT as SHIFT,
+                      SHIP_1A_DAY_NB as DAY1A_NB,
+                      SHIP_1A_DAY_T as DAY1A_T,
+                      SHIP_1A_MONTH_NB as MONTH1A_NB,
+                      SHIP_1A_MONTH_T as MONTH1A_T,
+                      SHIP_2A_DAY_NB as DAY2A_NB,
+                      SHIP_2A_DAY_T as DAY2A_T,
+                      SHIP_2A_MONTH_NB as MONTH2A_NB,
+                      SHIP_2A_MONTH_T as MONTH2A_T,
+                      SHIP_REUSE_DAY_NB as REUSE_DAY_NB,
+                      SHIP_REUSE_DAY_T as REUSE_DAY_T,
+                      SHIP_REUSE_MONTH_NB as REUSE_MONTH_NB,
+                      SHIP_REUSE_MONTH_T as REUSE_MONTH_T,
+                      SHIP_COMET_DAY_NB as COMET_DAY_NB,
+                      SHIP_COMET_DAY_T as COMET_DAY_T,
+                      SHIP_COMET_MONTH_NB as COMET_MONTH_NB,
+                      SHIP_COMET_MONTH_T as COMET_MONTH_T
+              FROM XREPHRMPRODUCTION
+              WHERE REPID = ' || pi_ID || ' ORDER BY NSHIFT');
+  DBMS_XMLGEN.setNullHandling(ctx_Shipment, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_Shipment, 'SHIPMENT');
+  vXmlShipment := DBMS_XMLGEN.getXMLType(ctx_Shipment);
+  DBMS_XMLGEN.closeContext(ctx_Shipment);
+
+  -- "PRODUCCION DIARIA DE BOBINAS APLANADAS" table information
+  ctx_DailyFlat := DBMS_XMLGEN.newContext(
+              'SELECT TXTSHIFT as SHIFT,
+                      DTPROD as DTPROD,
+                      DAY_HEATS_NB as HEATS_NB,
+                      DAY_FLAT_PROD_NB as PROD_NB,
+                      DAY_FLAT_PROD_T as PROD_T,
+                      DAY_FLAT_ACCEPT1A_NB as ACC1A_NB,
+                      DAY_FLAT_ACCEPT1A_T as ACC1A_T,
+                      DAY_FLAT_ACCEPT2A_NB as ACC2A_NB,
+                      DAY_FLAT_ACCEPT2A_T as ACC2A_T,
+                      DAY_FLAT_PENDING_NB as PEND_NB,
+                      DAY_FLAT_PENDING_T as PEND_T,
+                      DAY_FLAT_UNALLOC_NB as UNALLOC_NB,
+                      DAY_FLAT_UNALLOC_T as UNALLOC_T,
+                      DAY_FLAT_SCRAP_NB as SCRAP_NB,
+                      DAY_FLAT_SCRAP_T as SCRAP_T
+              FROM XREPHRMPRODUCTION
+              WHERE REPID = ' || pi_ID || ' ORDER BY NSHIFT');
+  DBMS_XMLGEN.setNullHandling(ctx_DailyFlat, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_DailyFlat, 'DAILYFLAT');
+  vXmlDailyFlat := DBMS_XMLGEN.getXMLType(ctx_DailyFlat);
+  DBMS_XMLGEN.closeContext(ctx_DailyFlat);
+
+  --vGlobalHeader := XMLTYPE.createxml('<?xml version="1.0"?><REPORT>');
+  --vGlobalFooter := XMLTYPE.createxml('</REPORT>');
+*/
+  SELECT XMLCONCAT(vXmlHeader,vXmlScheduleCCHead,vXmlScheduleXCARB,vXmlScheduleTund,vXmlScheduleCust,vXmlScheduleSecSum)
+  INTO concatenated_xml FROM DUAL;
+  vXmlOutput := XMLTYPE(GLOBAL_HEADER||concatenated_xml.getClobVal()||GLOBAL_FOOTER).getClobVal();
+
+     -- Remove Carriage return + Line feed chars, which are not tolerated by DocPath
+  vXmlOutput := REPLACE(REPLACE(vXmlOutput, CHR(13), ''), CHR(10), '');
+
+  -- Transform XML to Base 64
+  vBase64Output := L_TransformClobToBase64(vXmlOutput);
+
+  return vBase64Output;
+
+END getTundishSummarySchReport;
+-- ===========================================================================
+--
+-- PROCEDURE:    getTundishDetailSchReport
+--
+-- DESCRIPTION:  generated the structure of HOTROLL Schedule report needed to
+--                 send to DocPath
+--
+-- HISTORY:      AMDC 2024-09-30 creation
+--
+-- ===========================================================================
+FUNCTION getTundishDetailSchReport(
+  pi_ID          IN  PSIDRUAUFTRAG.BEWNR%TYPE
+) RETURN CLOB
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'getTundishDetailSchReport';
+  ctx_Header            DBMS_XMLGEN.ctxHandle;
+  ctx_SeqHOTCoilHead    DBMS_XMLGEN.ctxHandle;
+  ctx_SeqXCARB    DBMS_XMLGEN.ctxHandle;
+  ctx_SeqHOTCoil        DBMS_XMLGEN.ctxHandle;
+--  ctx_SeqCCSecSum   DBMS_XMLGEN.ctxHandle;
+--  ctx_Shipment  DBMS_XMLGEN.ctxHandle;
+--  ctx_DailyFlat DBMS_XMLGEN.ctxHandle;
+  vXmlHeader       XMLType;
+  vXmlScheduleHotCoilHead  XMLType;
+  vXmlScheduleXCARB      XMLType;
+  vXmlScheduleHotCoil      XMLType;
+--  vXmlScheduleSecSum XMLType;
+--  vXmlShipment  XMLType;
+--  vXmlDailyFlat XMLType;
+  concatenated_xml XMLType;
+  vXmlOutput    CLOB;
+  vBase64Output CLOB;
+
+BEGIN
+  gloLogPrj.traceIn('ID: '||TO_CHAR(pi_id), LOCATION);
+
+  -- XML generation table by table
+  -- Header information
+  ctx_Header := DBMS_XMLGEN.newContext(
+                'SELECT BEARB as USERID,
+                 TO_CHAR(gloTimePrj.ToLocalTimeZone(datanl),''YYYY-MM-DD HH24:MI:SS'') as DTGEN
+                 FROM PSIDRUAUFTRAG
+                 WHERE BEWNR = ' || pi_ID );
+  DBMS_XMLGEN.setNullHandling(ctx_Header, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_Header, 'HEADER');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_Header, TRUE);
+  vXmlHeader := DBMS_XMLGEN.getXMLType(ctx_Header);
+  DBMS_XMLGEN.closeContext(ctx_Header);
+
+  -- "HOT COIL HEADER Information" table information
+  ctx_SeqHOTCoilHead := DBMS_XMLGEN.newContext(
+              'SELECT SEQUENCE as SECUENCIA,
+                      GRADES   as GRADOS,
+                      Remarks  as OBSERVACIONES,
+                      USERIDCREATED as USER_ID,
+                      FORMAT        as FORMATO,
+                      DTCREATED     as DATECREATED
+                      FROM XREPHRMSCHHEAD
+              WHERE ID = '|| pi_ID );
+  DBMS_XMLGEN.setNullHandling(ctx_SeqHOTCoilHead, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SeqHOTCoilHead, 'HOTCOILHEADER');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SeqHOTCoilHead, TRUE);
+  vXmlScheduleHotCoilHead := DBMS_XMLGEN.getXMLType(ctx_SeqHOTCoilHead);
+  DBMS_XMLGEN.closeContext(ctx_SeqHOTCoilHead);
+
+  -- "XCARB Information" table information
+  ctx_SeqXCARB := DBMS_XMLGEN.newContext('Select
+       (Select HEATTYPE  FROM XREPHRMSCHXCARB  WHERE HEATTYPE = ''NORMAL'' AND REPID = ' || pi_ID || ')as HEATTYPE1,
+       (Select  HEATS    FROM XREPHRMSCHXCARB  WHERE HEATTYPE = ''NORMAL'' AND REPID = ' || pi_ID || ')as HEATORDER1,
+       (Select HEATTYPE  FROM XREPHRMSCHXCARB  WHERE HEATTYPE = ''XCARB BAJO CO2''AND REPID = ' || pi_ID || ')as HEATTYPE2,
+       (Select  HEATS    FROM XREPHRMSCHXCARB  WHERE HEATTYPE = ''XCARB BAJO CO2''AND REPID = ' || pi_ID || ')as HEATORDER2,
+       (Select HEATTYPE  FROM XREPHRMSCHXCARB  WHERE HEATTYPE = ''XCARB ULTRABAJO CO2''AND REPID = ' || pi_ID || ')as HEATTYPE3,
+       (Select  HEATS    FROM XREPHRMSCHXCARB  WHERE HEATTYPE = ''XCARB ULTRABAJO CO2''AND REPID = ' || pi_ID || ')as HEATORDER3
+   FROM XREPHRMSCHXCARB
+        WHERE REPID = ' || pi_ID || 'ORDER BY SORTORDER FETCH FIRST ROW ONLY');
+  DBMS_XMLGEN.setNullHandling(ctx_SeqXCARB, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SeqXCARB, 'XCARB');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SeqXCARB, TRUE);
+  vXmlScheduleXCARB := DBMS_XMLGEN.getXMLType(ctx_SeqXCARB);
+  DBMS_XMLGEN.closeContext(ctx_SeqXCARB);
+
+  -- "Sequence information" table information
+  ctx_SeqHOTCoil := DBMS_XMLGEN.newContext(
+              'SELECT CASE WHEN LENGTH(COILTGT) > 3 THEN 1 ELSE 0 END AS HEAT_START,
+                      POSITION     						      as N,
+                      COILTGT      						      as BOBPLAN,
+                      GRADE        						      as GRAD,
+                      RESIDLEV      					      as NIVRES,
+                      TO_CHAR(PLANNEDWIDTH,''FM999999990'')  			    as ANCHO_CC,
+                      TO_CHAR(PLANNEDLENGTH,''FM999999990D00'') 	    as LONG_M,
+                      DUEWEEK       					      as PC,
+                      ORDERSTEP     					      as PEDPART,
+                      TO_CHAR(OUTWIDTHTGT,''FM999999990'')				    as ANCHO_HR,
+                      LOWERWIDTHTOLERANCE 				  as ANCHOLOW,
+                      HIGHERWIDTHTOLERANCE 				  as ANCHOHIGH,
+                      TO_CHAR(LOWERTHICKNESSTOLERANCE,''0D000'') 	    as THICKNLOW,
+                      TO_CHAR(HIGHERTHICKNESSTOLERANCE,''0D000'') 	  as THICKNHIGH,
+                      TO_CHAR(ROLLINGTHICKNESSTGT,''FM999999990D00'')	as ESP_LAM,
+                      TO_CHAR(ORDERTHICKNESSTGT,''FM999999990D00'')		as ESP_PED,
+                      QUALITY                  			as CALI,
+                      QSTANDARD                			as CLCALI,
+                      SURFASPECT               			as A_S,
+                      ADHESCODE                			as C_A,
+                      FINISHEROUTTEMP          			as OUT_ACAB,
+                      WINDINGOUTTEM            			as OUT_BOBI,
+                      NOCOILSTGT               			as N_B,
+                      TO_CHAR(OUTWEIGHTMIN,''FM999990D0'')    			  as PESO_MIN,
+                      TO_CHAR(OUTWEIGHTMAX,''FM999990D0'')    			  as PESO_MAX,
+                      TO_CHAR(SINGLEOUTWEIGHTTGT,''FM999990D0'')		  as PESO_UNI,
+                      TO_CHAR(TOTALOUTWEIGHTTGT,''FM999990D0'')		    as PESO_TOT,
+                      PACKCODE                 			as FL,
+                      TRACTION                 			as TEST_TR,
+                      RESILIENCE               			as TEST_RE,
+                      SOLDTOCODE               			as SOLDTO,
+                      SOLDTO                   			as SOLDTOsite,
+                      SHIPTOCODE               			as SHIPTO,
+                      SHIPTO                   			as SHIPTOsite,
+                      ORDERLINEREM			   			    as OB1,
+					            MIXREM			   	   			      as OB2,
+					            COILREM				   			        as OB3,
+					            ENDUSEREM 			   			      as OB4,
+                      LOGO                          as LOGO
+
+              FROM XREPHRMCOILSCHDETAIL
+              WHERE REPID = '|| pi_ID);
+  DBMS_XMLGEN.setNullHandling(ctx_SeqHOTCoil, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SeqHOTCoil, 'HOTCOILINFORMATION');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SeqHOTCoil, TRUE);
+  vXmlScheduleHotCoil := DBMS_XMLGEN.getXMLType(ctx_SeqHOTCoil);
+  DBMS_XMLGEN.closeContext(ctx_SeqHOTCoil);
+
+  SELECT XMLCONCAT(vXmlHeader,vXmlScheduleHotCoilHead,vXmlScheduleXCARB,vXmlScheduleHotCoil)
+  INTO concatenated_xml FROM DUAL;
+  vXmlOutput := XMLTYPE(GLOBAL_HEADER||concatenated_xml.getClobVal()||GLOBAL_FOOTER).getClobVal();
+
+     -- Remove Carriage return + Line feed chars, which are not tolerated by DocPath
+  vXmlOutput := REPLACE(REPLACE(vXmlOutput, CHR(13), ''), CHR(10), '');
+
+  -- Transform XML to Base 64
+  vBase64Output := L_TransformClobToBase64(vXmlOutput);
+
+  return vBase64Output;
+
+END getTundishDetailSchReport;
+-- ===========================================================================
+--
+-- PROCEDURE:    getPicklingLineSchReport
+--
+-- DESCRIPTION:  generated the structure of PICKLE Schedule report needed to
+--                 send to DocPath
+--
+-- HISTORY:      AMDC 2024-10-01 creation
+--               ytaous 2025-11-14 updated
+--
+-- ===========================================================================
+FUNCTION getPicklingLineSchReport(
+  pi_ID          IN  PSIDRUAUFTRAG.BEWNR%TYPE
+) RETURN CLOB
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'getPicklingLineSchReport';
+  ctx_Header                      DBMS_XMLGEN.ctxHandle;
+  ctx_SeqPickleCoilHead           DBMS_XMLGEN.ctxHandle;
+  ctx_SeqPickleCoil               DBMS_XMLGEN.ctxHandle;
+  ctx_SeqPickleCoilCliente        DBMS_XMLGEN.ctxHandle;
+  ctx_SeqPickleCoilIsoWeek        DBMS_XMLGEN.ctxHandle;
+  ctx_SeqPickleCoilBobina         DBMS_XMLGEN.ctxHandle;
+  ctx_SeqPickleCoilCriteria       DBMS_XMLGEN.ctxHandle;
+--  ctx_SeqPickleCoilRework         DBMS_XMLGEN.ctxHandle;
+
+  vXmlHeader                           XMLType;
+  vXmlSchedulePickleCoilHead           XMLType;
+  vXmlSchedulePickleCoil               XMLType;
+  vXmlSchedulePickleCoilRework         XMLType;
+  vXmlSchedulePickleCoilCliente        XMLType;
+  vXmlSchedulePickleCoilIsoWeek        XMLType;
+  vXmlSchedulePickleCoilBobina         XMLType;
+  vXmlSchedulePickleCoilCriteria       XMLType;
+  concatenated_xml XMLType;
+  vXmlOutput    CLOB;
+  vBase64Output CLOB;
+
+BEGIN
+  gloLogPrj.traceIn('ID: '||TO_CHAR(pi_id), LOCATION);
+
+  -- XML generation table by table
+  -- Header information
+  ctx_Header := DBMS_XMLGEN.newContext(
+                'SELECT BEARB as USERID,
+                 TO_CHAR(gloTimePrj.ToLocalTimeZone(datanl),''YYYY-MM-DD HH24:MI:SS'') as DTGEN
+                 FROM PSIDRUAUFTRAG
+                 WHERE BEWNR = ' || pi_ID );
+  DBMS_XMLGEN.setNullHandling(ctx_Header, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_Header, 'HEADER');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_Header, TRUE);
+  vXmlHeader := DBMS_XMLGEN.getXMLType(ctx_Header);
+  DBMS_XMLGEN.closeContext(ctx_Header);
+
+  -- "HOT COIL HEADER Information" table information
+  ctx_SeqPickleCoilHead := DBMS_XMLGEN.newContext(
+              'SELECT DISTINCT SEQUENCE as Programa
+                               FROM XREPSCHPICKLINEDETAIL
+              WHERE REPID = '|| pi_ID );
+  DBMS_XMLGEN.setNullHandling(ctx_SeqPickleCoilHead, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SeqPickleCoilHead, 'PICKLECOILHEADER');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SeqPickleCoilHead, TRUE);
+  vXmlSchedulePickleCoilHead := DBMS_XMLGEN.getXMLType(ctx_SeqPickleCoilHead);
+  DBMS_XMLGEN.closeContext(ctx_SeqPickleCoilHead);
+
+  -- "Sequence information" table information
+  ctx_SeqPickleCoil := DBMS_XMLGEN.newContext(
+              'SELECT
+                      POSITION      		 			          as N,
+                      COILID        		 			          as BOBINA,
+                      OUTPUTGENCOILS         		 			  as N_BOB,
+                      ORDERSTEP     		 			          as PED_PART,
+                      WELDNO        		 			          as N_SD,
+                      CRIT_OF_CUT   		 			          as PED_PART_CC,
+                      FORMAT_CRIT_OF_CUT                as FORMATO_PED_PART_CC,
+                      QGRADE                 			      as CALIDAD,
+                      CUTWEIGHT              			      as VALOR_CORTE,
+                      QSTANDARD              			      as CLASE_CALIDAD,
+                      TO_CHAR(INWIDTH,''FM9999990'')    as ANCHO_REAL,
+                      PICKCOILNO             			      as N_BOB_DC,
+                      TO_CHAR(ORDERWIDTH,''FM9999990'') as ANCHO_PED,
+                      WIDTHTOLERANCE         			      as TOL_ANCHO,
+                      TO_CHAR(INTHICK,''FM999990D00'')  as ESPE_REAL,
+                      TO_CHAR(ORDERTHICK,''FM999990D00'')   			        as ESPE_PED,
+                      THICKTOLERANCE		                as TOL_ESPESOR,
+                      THICKCODE                         as TOLE_ESPESOR,
+                      FORMAT_THICKCODE                  as FORMATO_TOLE_ESPESOR,
+                      ROUND(INWEIGTH,0)        		      as PESO_ENTR,
+                      ROUND(MAXWEIGTH,0)       		      as PESO_MAX,
+                      ROUND(MINWEIGTH,0)       		      as PESO_MIN,
+                      HRTEMPERATURE          			      as BOBINAD,
+                      FLATTOLERANCE          			      as TOL_PLANIT,
+                      OILING                 			      as ACEIT,
+                      ROUND(INLENGTH,0)      			      as LONG_ENT,
+                      ROUND(WEIGHTPRODUCED,0)  		      as KG_FABRIC,
+                      TO_CHAR(INNERDIAMEXPECTED_OUT,''FM999990'')         as DIAM_INTERIOR_PREV,
+                      TO_CHAR(OUTERDIAM_IN,''FM999990'')       			      as DIAM_EXTERIOR_ENT,
+                      LOCATION               			      as UBIC,
+                      PICKVELOCITY           			      as Vel_DEC,
+                      FORMAT_PICKVELOCITY               as FORMATO_VEL_DEC,
+                      EDGEIND                			      as BOR,
+                      FORMAT_EDGEIND                    as FORMATO_BOR,
+                      PACKCODE               			      as EMB,
+                      OT                     			      as OT,
+                      ISTESTSHEET            			      as HOJA_PRUEBA,
+                      PURCHWEEK              			      as SEM_COMP,
+                      SURFASPECT             			      as A_S,
+                      FORMAT_SURFASPECT                 as FORMATO_A_S,
+                      TRACTION               			      as MUESTRA_TR,
+                      RESILIENCE             			      as MUESTRA_RE,
+                      REMARK_ENDUSE          			      as USO_FINAL,
+                      REMARK_PARTNER                    as PARTNER,
+                      REMARK_AUTORANGO                  AS AUTORANGO,
+                      REMARK_GENERAL1                   AS REMARK1,
+                      REMARK_GENERAL2                   AS REMARK2,
+                      REMARK_GENERAL3                   AS REMARK3,
+                      REMARK_GENERAL4                   AS REMARK4,
+                      REWORK_DEFECT                     AS REWORK_DEFECT,
+                      REWORK_CUT_HEAD                   AS REWORK_CUT_HEAD,
+                      REWORK_CUT_CENTER                 AS REWORK_CUT_CENTER,
+                      REWORK_CUT_TAIL                   AS REWORK_CUT_TAIL,
+                      REWORK_TRIM                       AS REWORK_TRIM,
+                      REWORK_REMARK                     AS REWORK_REMARK,
+                      TO_CHAR(REWORK_DUEDATE, ''DD/MM/YYYY'') AS REWORK_DATE,
+                      SHIPTOCODE             			      as SHIPTOCODE,
+                      SHIPTO                 			      as SHIPTO,
+                      SOLDTOCODE             			      as SOLDTOCODE,
+                      SOLDTO                 			      as SOLDTO,
+                      LOGO                              as LOGO
+              FROM XREPSCHPICKLINEDETAIL
+              WHERE REPID = '|| pi_ID ||
+              ' ORDER BY POSITION');
+  DBMS_XMLGEN.setNullHandling(ctx_SeqPickleCoil, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SeqPickleCoil, 'PICKLECOILINFORMATION');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SeqPickleCoil, TRUE);
+  vXmlSchedulePickleCoil := DBMS_XMLGEN.getXMLType(ctx_SeqPickleCoil);
+  DBMS_XMLGEN.closeContext(ctx_SeqPickleCoil);
+
+
+-- "Cliente information" table information
+  ctx_SeqPickleCoilCliente := DBMS_XMLGEN.newContext(
+              'SELECT SOLDTOCODE      as SOLD_TO,
+                      SOLDTO          as DENOMINACION_SOLD,
+                      NULL            as Sq,
+                      SHIPTOCODE      as SHIP_TO,
+                      SHIPTO          as DENOMINACION_SHIP,
+                      NOCOILS         as  N_Bobinas_E,
+                      TONS            as TNS
+              FROM XREPSCHPICKLINE_CLIENT
+              WHERE REPID = '|| pi_ID);
+  DBMS_XMLGEN.setNullHandling(ctx_SeqPickleCoilCliente, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SeqPickleCoilCliente, 'PICKLECOILCLIENTES');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SeqPickleCoilCliente, TRUE);
+  vXmlSchedulePickleCoilCliente := DBMS_XMLGEN.getXMLType(ctx_SeqPickleCoilCliente);
+  DBMS_XMLGEN.closeContext(ctx_SeqPickleCoilCliente);
+
+
+  ctx_SeqPickleCoilIsoWeek := DBMS_XMLGEN.newContext(
+              'SELECT TO_CHAR(SYSDATE, ''IW'') as ISO_WEEK
+              FROM DUAL');
+  DBMS_XMLGEN.setNullHandling(ctx_SeqPickleCoilIsoWeek, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SeqPickleCoilIsoWeek, 'PICKLE_ISO_WEEK');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SeqPickleCoilIsoWeek, TRUE);
+  vXmlSchedulePickleCoilIsoWeek := DBMS_XMLGEN.getXMLType(ctx_SeqPickleCoilIsoWeek);
+  DBMS_XMLGEN.closeContext(ctx_SeqPickleCoilIsoWeek);
+
+
+    -- "NBOBINAS information" table information
+  ctx_SeqPickleCoilBobina := DBMS_XMLGEN.newContext(
+              'SELECT PACKCODE                 as Empaquetado,
+                      NBEFORECURRENTWEEK       as NBEFORECURRENTWEEK,
+                      NCURRENTWEEK             as NCURRENTWEEK,
+                      NAFTERCURRENTWEEK        as NAFTERCURRENTWEEK
+              FROM XREPSCHPICKLINE_PACK
+              WHERE REPID = '|| pi_ID);
+  DBMS_XMLGEN.setNullHandling(ctx_SeqPickleCoilBobina, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SeqPickleCoilBobina, 'PICKLECOILNNBOBINAS');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SeqPickleCoilBobina, TRUE);
+  vXmlSchedulePickleCoilBobina := DBMS_XMLGEN.getXMLType(ctx_SeqPickleCoilBobina);
+  DBMS_XMLGEN.closeContext(ctx_SeqPickleCoilBobina);
+
+
+     -- "CRITERIOS information" table informationa
+  ctx_SeqPickleCoilCriteria := DBMS_XMLGEN.newContext(
+              'SELECT CRIT_OF_CUT               as CRIT_OF_CUT,
+                      NCOILS                    as N_BOBINAS_E
+              FROM XREPSCHPICKLINE_CUT
+              WHERE REPID = '|| pi_ID);
+  DBMS_XMLGEN.setNullHandling(ctx_SeqPickleCoilCriteria, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SeqPickleCoilCriteria, 'PICKLECOILCRITERIOS');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SeqPickleCoilCriteria, TRUE);
+  vXmlSchedulePickleCoilCriteria := DBMS_XMLGEN.getXMLType(ctx_SeqPickleCoilCriteria);
+  DBMS_XMLGEN.closeContext(ctx_SeqPickleCoilCriteria);
+
+
+  SELECT XMLCONCAT(vXmlHeader,vXmlSchedulePickleCoilHead,vXmlSchedulePickleCoil,vXmlSchedulePickleCoilRework,vXmlSchedulePickleCoilCliente,vXmlSchedulePickleCoilIsoWeek,vXmlSchedulePickleCoilBobina,vXmlSchedulePickleCoilCriteria)
+  INTO concatenated_xml FROM DUAL;
+  vXmlOutput := XMLTYPE(GLOBAL_HEADER||concatenated_xml.getClobVal()||GLOBAL_FOOTER).getClobVal();
+
+     -- Remove Carriage return + Line feed chars, which are not tolerated by DocPath
+  vXmlOutput := REPLACE(REPLACE(vXmlOutput, CHR(13), ''), CHR(10), '');
+
+  -- Transform XML to Base 64
+  vBase64Output := L_TransformClobToBase64(vXmlOutput);
+
+  return vBase64Output;
+
+END getPicklingLineSchReport;
+-- ===========================================================================
+--
+-- PROCEDURE:    getHRCoilsListReport
+--
+-- DESCRIPTION:  generated the structure of HR coils list report needed to
+--               send to DocPath
+--
+-- HISTORY:      AMDC 2024-10-07 creation
+--
+-- ===========================================================================
+FUNCTION getHRCoilsListReport(
+  pi_ID          IN  PSIDRUAUFTRAG.BEWNR%TYPE
+) RETURN CLOB
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'getHRCoilsListReport';
+  ctx_Header            DBMS_XMLGEN.ctxHandle;
+  ctx_HRCoilListHeader  DBMS_XMLGEN.ctxHandle;
+  ctx_ProdReport        DBMS_XMLGEN.ctxHandle;
+  vXmlHeader           XMLType;
+  vXmlHRCoilListHeader XMLType;
+  vXmlProdReport       XMLType;
+  concatenated_xml XMLType;
+  vXmlOutput    CLOB;
+  vBase64Output CLOB;
+
+BEGIN
+  gloLogPrj.traceIn('ID: '||TO_CHAR(pi_id), LOCATION);
+
+  -- XML generation table by table
+  -- Header information
+  ctx_Header := DBMS_XMLGEN.newContext(
+                'SELECT BEARB as USERID,
+                 TO_CHAR(gloTimePrj.ToLocalTimeZone(datanl),''YYYY-MM-DD HH24:MI:SS'') as DTGEN
+                 FROM PSIDRUAUFTRAG
+                 WHERE BEWNR = ' || pi_ID );
+  DBMS_XMLGEN.setNullHandling(ctx_Header, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_Header, 'HEADER');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_Header, TRUE);
+  vXmlHeader := DBMS_XMLGEN.getXMLType(ctx_Header);
+  DBMS_XMLGEN.closeContext(ctx_Header);
+
+  -- "Production Report" table information
+  ctx_ProdReport := DBMS_XMLGEN.newContext(
+              'SELECT
+                      COIL_NAME            as BOBINA,
+                      CLASE_CALIDAD        as CL_CAL,
+                      ORDER_NUMBER         as PEDIDO,
+                      ORDER_ITEM           as PART,
+                      WIDTH                as ANCHO,
+                      THICKNESS            as ESPESOR,
+                      DEFECT_1             as DEFECTO_1,
+                      DEFECT_2             as DEFECTO_2,
+                      DEFECT_3             as DEFECTO_3,
+                      DEFECT_4             as DEFECTO_4,
+                      DEFECT_5             as DEFECTO_5,
+                      MODIF_1,
+                      MODIF_2,
+                      MODIF_3,
+                      MODIF_4,
+                      MODIF_5,
+                      COILSTATE            as ESTADO,
+                      TO_CHAR(WEIGHT, ''FM999990'')     as PESO,
+                      TO_CHAR(WEIGHT_CUT, ''FM999990'') as P_RECOR,
+                      HEAT_NB              as COLADA,
+                      LOCATION             as UBIC
+                      FROM XREPHRCOILSLIST
+              WHERE REPID = '|| pi_ID);
+  DBMS_XMLGEN.setNullHandling(ctx_ProdReport, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_ProdReport, 'PRODUCTIONREPORT');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_ProdReport, TRUE);
+  vXmlProdReport := DBMS_XMLGEN.getXMLType(ctx_ProdReport);
+  DBMS_XMLGEN.closeContext(ctx_ProdReport);
+
+
+   -- "HR Coil List Header" table information
+  ctx_HRCoilListHeader := DBMS_XMLGEN.newContext(
+              'SELECT
+               to_char(gloTimePrj.ToLocalTimeZone(STARTDATE),''DD-MM-YYYY'')            as FECHA_LAMINACION_DESDE,
+               to_char(gloTimePrj.ToLocalTimeZone(ENDDATE),''DD-MM-YYYY'')              as HASTA,
+               STARTSHIFT           as TURNO_DESDE,
+               ENDSHIFT             as HASTA_SHIFT
+               FROM XREPCOILSLISTHEADER
+               WHERE REPID = '|| pi_ID);
+  DBMS_XMLGEN.setNullHandling(ctx_HRCoilListHeader, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_HRCoilListHeader, 'HRCOILLISTHEADER');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_HRCoilListHeader, TRUE);
+  vXmlHRCoilListHeader := DBMS_XMLGEN.getXMLType(ctx_HRCoilListHeader);
+  DBMS_XMLGEN.closeContext(ctx_HRCoilListHeader);
+
+
+  SELECT XMLCONCAT(vXmlHeader,vXmlHRCoilListHeader,vXmlProdReport)
+  INTO concatenated_xml FROM DUAL;
+  vXmlOutput := XMLTYPE(GLOBAL_HEADER||concatenated_xml.getClobVal()||GLOBAL_FOOTER).getClobVal();
+
+    -- Remove Carriage return + Line feed chars, which are not tolerated by DocPath
+  vXmlOutput := REPLACE(REPLACE(vXmlOutput, CHR(13), ''), CHR(10), '');
+
+  -- Transform XML to Base 64
+  vBase64Output := L_TransformClobToBase64(vXmlOutput);
+
+  return vBase64Output;
+
+  END getHRCoilsListReport;
+  -- ===========================================================================
+--
+-- PROCEDURE:    getHRSchedulesList
+--
+-- DESCRIPTION:  generated the structure of HR Schedule list report needed to
+--               send to DocPath
+--
+-- HISTORY:      AMDC 2025-04-21 creation
+--
+-- ===========================================================================
+
+FUNCTION getHRSchedulesList(
+  pi_ID          IN  PSIDRUAUFTRAG.BEWNR%TYPE
+) RETURN CLOB
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'getHRSchedulesList';
+  ctx_Header            DBMS_XMLGEN.ctxHandle;
+  ctx_SchReport        DBMS_XMLGEN.ctxHandle;
+  vXmlHeader           XMLType;
+  vXmlSchReport       XMLType;
+  concatenated_xml XMLType;
+  vXmlOutput    CLOB;
+  vBase64Output CLOB;
+
+BEGIN
+  gloLogPrj.traceIn('ID: '||TO_CHAR(pi_id), LOCATION);
+
+  -- XML generation table by table
+  -- Header information
+  ctx_Header := DBMS_XMLGEN.newContext(
+                'SELECT BEARB as USERID,
+                 TO_CHAR(gloTimePrj.ToLocalTimeZone(datanl),''YYYY-MM-DD HH24:MI:SS'') as DTGEN
+                 FROM PSIDRUAUFTRAG
+                 WHERE BEWNR = ' || pi_ID );
+  DBMS_XMLGEN.setNullHandling(ctx_Header, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_Header, 'HEADER');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_Header, TRUE);
+  vXmlHeader := DBMS_XMLGEN.getXMLType(ctx_Header);
+  DBMS_XMLGEN.closeContext(ctx_Header);
+
+  -- "Schedule List Report" table information
+  ctx_SchReport := DBMS_XMLGEN.newContext(
+ 'SELECT
+      TUNDISHSEQID As TUNDISHSEQID,
+      WIDTH_FORMAT as WIDTH_FORMAT,
+      THICK_FORMAT as THICK_FORMAT,
+      TO_CHAR(WEIGHT_TONS,''FM999999990'') as WEIGHT_TONS,
+      HEATS_N as HEATS_N,
+      GRADES as GRADES,
+      REMARKS as REMARKS,
+      PRODUCTION_PRIO as PRODUCTION_PRIO,
+      PRODUCTION_ORDER as PRODUCTION_ORDER,
+      TO_CHAR(DELAY_BIG,''FM999999990'') as DELAY_BIG,
+      TO_CHAR(DELAY_SMALL,''FM999999990'') as DELAY_SMALL,
+      TO_CHAR(DELAY_ONTIME_TONS,''FM999999990'') || ''('' || TO_CHAR(DELAY_ONTIME_PCTG * 100,''FM999999990D00'') || '')%'' as DELAY_ONTIME,
+      TO_CHAR(DELAY_ADVANCE,''FM999999990'') as DELAY_ADVANCE,
+      TO_CHAR(DELAY_BIGADVANCE,''FM999999990'') as DELAY_BIGADVANCE,
+      RESLEVEL_1 as RESLEVEL_1,
+      RESLEVEL_3 as RESLEVEL_3,
+      RESLEVEL_1XCARB as RESLEVEL_1XCARB,
+      RESLEVEL_3XCARB as RESLEVEL_3XCARB,
+      ATTNAME as ATTACHMENT,
+      PG_STATUS as STATUS
+              FROM XREPHRSCHEDLIST
+              WHERE REPID = ' || pi_ID || ' ORDER BY TUNDISHSEQID ASC');
+  DBMS_XMLGEN.setNullHandling(ctx_SchReport, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SchReport, 'SCHEDULESLIST');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SchReport, TRUE);
+  vXmlSchReport := DBMS_XMLGEN.getXMLType(ctx_SchReport);
+  DBMS_XMLGEN.closeContext(ctx_SchReport);
+
+  SELECT XMLCONCAT(vXmlHeader,vXmlSchReport)
+  INTO concatenated_xml FROM DUAL;
+  vXmlOutput := XMLTYPE(GLOBAL_HEADER||concatenated_xml.getClobVal()||GLOBAL_FOOTER).getClobVal();
+
+    -- Remove Carriage return + Line feed chars, which are not tolerated by DocPath
+  vXmlOutput := REPLACE(REPLACE(vXmlOutput, CHR(13), ''), CHR(10), '');
+
+  -- Transform XML to Base 64
+  vBase64Output := L_TransformClobToBase64(vXmlOutput);
+
+  return vBase64Output;
+
+END getHRSchedulesList;
+
+  -- ===========================================================================
+--
+-- PROCEDURE:    getProductionHRSummary
+--
+-- DESCRIPTION:  generated the structure of Production HR summary report needed to
+--               send to DocPath
+--
+-- HISTORY:      AMDC 2025-05-01 creation
+--
+-- ===========================================================================
+
+FUNCTION getProductionHRSummary(
+  pi_ID          IN  PSIDRUAUFTRAG.BEWNR%TYPE
+) RETURN CLOB
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'getProductionHRSummary';
+  ctx_Header            DBMS_XMLGEN.ctxHandle;
+  ctx_Filters        DBMS_XMLGEN.ctxHandle;
+  ctx_StatisticVal        DBMS_XMLGEN.ctxHandle;
+  ctx_SectionWt        DBMS_XMLGEN.ctxHandle;
+  ctx_SectionDensity        DBMS_XMLGEN.ctxHandle;
+  ctx_SectionStatus        DBMS_XMLGEN.ctxHandle;
+  ctx_SectionStDummy        DBMS_XMLGEN.ctxHandle;
+  ctx_SectionThinThickness        DBMS_XMLGEN.ctxHandle;
+  ctx_SectionThinWidth        DBMS_XMLGEN.ctxHandle;
+  vXmlHeader           XMLType;
+  vXmlFilters          XMLType;
+  vXmlStatisticVal     XMLType;
+  vXmlSectionWt        XMLType;
+  vXmlSectionDensity       XMLType;
+  vXmlSectionStatus       XMLType;
+  vXmlSectionStDummy       XMLType;
+  vXmlSectionThinThickness       XMLType;
+  vXmlSectionThinWidth       XMLType;
+  concatenated_xml XMLType;
+  vXmlOutput    CLOB;
+  vBase64Output CLOB;
+
+BEGIN
+  gloLogPrj.traceIn('ID: '||TO_CHAR(pi_id), LOCATION);
+
+  -- XML generation table by table
+  -- Header information
+  ctx_Header := DBMS_XMLGEN.newContext(
+                'SELECT BEARB as USERID,
+                 TO_CHAR(gloTimePrj.ToLocalTimeZone(datanl),''YYYY-MM-DD HH24:MI:SS'') as DTGEN
+                 FROM PSIDRUAUFTRAG
+                 WHERE BEWNR = ' || pi_ID );
+  DBMS_XMLGEN.setNullHandling(ctx_Header, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_Header, 'HEADER');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_Header, TRUE);
+  vXmlHeader := DBMS_XMLGEN.getXMLType(ctx_Header);
+  DBMS_XMLGEN.closeContext(ctx_Header);
+
+  -- "FILTERS" table information
+  ctx_Filters := DBMS_XMLGEN.newContext(
+ 'SELECT
+      TO_CHAR(ROLLING_DATE_FROM,''DD/MM/YYYY'') As ROLLING_DATE_FROM,
+      TO_CHAR(ROLLING_DATE_TO,''DD/MM/YYYY'') as ROLLING_DATE_TO,
+      TO_CHAR(APA_DATE_FROM,''DD/MM/YYYY'') as APA_DATE_FROM,
+      TO_CHAR(APA_DATE_TO,''DD/MM/YYYY'') as APA_DATE_TO,
+      SOLDTO_FROM || '' - '' || CUST_SOLDTO_FROM.CUSTNAME as SOLDTO_FROM,
+      SOLDTO_TO || '' - '' || CUST_SOLDTO_TO.CUSTNAME as SOLDTO_TO,
+      SHIPTO_FROM || '' - '' || CUST_SHIPTO_FROM.CUSTNAME as SHIPTO_FROM,
+      SHIPTO_TO || '' - '' || CUST_SHIPTO_TO.CUSTNAME as SHIPTO_TO
+        FROM
+        XREPHRPRODSUMMARYHEADER
+        LEFT JOIN ERP_CUSTOMER CUST_SHIPTO_FROM ON SHIPTO_FROM = CUST_SHIPTO_FROM.CUSTNO
+        LEFT JOIN ERP_CUSTOMER CUST_SHIPTO_TO   ON SHIPTO_TO   = CUST_SHIPTO_TO.CUSTNO
+        LEFT JOIN ERP_CUSTOMER CUST_SOLDTO_FROM ON SOLDTO_FROM = CUST_SOLDTO_FROM.CUSTNO
+        LEFT JOIN ERP_CUSTOMER CUST_SOLDTO_TO   ON SOLDTO_TO   = CUST_SOLDTO_TO.CUSTNO
+    WHERE REPID = ' || pi_ID || ' ORDER BY ROLLING_DATE_FROM ASC');
+  DBMS_XMLGEN.setNullHandling(ctx_Filters, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowTag(ctx_Filters, '');
+  DBMS_XMLGEN.setRowSetTag(ctx_Filters, 'FILTERS');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_Filters, TRUE);
+  vXmlFilters := DBMS_XMLGEN.getXMLType(ctx_Filters);
+  DBMS_XMLGEN.closeContext(ctx_Filters);
+
+   -- "STATISTIC_VALUES" table information
+  ctx_StatisticVal := DBMS_XMLGEN.newContext(
+ 'SELECT
+	  TO_CHAR(WIDTH_AVG,''FM999G999G990D00'')|| '' mm.'' as WIDTH_AVG,
+      TO_CHAR(THICKNESS_AVG,''FM99990D00'')|| '' mm.''  as THICKNESS_AVG,
+      TO_CHAR(WEIGHT_AVG,''FM999G999G999G999'')||'' kg.'' as WEIGHT_AVG,
+      TO_CHAR(WEIGHT_MAX,''FM99990D000'')|| '' Tns.'' as WEIGHT_MAX,
+      TO_CHAR(DENSITY_MAX,''FM99990D000'')|| '' Kg./mm.'' as DENSITY_MAX,
+      TO_CHAR(DENSITY_AVG,''FM99990D000'') || '' Kg./mm. '' as DENSITY_AVG
+      FROM XREPHRPRODSUMMARYHEADER
+              WHERE REPID = ' || pi_ID);
+  DBMS_XMLGEN.setNullHandling(ctx_StatisticVal, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowTag(ctx_StatisticVal, '');
+  DBMS_XMLGEN.setRowSetTag(ctx_StatisticVal, 'STATISTIC_VALUES');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_StatisticVal, TRUE);
+  vXmlStatisticVal := DBMS_XMLGEN.getXMLType(ctx_StatisticVal);
+  DBMS_XMLGEN.closeContext(ctx_StatisticVal);
+
+     -- "SECTION_WEIGHT" table information
+  ctx_SectionWt := DBMS_XMLGEN.newContext(
+ 'SELECT
+      LABEL As LABEL,
+      N_COILS as N_COILS,
+      TO_CHAR(PERCENTAGE*100,''FM99990D90'')  as PERCENTAGE
+      FROM XREPHRPRODSUMMARYDETAIL
+              WHERE REPID = ' || pi_ID || 'AND SECTION =''WEIGHT'' ORDER BY POSITION');
+  DBMS_XMLGEN.setNullHandling(ctx_SectionWt, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SectionWt, 'SECTION_WEIGHT');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SectionWt, TRUE);
+  vXmlSectionWt := DBMS_XMLGEN.getXMLType(ctx_SectionWt);
+  DBMS_XMLGEN.closeContext(ctx_SectionWt);
+
+       -- "SECTION_DENSITY" table information
+  ctx_SectionDensity := DBMS_XMLGEN.newContext(
+ 'SELECT
+      LABEL As LABEL,
+      N_COILS as N_COILS,
+      TO_CHAR(PERCENTAGE*100,''FM99990D90'')  as PERCENTAGE
+      FROM XREPHRPRODSUMMARYDETAIL
+              WHERE REPID = ' || pi_ID || 'AND SECTION =''DENSITY'' ORDER BY POSITION');
+  DBMS_XMLGEN.setNullHandling(ctx_SectionDensity, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SectionDensity, 'SECTION_DENSITY');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SectionDensity, TRUE);
+  vXmlSectionDensity := DBMS_XMLGEN.getXMLType(ctx_SectionDensity);
+  DBMS_XMLGEN.closeContext(ctx_SectionDensity);
+
+       -- "SECTION_STATUS" table information
+  ctx_SectionStatus := DBMS_XMLGEN.newContext(
+ 'SELECT
+      LABEL As LABEL,
+      N_COILS as N_COILS,
+      TO_CHAR(WEIGHT,''FM999999990D00'') as WEIGHT,
+      TO_CHAR(PERCENTAGE*100,''FM99990D90'')  as PERCENTAGE
+      FROM XREPHRPRODSUMMARYDETAIL
+              WHERE REPID = ' || pi_ID || 'AND SECTION =''STATUS'' ORDER BY POSITION');
+  DBMS_XMLGEN.setNullHandling(ctx_SectionStatus, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SectionStatus, 'SECTION_STATUS');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SectionStatus, TRUE);
+  vXmlSectionStatus := DBMS_XMLGEN.getXMLType(ctx_SectionStatus);
+  DBMS_XMLGEN.closeContext(ctx_SectionStatus);
+
+         -- "SECTION_STATUS_DUMMY" table information
+  ctx_SectionStDummy := DBMS_XMLGEN.newContext(
+ 'SELECT
+      LABEL As LABEL,
+      N_COILS as N_COILS,
+      TO_CHAR(WEIGHT,''FM999999990D00'') as WEIGHT,
+      TO_CHAR(PERCENTAGE*100,''FM99990D90'')  as PERCENTAGE
+      FROM XREPHRPRODSUMMARYDETAIL
+              WHERE REPID = ' || pi_ID || 'AND SECTION =''STATUS_DUMMY'' ORDER BY POSITION');
+  DBMS_XMLGEN.setNullHandling(ctx_SectionStDummy, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SectionStDummy, 'SECTION_STATUS_DUMMY');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SectionStDummy, TRUE);
+  vXmlSectionStDummy := DBMS_XMLGEN.getXMLType(ctx_SectionStDummy);
+  DBMS_XMLGEN.closeContext(ctx_SectionStDummy);
+
+         -- "SECTION_THIN_THICKNESS" table information
+  ctx_SectionThinThickness := DBMS_XMLGEN.newContext(
+ 'SELECT
+      LABEL As LABEL,
+      N_COILS as N_COILS,
+       TO_CHAR(WEIGHT,''FM999999990D00'') as WEIGHT,
+      TO_CHAR(PERCENTAGE*100,''FM99990D90'')  as PERCENTAGE
+      FROM XREPHRPRODSUMMARYDETAIL
+              WHERE REPID = ' || pi_ID || 'AND SECTION =''THIN_THICKNESS'' ORDER BY POSITION');
+  DBMS_XMLGEN.setNullHandling(ctx_SectionThinThickness, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SectionThinThickness, 'SECTION_THIN_THICKNESS');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SectionThinThickness, TRUE);
+  vXmlSectionThinThickness := DBMS_XMLGEN.getXMLType(ctx_SectionThinThickness);
+  DBMS_XMLGEN.closeContext(ctx_SectionThinThickness);
+
+         -- "SECTION_THIN_WIDTH" table information
+  ctx_SectionThinWidth := DBMS_XMLGEN.newContext(
+ 'SELECT
+      LABEL As LABEL,
+      N_COILS as N_COILS,
+      TO_CHAR(WEIGHT,''FM999999990D00'') as WEIGHT,
+     TO_CHAR(PERCENTAGE*100,''FM99990D90'')  as PERCENTAGE
+      FROM XREPHRPRODSUMMARYDETAIL
+              WHERE REPID = ' || pi_ID || 'AND SECTION =''THIN_WIDTH'' ORDER BY POSITION');
+  DBMS_XMLGEN.setNullHandling(ctx_SectionThinWidth, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_SectionThinWidth, 'SECTION_THIN_WIDTH');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_SectionThinWidth, TRUE);
+  vXmlSectionThinWidth := DBMS_XMLGEN.getXMLType(ctx_SectionThinWidth);
+  DBMS_XMLGEN.closeContext(ctx_SectionThinWidth);
+
+  SELECT XMLCONCAT(vXmlHeader,vXmlFilters,vXmlStatisticVal,vXmlSectionWt,vXmlSectionDensity,vXmlSectionStatus,vXmlSectionStDummy,vXmlSectionThinThickness,vXmlSectionThinWidth)
+  INTO concatenated_xml FROM DUAL;
+  vXmlOutput := XMLTYPE(GLOBAL_HEADER||concatenated_xml.getClobVal()||GLOBAL_FOOTER).getClobVal();
+
+    -- Remove Carriage return + Line feed chars, which are not tolerated by DocPath
+  vXmlOutput := REPLACE(REPLACE(vXmlOutput, CHR(13), ''), CHR(10), '');
+
+  -- Transform XML to Base 64
+  vBase64Output := L_TransformClobToBase64(vXmlOutput);
+
+  return vBase64Output;
+
+END getProductionHRSummary;
+
+  -- ===========================================================================
+--
+-- PROCEDURE:    getHRMonthlyProduction
+--
+-- DESCRIPTION:  generated the structure of Production Monthly summary report needed to
+--               send to DocPath
+--
+-- HISTORY:      AMDC 2025-05-01 creation
+--
+-- ===========================================================================
+
+FUNCTION getHRMonthlyProduction(
+  pi_ID          IN  PSIDRUAUFTRAG.BEWNR%TYPE
+) RETURN CLOB
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'getProductionHRSummary';
+  ctx_Header            DBMS_XMLGEN.ctxHandle;
+  ctx_Filters        DBMS_XMLGEN.ctxHandle;
+  ctx_StatisticVal        DBMS_XMLGEN.ctxHandle;
+   vXmlHeader           XMLType;
+  vXmlFilters          XMLType;
+  vXmlStatisticVal     XMLType;
+  concatenated_xml XMLType;
+  vXmlOutput    CLOB;
+  vBase64Output CLOB;
+
+BEGIN
+  gloLogPrj.traceIn('ID: '||TO_CHAR(pi_id), LOCATION);
+
+  -- XML generation table by table
+  -- Header information
+  ctx_Header := DBMS_XMLGEN.newContext(
+                'SELECT BEARB as USERID,
+                 TO_CHAR(gloTimePrj.ToLocalTimeZone(datanl),''YYYY-MM-DD HH24:MI:SS'') as DTGEN
+                 FROM PSIDRUAUFTRAG
+                 WHERE BEWNR = ' || pi_ID );
+  DBMS_XMLGEN.setNullHandling(ctx_Header, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_Header, 'HEADER');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_Header, TRUE);
+  vXmlHeader := DBMS_XMLGEN.getXMLType(ctx_Header);
+  DBMS_XMLGEN.closeContext(ctx_Header);
+
+  -- "FILTERS" table information
+  ctx_Filters := DBMS_XMLGEN.newContext(
+ 'SELECT MONTH as MONTH,
+         YEAR as YEAR
+         FROM XREPHRMONTHLYPRODUCTION
+         WHERE REPID = ' || pi_ID || ' AND DAY_NO = 1');
+  DBMS_XMLGEN.setNullHandling(ctx_Filters, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowTag(ctx_Filters, '');
+  DBMS_XMLGEN.setRowSetTag(ctx_Filters, 'FILTERS');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_Filters, TRUE);
+  vXmlFilters := DBMS_XMLGEN.getXMLType(ctx_Filters);
+  DBMS_XMLGEN.closeContext(ctx_Filters);
+
+   -- "HR MONTHLY PRODUCTION" table information
+  ctx_StatisticVal := DBMS_XMLGEN.newContext(
+ 'SELECT
+      DAY_NO As DAY_NO,
+      TO_CHAR(SHIFT_1,''FM999999990'') as SHIFT_1,
+      TO_CHAR(SHIFT_2,''FM999999990'') as SHIFT_2,
+      TO_CHAR(SHIFT_3,''FM999999990'') as SHIFT_3,
+      TO_CHAR(DAY_TOTAL_PRODUCTION,''FM999999990'') as DAY_TOTAL_PRODUCTION,
+      TO_CHAR(MONTH_ACCUM_PRODUCTION,''FM999999990'') as MONTH_ACCUM_PRODUCTION
+      FROM XREPHRMONTHLYPRODUCTION
+      WHERE REPID = ' || pi_ID || 'ORDER BY DAY_NO');
+  DBMS_XMLGEN.setNullHandling(ctx_StatisticVal, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_StatisticVal, 'HRMONTHLYPRODUCTION');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_StatisticVal, TRUE);
+  vXmlStatisticVal := DBMS_XMLGEN.getXMLType(ctx_StatisticVal);
+  DBMS_XMLGEN.closeContext(ctx_StatisticVal);
+
+
+  SELECT XMLCONCAT(vXmlHeader,vXmlFilters,vXmlStatisticVal)
+  INTO concatenated_xml FROM DUAL;
+  vXmlOutput := XMLTYPE(GLOBAL_HEADER||concatenated_xml.getClobVal()||GLOBAL_FOOTER).getClobVal();
+
+    -- Remove Carriage return + Line feed chars, which are not tolerated by DocPath
+  vXmlOutput := REPLACE(REPLACE(vXmlOutput, CHR(13), ''), CHR(10), '');
+
+  -- Transform XML to Base 64
+  vBase64Output := L_TransformClobToBase64(vXmlOutput);
+
+  return vBase64Output;
+
+END getHRMonthlyProduction;
+
+  -- ===========================================================================
+--
+-- PROCEDURE:    getQualityDaily
+--
+-- DESCRIPTION:  generated the structure of Quality report needed to
+--               send to DocPath
+--
+-- HISTORY:      AMDC 2025-05-14 creation
+--
+-- ===========================================================================
+
+FUNCTION getQualityDaily(
+  pi_ID          IN  PSIDRUAUFTRAG.BEWNR%TYPE
+) RETURN CLOB
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'getProductionHRSummary';
+  ctx_Header            DBMS_XMLGEN.ctxHandle;
+  ctx_Filters        DBMS_XMLGEN.ctxHandle;
+  ctx_StatisticVal        DBMS_XMLGEN.ctxHandle;
+   vXmlHeader           XMLType;
+   vXmlFilters          XMLType;
+   vXmlStatisticVal     XMLType;
+   concatenated_xml XMLType;
+   vXmlOutput    CLOB;
+   vBase64Output CLOB;
+
+BEGIN
+  gloLogPrj.traceIn('ID: '||TO_CHAR(pi_id), LOCATION);
+
+  -- XML generation table by table
+  -- Header information
+  ctx_Header := DBMS_XMLGEN.newContext(
+                'SELECT BEARB as USERID,
+                 TO_CHAR(gloTimePrj.ToLocalTimeZone(datanl),''YYYY-MM-DD HH24:MI:SS'') as DTGEN
+                 FROM PSIDRUAUFTRAG
+                 WHERE BEWNR = ' || pi_ID );
+  DBMS_XMLGEN.setNullHandling(ctx_Header, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_Header, 'HEADER');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_Header, TRUE);
+  vXmlHeader := DBMS_XMLGEN.getXMLType(ctx_Header);
+  DBMS_XMLGEN.closeContext(ctx_Header);
+
+
+
+ -- "FILTERS" table information
+  ctx_Filters := DBMS_XMLGEN.newContext(
+ 'SELECT
+    TO_CHAR(ROLLING_DATE_FROM,''DD/MM/YYYY'') As ROLLING_DATE_FROM,
+    TO_CHAR(ROLLING_DATE_TO,''DD/MM/YYYY'') as ROLLING_DATE_TO,
+    CASE
+      WHEN ONLY_COIL_STATUS_DCP = ''N'' AND ONLY_COIL_STATUS_DSP = ''N'' AND ONLY_COIL_STATUS_BCP = ''N'' AND ONLY_COIL_STATUS_BSP = ''N'' THEN ''Todos''
+      ELSE RTRIM(
+        CASE WHEN ONLY_COIL_STATUS_DCP = ''Y'' THEN ''DCP, '' ELSE '''' END ||
+        CASE WHEN ONLY_COIL_STATUS_DSP = ''Y'' THEN ''DSP, '' ELSE '''' END ||
+        CASE WHEN ONLY_COIL_STATUS_BCP = ''Y'' THEN ''BCP, '' ELSE '''' END ||
+        CASE WHEN ONLY_COIL_STATUS_BSP = ''Y'' THEN ''BSP, '' ELSE '''' END ||
+        CASE WHEN ONLY_COIL_STATUS_CHA = ''Y'' THEN ''CHA '' ELSE '''' END
+    , '', '') END COIL_STATUS,
+    CASE
+      WHEN ONLY_RETENTION_BY_CCMM = ''N'' AND ONLY_RETENTION_BY_AUTOCONTROL = ''N'' AND ONLY_RETENTION_BY_QUALITYTECH = ''N'' THEN ''''
+      ELSE RTRIM(
+        CASE WHEN ONLY_RETENTION_BY_CCMM = ''Y'' THEN ''CCMM, '' ELSE '''' END ||
+        CASE WHEN ONLY_RETENTION_BY_AUTOCONTROL = ''Y'' THEN ''AutoControl, '' ELSE '''' END ||
+        CASE WHEN ONLY_RETENTION_BY_QUALITYTECH = ''Y'' THEN ''Tec. Calidad'' ELSE '''' END
+    , '', '') END RETENTIONS,
+    DEFECT_CODE_FROM as DEFECT_CODE_FROM,
+    DEFECT_CODE_TO  as DEFECT_CODE_TO,
+    DEFECT_STATUS as DEFECT_STATUS,
+    COIL_ID_FROM  as COIL_ID_FROM,
+    COIL_ID_TO  as COIL_ID_TO,
+    IN_WHS   as IN_WHS,
+    LOCAT_FROM  as LOCAT_FROM,
+    LOCAT_TO  as LOCAT_TO,
+    REPLACE(REPLACE(to_char(REPAIRING_PLACE),''['',''''),'']'','''')   as REPAIRING_PLACE,
+    REPLACE(REPLACE(to_char(REWORK_REASON),''['',''''),'']'','''')    as REWORK_REASON,
+    PRINTOPTION   as PRINTOPTION,
+    LINE_A as LINE_A,
+    LINE_B as LINE_B,
+    REPORT_VERSION as REPORT_VERSION
+         FROM XREPQUALDAILYHEADER
+         WHERE REPID = ' || pi_ID );
+  DBMS_XMLGEN.setNullHandling(ctx_Filters, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowTag(ctx_Filters, '');
+  DBMS_XMLGEN.setRowSetTag(ctx_Filters, 'FILTERS');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_Filters, TRUE);
+  vXmlFilters := DBMS_XMLGEN.getXMLType(ctx_Filters);
+  DBMS_XMLGEN.closeContext(ctx_Filters);
+
+   -- "DAILY DETAIL. " table information
+  ctx_StatisticVal := DBMS_XMLGEN.newContext(
+ 'SELECT
+      UPPER_LINE_THICK  AS     UPPER_LINE_THICK,
+			TO_CHAR(gloTimePrj.toLocalTimeZone(PROD_DATE),''DD/MM/YY HH24:MI'')     AS 	PROD_DATE,
+			PROD_ORDER       AS 	PROD_ORDER,
+      FORMAT_PROD_ORDER AS  FORMAT_PROD_ORDER,
+			CLASE_CALIDAD    AS 	CLASE_CALIDAD,
+			QUALITY_ACB      AS 	QUALITY_ACB,
+			PO_WIDTH         AS 	PO_WIDTH,
+			FORMAT_PO_WIDTH  AS 	FORMAT_PO_WIDTH,
+			TO_CHAR(PO_THICK,''FM99990D00'')         AS 	PO_THICK,
+			TO_CHAR(HR_PO_THICK,''FM99990D00'')      AS 	HR_PO_THICK,
+			HEAT             AS 	HEAT,
+			FORMAT_HEAT      AS 	FORMAT_HEAT,
+			TO_CHAR(ELEM_C,''FM99990'')         AS 	ELEM_C,
+			FORMAT_C         AS 	FORMAT_C,
+			TO_CHAR(ELEM_MN,''FM99990'')            AS 	ELEM_MN,
+			FORMAT_MN        AS 	FORMAT_MN,
+			TO_CHAR(ELEM_SI,''FM99990'')            AS 	ELEM_SI,
+			FORMAT_SI        AS 	FORMAT_SI,
+			TO_CHAR(ELEM_P,''FM99990'')             AS 	ELEM_P,
+			FORMAT_P         AS 	FORMAT_P,
+			TO_CHAR(ELEM_S,''FM99990'')             AS 	ELEM_S,
+			FORMAT_S         AS 	FORMAT_S,
+			TO_CHAR(ELEM_AL,''FM99990'')            AS 	ELEM_AL,
+			FORMAT_AL        AS 	FORMAT_AL,
+			TO_CHAR(ELEM_CU,''FM99990'')            AS 	ELEM_CU,
+			FORMAT_CU        AS 	FORMAT_CU,
+			TO_CHAR(ELEM_NI,''FM99990'')            AS 	ELEM_NI,
+			FORMAT_NI        AS 	FORMAT_NI,
+			TO_CHAR(ELEM_CR,''FM99990'')            AS 	ELEM_CR,
+			FORMAT_CR        AS 	FORMAT_CR,
+			TO_CHAR(ELEM_MO,''FM99990'')            AS 	ELEM_MO,
+			FORMAT_MO        AS 	FORMAT_MO,
+			TO_CHAR(ELEM_SN,''FM99990'')            AS 	ELEM_SN,
+			FORMAT_SN        AS 	FORMAT_SN,
+			TO_CHAR(ELEM_NB,''FM99990'')            AS 	ELEM_NB,
+			FORMAT_NB        AS 	FORMAT_NB,
+			TO_CHAR(ELEM_V,''FM99990'')             AS 	ELEM_V,
+			FORMAT_V         AS 	FORMAT_V,
+			TO_CHAR(ELEM_TI,''FM99990'')            AS 	ELEM_TI,
+			FORMAT_TI        AS 	FORMAT_TI,
+			TO_CHAR(ELEM_B,''FM99990'')             AS 	ELEM_B,
+			FORMAT_B         AS 	FORMAT_B,
+			TO_CHAR(ELEM_CA,''FM99990D0'')            AS 	ELEM_CA,
+			FORMAT_CA        AS 	FORMAT_CA,
+			TO_CHAR(ELEM_N,''FM99990D0'')             AS 	ELEM_N,
+			FORMAT_N         AS 	FORMAT_N,
+			TO_CHAR(ELEM_AN2,''FM99990'')           AS 	ELEM_AN2,
+			TO_CHAR(ELEM_VA1,''FM99990'')           AS 	ELEM_VA1,
+			REPLACE(TO_CHAR(ELEM_TIEFF, ''SFM99990''),''+'','''')       AS 	ELEM_TIEFF,
+      FORMAT_TIEFF     AS FORMAT_TIEFF,
+			SLAB_ID          AS 	SLAB_ID,
+			TO_CHAR(VC,''FM99990D0'')               AS 	VC,
+			COIL_ID                                 AS 	COIL_ID,
+			TO_CHAR(WEIGHT/1000,''FM99990D900'')    AS 	WEIGHT,
+			TO_CHAR(STRIP_WIDTH,''FM99990'')     AS 	STRIP_WIDTH,
+			TO_CHAR(STRIP_THICK,''FM99990D00'')     AS 	STRIP_THICK,
+			TO_CHAR(CROWN_AVG,''FM99990'')       AS 	CROWN_AVG,
+			TO_CHAR(WEDGE_AVG,''FM99990'')       AS 	WEDGE_AVG,
+			TO_CHAR(WIDTH_DIFF,''FM99990'')         AS 	WIDTH_DIFF,
+			TO_CHAR(THICK_AVG,''FM99990D00'')       AS 	THICK_AVG,
+			TOLERANCE        AS 	TOLERANCE,
+			FORMAT_TOL       AS 	FORMAT_TOL,
+			COILERNB         AS 	COILERNB,
+			TO_CHAR(CO2_EM,''FM99990'')             AS 	CO2_EM,
+			TO_CHAR(SCRAP_PERC,''FM99990'')         AS 	SCRAP_PERC,
+			FORMAT_SCRAP_PERC                       AS 	FORMAT_SCRAP_PERC,
+			DEFECT1          AS 	DEFECT1,
+			FORMAT_DEFECT1   AS 	FORMAT_DEFECT1,
+			DEFECT2          AS 	DEFECT2,
+			FORMAT_DEFECT2   AS 	FORMAT_DEFECT2,
+			DEFECT3          AS 	DEFECT3,
+			FORMAT_DEFECT3   AS 	FORMAT_DEFECT3,
+			DEFECT4          AS 	DEFECT4,
+			FORMAT_DEFECT4   AS 	FORMAT_DEFECT4,
+			DEFECT5          AS 	DEFECT5,
+			FORMAT_DEFECT5   AS 	FORMAT_DEFECT5,
+			DEFECT6          AS 	DEFECT6,
+			FORMAT_DEFECT6   AS 	FORMAT_DEFECT6,
+			DEFECT7          AS 	DEFECT7,
+			FORMAT_DEFECT7   AS 	FORMAT_DEFECT7,
+			DEFECT8          AS 	DEFECT8,
+			FORMAT_DEFECT8   AS 	FORMAT_DEFECT8,
+			DEFECT9          AS 	DEFECT9,
+			FORMAT_DEFECT9   AS 	FORMAT_DEFECT9,
+			DEFECT10         AS 	DEFECT10,
+			FORMAT_DEFECT10  AS 	FORMAT_DEFECT10,
+			TO_CHAR(RE,''FM99990'')                AS 	RE,
+			TO_CHAR(RM,''FM99990D0'')                AS 	RM,
+			TO_CHAR(A,''FM99990D0'')                 AS 	A,
+			TO_CHAR(T_HT,''FM99990'')              AS 	T_HT,
+			TO_CHAR(TEMP_HT,''FM99990'')           AS 	TEMP_HT,
+			TO_CHAR(TEMP_ACA,''FM99990'')          AS 	TEMP_ACA,
+			TO_CHAR(TEMP_BOB,''FM99990'')          AS 	TEMP_BOB,
+			TO_CHAR(CT_OBJ,''FM99990'')            AS 	CT_OBJ,
+			HEAT_GRADE       AS 	HEAT_GRADE,
+      FORMAT_GRADE     AS   FORMAT_GRADE,
+			COIL_STATUS      AS 	COIL_STATUS,
+			SOLDTO           AS 	SOLDTO,
+			REMARKS          AS 	REMARKS,
+			SURF_ASP         AS 	SURF_ASP,
+      FORMAT_SURF_ASP  AS   FORMAT_SURF_ASP,
+			C_A              AS 	C_A,
+			LOCATION         AS 	LOCATION,
+			FECSEMCO         AS 	FECSEMCO,
+			SUBJ_REG         AS 	SUBJ_REG
+      FROM XREPQUALDAILYDETAIL
+      WHERE REPID = ' || pi_ID || 'ORDER BY POSITION');
+  DBMS_XMLGEN.setNullHandling(ctx_StatisticVal, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowSetTag(ctx_StatisticVal, 'DETAIL');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_StatisticVal, TRUE);
+  vXmlStatisticVal := DBMS_XMLGEN.getXMLType(ctx_StatisticVal);
+  DBMS_XMLGEN.closeContext(ctx_StatisticVal);
+
+
+  SELECT XMLCONCAT(vXmlHeader,vXmlFilters,vXmlStatisticVal)
+  INTO concatenated_xml FROM DUAL;
+  vXmlOutput := XMLTYPE(GLOBAL_HEADER||concatenated_xml.getClobVal()||GLOBAL_FOOTER).getClobVal();
+
+    -- Remove Carriage return + Line feed chars, which are not tolerated by DocPath
+  vXmlOutput := REPLACE(REPLACE(vXmlOutput, CHR(13), ''), CHR(10), '');
+
+  -- Transform XML to Base 64
+  vBase64Output := L_TransformClobToBase64(vXmlOutput);
+
+  return vBase64Output;
+
+END getQualityDaily;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    getSampleLabel
+--
+-- DESCRIPTION:  converts the Sample Label data to XML and base64 for sending
+--               the printing request to DocPath
+--
+-- HISTORY:      aperez 2026-01-07 creation
+--
+-- ===========================================================================
+FUNCTION getSampleLabel(
+  pi_ID          IN  PSIDRUAUFTRAG.BEWNR%TYPE
+) RETURN CLOB
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'getHRSchedulesList';
+  ctx_Sample        DBMS_XMLGEN.ctxHandle;
+  vXmlSample        XMLType;
+  vXmlOutput        CLOB;
+  vBase64Output     CLOB;
+ BEGIN
+  gloLogPrj.traceIn('ID: '||TO_CHAR(pi_id), LOCATION);
+
+  -- Retrieve the only row for the sample
+  ctx_Sample := DBMS_XMLGEN.newContext('SELECT
+                                          COILNO,
+                                          SAMPLENO,
+                                          TO_CHAR(THICK,''FM990D00'') AS THICK,
+                                          TESTTYPE,
+                                          QUALITY,
+                                          CUTDIR,
+                                          CUTPOS,
+                                          CUTLOC,
+                                          DISTPOINTS,
+                                          SAMPLEID
+                                        FROM XREPSAMLAB
+                                        WHERE REPID = ' || pi_ID);
+  DBMS_XMLGEN.setNullHandling(ctx_Sample, DBMS_XMLGEN.EMPTY_TAG);
+  DBMS_XMLGEN.setRowTag(ctx_Sample, '');
+  DBMS_XMLGEN.setRowSetTag(ctx_Sample, 'LABEL');
+  DBMS_XMLGEN.setConvertSpecialChars(ctx_Sample, TRUE);
+  vXmlSample := DBMS_XMLGEN.getXMLType(ctx_Sample);
+  DBMS_XMLGEN.closeContext(ctx_Sample);
+
+  -- Concatenate XML global header, then all XML sections and finally global footer
+  vXmlOutput := XMLTYPE(GLOBAL_HEADER || vXmlSample.getClobVal() ||GLOBAL_FOOTER).getClobVal();
+
+  -- Remove Carriage return + Line feed chars, which are not tolerated by DocPath
+  vXmlOutput := REPLACE(REPLACE(vXmlOutput, CHR(13), ''), CHR(10), '');
+
+  -- Transform XML to Base 64
+  vBase64Output := L_TransformClobToBase64(vXmlOutput);
+
+  return vBase64Output;
+ END;
+
+END kmpReportDocPathPrx;

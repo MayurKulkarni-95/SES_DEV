@@ -1,0 +1,119 @@
+CREATE OR REPLACE PACKAGE BODY
+kmpCopyDemandItemCharPrx AS
+-- =========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     kmpCopyDemandItemCharPrx
+--
+-- DESCRIPTION: Functionalities involving post DemandItemChars booking for the SalesOrdRcv msg
+--
+-- HISTORY:     apatra 2023-08-09 created
+--
+-- =========================================================================
+
+-- global constants
+-- ----------------
+PACKNAME  CONSTANT gloLog.typLocation := 'kmpCopyDemandItemCharPrx.';
+
+-- =========================================================================
+--
+-- PROCEDURE:     CopyDemandItemChar
+--
+-- DESCRIPTION:   Post DemandItemChars booking for the SalesOrdRcv msg
+--                if CHARNAMES passed as: PROTOCOLOA2C and VERSIONA2C
+--                copy of the DemandItemChars takes place with respect to the CONCAT CValue
+--                of the charnames PROTOCOLOA2C and VERSIONA2C
+--
+-- HISTORY:       apatra 2023-08-09 created
+--
+-- =========================================================================
+PROCEDURE CopyDemandItemChar(
+  pi_TAPAU_NR       IN     TAP.AU_NR%TYPE,
+  pi_TAPVersion     IN     TAP.TAPVERSION%TYPE
+)
+IS
+LOCATION CONSTANT gloLog.typLocation := PACKNAME||'CopyDemandItemChar';
+vtDEMANDITEMCHAR_New      tabDemandItemChar.typTabRow;
+vtDEMANDITEMCHAR_Old      tabDemandItemChar.typTabRow;
+vtDEMANDITEMANALYSISOld   tabDemandItemAnalysis.typTabRow;
+itemNumber                VARCHAR(60);
+releaseNumber             VARCHAR(20);
+vLink4Article             TAP.LINK4ARTICLE%TYPE;
+vNo                       PLS_INTEGER := 0;
+
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  gloLogPrj.info('=> process Demand Item : <'|| pi_TAPAU_NR || '/' ||
+    pi_TAPVersion ||'>', LOCATION);
+
+  SELECT CVALUE INTO itemNumber
+    FROM DEMANDITEMCHAR
+    WHERE CHARNAME = 'PROTOCOLOA2C'
+     AND ORDERIDINT = pi_TAPAU_NR
+     AND TAPVERSION = pi_TAPVersion;
+
+  SELECT CVALUE INTO releaseNumber
+    FROM DEMANDITEMCHAR
+    WHERE CHARNAME = 'VERSIONA2C'
+     AND ORDERIDINT = pi_TAPAU_NR
+     AND TAPVERSION = pi_TAPVersion;
+
+  vLink4Article := CONCAT( CONCAT( itemNumber, '-' ), releaseNumber );
+
+  SELECT COUNT(*) into vNo
+    FROM TAP
+    WHERE LINK4ARTICLE = vLink4Article;
+
+  IF vNo = 1 THEN
+    SELECT * BULK COLLECT INTO vtDEMANDITEMCHAR_Old
+      FROM DEMANDITEMCHAR
+      WHERE ORDERIDINT IN
+       (SELECT AU_NR FROM TAP WHERE LINK4ARTICLE = vLink4Article);
+
+    SELECT * BULK COLLECT INTO vtDEMANDITEMANALYSISOld
+      FROM DEMANDITEMANALYSIS
+      WHERE ORDERIDINT IN
+       (SELECT AU_NR FROM TAP WHERE LINK4ARTICLE = vLink4Article);
+  END IF;
+
+  SELECT * BULK COLLECT INTO vtDEMANDITEMCHAR_New
+    FROM DEMANDITEMCHAR
+    WHERE ORDERIDINT = pi_TAPAU_NR
+     AND TAPVERSION  = pi_TAPVersion;
+
+  --storing demand item chars
+  FOR vi IN 1..vtDEMANDITEMCHAR_Old.COUNT
+  LOOP
+    FOR vj IN 1..vtDEMANDITEMCHAR_New.COUNT
+    LOOP
+      IF vtDEMANDITEMCHAR_Old(vi).CHARNAME = vtDEMANDITEMCHAR_New(vj).CHARNAME
+      THEN
+        tabDemandItemChar.del(vtDEMANDITEMCHAR_New(vj).CHARID);
+      END IF;
+    END LOOP;
+  END LOOP;
+
+  FOR x IN 1..vtDEMANDITEMCHAR_Old.COUNT
+  LOOP
+    vtDEMANDITEMCHAR_Old(x).CHARID      := NULL;
+    vtDEMANDITEMCHAR_Old(x).ORDERIDINT  := pi_TAPAU_NR;
+    vtDEMANDITEMCHAR_Old(x).TAPVERSION  := pi_TAPVersion;
+    tabDemandItemChar.ins(vtDEMANDITEMCHAR_Old(x), TRUE);
+  END LOOP;
+
+  --storing demand item analysis
+  FOR y IN 1..vtDEMANDITEMANALYSISOld.COUNT
+  LOOP
+    vtDEMANDITEMANALYSISOld(y).ORDERIDINT  :=  pi_TAPAU_NR;
+    vtDEMANDITEMANALYSISOld(y).TAPVERSION  :=  pi_TAPVersion;
+    tabDemandItemAnalysis.ins(vtDEMANDITEMANALYSISOld(y),TRUE);
+  END LOOP;
+
+  gloLogPrj.traceOut(' ', LOCATION);
+END;
+
+-- =========================================================================
+
+END kmpCopyDemandItemCharPrx;

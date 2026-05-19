@@ -1,0 +1,3666 @@
+create or replace PACKAGE BODY
+-- last update $Author: a.kar $ $Date:: 2025-06-30 13:46:55 +0530 #$ $Revision: 23528 $
+kmpRERulePrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     kmpRERulePrx
+--
+-- DESCRIPTION: Project enhancements for ReRuleEngin
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+PACKNAME  CONSTANT gloLog.typLocation := 'kmpRERulePrx.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+
+-- =========================================================================
+--
+-- FUNCTION:     ISCOILLASTSEQUENCE
+--
+-- DESCRIPTION:   Check if coil is last in the sequence.
+--
+-- =========================================================================
+ FUNCTION ISCOILLASTSEQUENCE(ME_ID_INP IN VARCHAR2)
+RETURN VARCHAR2
+IS
+VALUE1 VARCHAR2(25);
+LCoil VARCHAR2(25);
+BEGIN
+SELECT ME_ID INTO VALUE1 FROM PGZ
+where PG_ID = (SELECT PG_ID FROM PGZ WHERE ME_ID = ME_ID_INP and SYS_KZ ='A')
+AND PGZTYP = 'M'
+AND P_STATUS = 'E'
+ORDER BY LFD_ZEILE DESC, LFD_ZEILE_SUB DESC
+FETCH FIRST ROWS ONLY;
+IF (value1 = ME_ID_INP)
+THEN
+ LCoil := 'Y';
+ELSE
+ LCoil := 'N';
+END IF;
+
+RETURN LCoil;
+
+END ISCOILLASTSEQUENCE;
+
+
+-- =========================================================================
+--
+-- FUNCTION:   ISXCOMMERCIALWEIGHT_NOTBTW
+--
+-- DESCRIPTION: check commercialWeight not btween XPROCESSWEIGHT.
+--
+-- =========================================================================
+FUNCTION ISXCOMMERCIALWEIGHT_NOTBTW (
+  pi_Me_Id IN MAT.Me_Id%TYPE
+) RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'ISXCOMMERCIALWEIGHT_NOTBTW';
+BEGIN
+
+  IF NOT entMatPrx.isCommercialWeightValid(pi_ME_ID) THEN
+    RETURN 'Y';
+  ELSE
+    RETURN 'N';
+  END IF;
+END ISXCOMMERCIALWEIGHT_NOTBTW;
+
+-- =========================================================================
+--
+-- FUNCTION:   SE_4N0EDefectOfTypeRule
+--
+-- DESCRIPTION: check HR coil defect to PKL line.
+--
+
+-- =========================================================================
+FUNCTION SE_4N0EDefectOfTypeRule (
+  pi_Me_Id IN MAT.Me_Id%TYPE
+  ,pi_DefectType IN  VLFehlerTyp.FehlerTyp%TYPE := NULL
+) RETURN VARCHAR2
+IS
+vST VARCHAR2(10);
+BEGIN
+
+ /* select count('1') INTO vST
+from mat a,
+     matfehler b
+where a.me_id = b.me_id
+  and bezeichnung = substr(pi_localID,1,length(pi_localID)-1)
+  and b.FEHLERTYP =pi_DefectType;*/
+
+  select count('1') INTO vST
+from mat a,-- picled coil material
+     mat b,-- picled black material
+     matfehler c
+where b.me_id = c.me_id
+  and b.bezeichnung = substr(a.bezeichnung,1,length(a.bezeichnung)-1)
+  and a.me_id = pi_Me_Id
+  and C.FEHLERTYP =pi_DefectType;
+
+IF  vST = 1 THEN
+  vST:= 'Y';
+  RETURN vST;
+ ELSE
+ vST:= 'N';
+  RETURN vST;
+END IF;
+END SE_4N0EDefectOfTypeRule;
+
+-- ===========================================================================
+--
+-- FUNCTION:   CheckIN_DEVELOPMENT
+--
+-- DESCRIPTION: CheckIN_DEVELOPMENT
+--
+
+-- ===========================================================================
+FUNCTION CheckIN_DEVELOPMENT(
+  pi_Me_Id IN MAT.Me_Id%TYPE
+  ) RETURN VARCHAR2
+IS
+MATpoID varchar(20);
+vCvalue varchar(20);
+Vst varchar(2);
+BEGIN
+SELECT (SELECT CVALUE FROM MATCHAR WHERE ME_ID = pi_Me_Id      AND CHARNAME = 'HR_ORDERID')||'/'||
+substr((SELECT CVALUE FROM MATCHAR WHERE ME_ID = pi_Me_Id       AND CHARNAME = 'HR_ORDERITEMID'),4,3)
+INTO MATpoID FROM DUAL;
+
+SELECT CVALUE INTO vCvalue from POCHAR WHERE CHARNAME ='IN_DEVELOPMENT'
+AND POID like MATpoID||'%';
+
+
+IF vCvalue = 'Y'
+THEN
+
+Vst := 'Y';
+RETURN Vst;
+ELSE
+Vst := 'N';
+RETURN Vst ;
+END IF;
+END CheckIN_DEVELOPMENT;
+-- ===========================================================================
+-- ===========================================================================
+--
+-- FUNCTION:   CheckManualDef
+--
+-- DESCRIPTION: Check Manual Defect
+--
+
+-- ===========================================================================
+FUNCTION CheckManualDef(
+  pi_Me_Id IN MAT.Me_Id%TYPE,
+  pI_Defect IN MATFEHLER.FEHLERTYP%TYPE
+ ) RETURN VARCHAR2
+IS
+vST VARCHAR2(10);
+vAPA VARCHAR2(30);
+vFlag NUMBER;
+
+BEGIN
+    select count(FEHLERTYP) into vFlag from MATFEHLER
+    where ME_ID =pi_Me_Id
+    AND FEHLERTYP = pi_Defect
+    AND FLAGISACTIVE ='Y';
+
+  IF (vFlag=0)  THEN
+
+        select DISTINCT NVL(FEHLERTYP,0) INTO vST from MATFEHLER
+        where ME_ID =pi_Me_Id
+        and AENDERER like '%PSI_GUI_OFFICE%'
+        AND FLAGISACTIVE ='N'
+        AND FEHLERTYP = pi_Defect;
+
+             IF vST=pI_Defect
+                THEN
+                vST := 'Y';
+                RETURN vST;
+            ELSE
+               vST := 'N';
+               RETURN vST;
+           END IF;
+
+   ELSE
+     vST := 'N';
+     RETURN vST;
+
+  END IF;
+
+ EXCEPTION
+     when no_data_found THEN
+       vST := 'N';
+       RETURN vST;   
+END CheckManualDef;
+-- ===========================================================================
+-- ===========================================================================
+--
+-- FUNCTION:   ISCOILDEFF
+--
+-- DESCRIPTION: Check if coil Defective
+--
+
+-- ===========================================================================
+FUNCTION ISCOILDEFF(  pi_Me_Id IN MAT.Me_Id%TYPE,
+  pi_Defect IN MATFEHLER.FEHLERTYP%TYPE
+ ) RETURN VARCHAR2
+IS
+VALUE1 VARCHAR2(10);
+LCoil VARCHAR2(10);
+BEGIN
+select count(FEHLERTYP) INTO VALUE1 from MATFEHLER where ME_ID = pi_Me_Id and FEHLERTYP =pi_Defect;
+IF (VALUE1>0)
+THEN
+ LCoil := 'Y';
+ELSE
+ LCoil := 'N';
+END IF;
+
+RETURN LCoil;
+
+END ISCOILDEFF;
+-- ===========================================================================
+-- =========================================================================================================
+-- Funntion:      is_chem_result_in_range
+-- Author:        Anirban and Zigor
+-- Creation date: 20/11/2024
+-- Descroption:   Function that returns the first chemical element that is out of range,
+--                 if all chemical elements are within range it returns null.
+-- =========================================================================================================
+FUNCTION is_chem_result_in_range (v_me_id in mat.me_id%type) return varchar2 is
+
+
+    v_fa_nr       varchar2(20);  -- local variable to store fa_nr corresponding to the concerned me_id
+    v_heatno      varchar2(40);  -- local variable to store heatno corresponding to the concerned me_id
+    v_grade       varchar2(4);   -- grade of the heat
+    max_sampmatid number;        -- local variable to store maximum of sampmatid corresponding to the concerned me_id
+    v_residlevel XRESLEVELTHICKCALC.RESLEVEL%type;
+
+    /* Local variables to store CHEM_RESULTs corresponding to a ME_ID
+    & various Chemical Elements [All elements which are present in FAUANALYSIS Table]*/
+    v_el_ag     number(12,6) := null;
+    v_el_al     number(12,6) := null;
+    v_el_al2o3  number(12,6) := null;
+    v_el_ase    number(12,6) := null;
+    v_el_b      number(12,6) := null;
+    v_el_bi     number(12,6) := null;
+    v_el_c      number(12,6) := null;
+    v_el_ca     number(12,6) := null;
+    v_el_caf2   number(12,6) := null;
+    v_el_cao    number(12,6) := null;
+    v_el_ce     number(12,6) := null;
+    v_el_co     number(12,6) := null;
+    v_el_cr     number(12,6) := null;
+    v_el_cr2o3  number(12,6) := null;
+    v_el_cu     number(12,6) := null;
+    v_el_fe     number(12,6) := null;
+    v_el_fe2o3  number(12,6) := null;
+    v_el_feo    number(12,6) := null;
+    v_el_li     number(12,6) := null;
+    v_el_mg     number(12,6) := null;
+    v_el_mgo    number(12,6) := null;
+    v_el_mn     number(12,6) := null;
+    v_el_mno    number(12,6) := null;
+    v_el_mo     number(12,6) := null;
+    v_el_n      number(12,6) := null;
+    v_el_nb     number(12,6) := null;
+    v_el_ni     number(12,6) := null;
+    v_el_p      number(12,6) := null;
+    v_el_p2o5   number(12,6) := null;
+    v_el_pb     number(12,6) := null;
+    v_el_s      number(12,6) := null;
+    v_el_se     number(12,6) := null;
+    v_el_si     number(12,6) := null;
+    v_el_sio2   number(12,6) := null;
+    v_el_sn     number(12,6) := null;
+    v_el_te     number(12,6) := null;
+    v_el_ti     number(12,6) := null;
+    v_el_tio2   number(12,6) := null;
+    v_el_v      number(12,6) := null;
+    v_el_v2o5   number(12,6) := null;
+    v_el_zn     number(12,6) := null;
+    v_el_zr     number(12,6) := null;
+
+    /* Local variables to store minimum and maximum values of an element
+    corresponding to a FA_NR for various Chemical Elements [All elements which are present in FAUANALYSIS Table]*/
+    -- Minimum
+    v_ag_min    number(12,6) := null;
+    v_al_min    number(12,6) := null;
+    v_al2o3_min number(12,6) := null;
+    v_ase_min   number(12,6) := null;
+    v_b_min     number(12,6) := null;
+    v_bi_min    number(12,6) := null;
+    v_c_min     number(12,6) := null;
+    v_ca_min    number(12,6) := null;
+    v_caf2_min  number(12,6) := null;
+    v_cao_min   number(12,6) := null;
+    v_ce_min    number(12,6) := null;
+    v_co_min    number(12,6) := null;
+    v_cr_min    number(12,6) := null;
+    v_cr2o3_min number(12,6) := null;
+    v_cu_min    number(12,6) := null;
+    v_fe_min    number(12,6) := null;
+    v_fe2o3_min number(12,6) := null;
+    v_feo_min   number(12,6) := null;
+    v_li_min    number(12,6) := null;
+    v_mg_min    number(12,6) := null;
+    v_mgo_min   number(12,6) := null;
+    v_mn_min    number(12,6) := null;
+    v_mno_min   number(12,6) := null;
+    v_mo_min    number(12,6) := null;
+    v_n_min     number(12,6) := null;
+    v_nb_min    number(12,6) := null;
+    v_ni_min    number(12,6) := null;
+    v_p_min     number(12,6) := null;
+    v_p2o5_min  number(12,6) := null;
+    v_pb_min    number(12,6) := null;
+    v_s_min     number(12,6) := null;
+    v_se_min    number(12,6) := null;
+    v_si_min    number(12,6) := null;
+    v_sio2_min  number(12,6) := null;
+    v_sn_min    number(12,6) := null;
+    v_te_min    number(12,6) := null;
+    v_ti_min    number(12,6) := null;
+    v_tio2_min  number(12,6) := null;
+    v_v_min     number(12,6) := null;
+    v_v2o5_min  number(12,6) := null;
+    v_zn_min    number(12,6) := null;
+    v_zr_min    number(12,6) := null;
+
+    -- Maximum
+    v_ag_max    number(12,6) := null;
+    v_al_max    number(12,6) := null;
+    v_al2o3_max number(12,6) := null;
+    v_ase_max   number(12,6) := null;
+    v_b_max     number(12,6) := null;
+    v_bi_max    number(12,6) := null;
+    v_c_max     number(12,6) := null;
+    v_ca_max    number(12,6) := null;
+    v_caf2_max  number(12,6) := null;
+    v_cao_max   number(12,6) := null;
+    v_ce_max    number(12,6) := null;
+    v_co_max    number(12,6) := null;
+    v_cr_max    number(12,6) := null;
+    v_cr2o3_max number(12,6) := null;
+    v_cu_max    number(12,6) := null;
+    v_fe_max    number(12,6) := null;
+    v_fe2o3_max number(12,6) := null;
+    v_feo_max   number(12,6) := null;
+    v_li_max    number(12,6) := null;
+    v_mg_max    number(12,6) := null;
+    v_mgo_max   number(12,6) := null;
+    v_mn_max    number(12,6) := null;
+    v_mno_max   number(12,6) := null;
+    v_mo_max    number(12,6) := null;
+    v_n_max     number(12,6) := null;
+    v_nb_max    number(12,6) := null;
+    v_ni_max    number(12,6) := null;
+    v_p_max     number(12,6) := null;
+    v_p2o5_max  number(12,6) := null;
+    v_pb_max    number(12,6) := null;
+    v_s_max     number(12,6) := null;
+    v_se_max    number(12,6) := null;
+    v_si_max    number(12,6) := null;
+    v_sio2_max  number(12,6) := null;
+    v_sn_max    number(12,6) := null;
+    v_te_max    number(12,6) := null;
+    v_ti_max    number(12,6) := null;
+    v_tio2_max  number(12,6) := null;
+    v_v_max     number(12,6) := null;
+    v_v2o5_max  number(12,6) := null;
+    v_zn_max    number(12,6) := null;
+    v_zr_max    number(12,6) := null;
+
+    /* Local variables to store flag whether the value of any element is in the required
+    range or not for various Chemical Elements*/
+    f_element boolean := false;
+    v_error varchar2(4000);
+    v_element varchar2(400);
+
+begin
+    /* Obtaining FA_NR & HEATNO corresponding to a ME_ID */
+    --SELECT HEATNO INTO v_HEATNO FROM MAT WHERE ME_ID = v_ME_ID;
+   --select heatno into v_heatno from mat where me_id = v_me_id;
+
+---- FIND THE HEAT, HEATGRADE (RESIDLEVEL for CU Value)
+begin
+ SELECT
+  M.HEATNO,
+  NVL(HEATGRADE, M.GRADE)  HEATGRADE , RESIDLEVEL  into v_heatno,v_grade ,v_residlevel
+ FROM MAT M
+  LEFT OUTER JOIN ( SELECT
+                  XH.ME_ID AS HEAT_ME_ID
+                , XH.HEATID
+                , MH.GRADECHEMISTRY AS HEATGRADE
+                , MH.BEZEICHNUNG AS BEZEICHNUNG
+                , kmpQMQDPrx.getMatCharValue(MH.ME_ID, 'RESIDUALLEVEL').CVALUE AS RESIDLEVEL
+                FROM MAT MH
+                LEFT JOIN XHEAT XH ON XH.ME_ID = MH.ME_ID
+                ) H
+                ON H.BEZEICHNUNG = M.HEATNO
+ LEFT OUTER JOIN (  SELECT
+                SAM.SAMPMATID
+              , TL.MATID
+              FROM SAMP_MAT SAM, QMTESTLOT TL, TESTINSTRUCTIONHEAD TH, QMOPERATION QMO
+              WHERE TL.TESTINSTRUCTIONID = TH.TESTINSTRUCTIONID
+              AND TH.SAMPMATID = SAM.SAMPMATID
+              AND TH.QMOPERATION = QMO.OPERATIONNUMBER
+              AND QMO.TESTCLASS = 'CHEM'
+            ) SM
+                ON M.ME_ID = SM.MATID
+WHERE
+ M.TYP = 'RG'
+  and M.ME_ID = v_me_id
+  and rownum = 1;
+    exception
+       when no_data_found then
+         v_grade := null;
+         v_heatno := null;
+    end;
+
+ -- all the orders the one that has the same grade as the heat
+    begin
+        select fa_nr into v_fa_nr
+        from fau
+        where fa_nr in (select b.cvalue
+                        from mat a,
+                             matchar b
+                        where a.me_id = b.me_id
+                          and b.charname = 'HR_FA_NR'
+                          and a.typ = 'RG'
+                          and a.heatno = v_heatno)
+           and gradechemistry = v_grade
+           and rownum = 1;
+    exception
+        when no_data_found then
+            v_fa_nr := null;
+    end;
+
+
+    if v_grade is not null and  v_heatno is not null and v_fa_nr is not null then
+
+        -- SELECT CVALUE INTO v_FA_NR FROM MATCHAR WHERE CHARNAME = 'HR_FA_NR' AND ME_ID =v_ME_ID;
+        --     v_FA_NR := 'K23815/001/010';  -- FA_NR = 'K23815/001/010' Temporarily Hardcoded (For Testing purpose)
+
+        /* Obtaining maximum of SAMPMATID corresponding to a ME_ID & HEATNO */
+        select max(sampmatid) into max_sampmatid
+        from xqd_heat_analysis_vd
+        where heatno = v_heatno
+          and me_id = v_me_id
+          and analysis_ord in (select max(analysis_ord) from xqd_heat_analysis_vd where me_id = v_me_id) ;
+
+        -- chem_result for different elements
+        begin
+          select chem_result into v_el_ag
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_AG'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_ag := null;
+        end;
+
+        begin
+          select chem_result into v_el_al
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_AL'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_al := null;
+        end;
+
+        begin
+          select chem_result into v_el_al2o3
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_AL2O3'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_al2o3 := null;
+        end;
+
+        begin
+          select chem_result into v_el_ase
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_ASE'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_ase := null;
+        end;
+
+        begin
+          select chem_result into v_el_b
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_B'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_b := null;
+        end;
+        begin
+          select chem_result into v_el_bi
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_BI'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_bi := null;
+        end;
+
+        begin
+          select chem_result into v_el_c
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_C'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_c := null;
+        end;
+        begin
+          select chem_result into v_el_ca
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_CA'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_ca := null;
+        end;
+
+        begin
+          select chem_result into v_el_caf2
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_CAF2'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_caf2 := null;
+        end;
+        begin
+          select chem_result into v_el_cao
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_CAO'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_cao := null;
+        end;
+
+        begin
+          select chem_result into v_el_ce
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_CE'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_ce := null;
+        end;
+
+        begin
+          select chem_result into v_el_co
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_CO'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_co := null;
+        end;
+        begin
+          select chem_result into v_el_cr
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_CR'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_cr := null;
+        end;
+
+        begin
+          select chem_result into v_el_cr2o3
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_CR2O3'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_cr2o3 := null;
+        end;
+
+        begin
+          select chem_result into v_el_cu
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_CU'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_cu := null;
+        end;
+        begin
+          select chem_result into v_el_fe
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_FE'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_fe := null;
+        end;
+
+        begin
+          select chem_result into v_el_fe2o3
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_FE2O3'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_fe2o3 := null;
+        end;
+
+        begin
+          select chem_result into v_el_feo
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_FEO'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_feo := null;
+        end;
+
+        begin
+          select chem_result into v_el_li
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_LI'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_li := null;
+        end;
+
+        begin
+          select chem_result into v_el_mg
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_MG'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_mg := null;
+        end;
+
+        begin
+          select chem_result into v_el_mgo
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_MGO'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_mgo := null;
+        end;
+
+        begin
+          select chem_result into v_el_mn
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_MN'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_mn := null;
+        end;
+
+        begin
+          select chem_result into v_el_mno
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_MNO'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_mno := null;
+        end;
+
+        begin
+          select chem_result into v_el_mo
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_MO'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_mo := null;
+        end;
+
+        begin
+          select chem_result into v_el_n
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_N'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_n := null;
+        end;
+
+        begin
+          select chem_result into v_el_nb
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_NB'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_nb := null;
+        end;
+
+        begin
+          select chem_result into v_el_ni
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_NI'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_ni := null;
+        end;
+
+        begin
+          select chem_result into v_el_p
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_P'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_p := null;
+        end;
+
+        begin
+          select chem_result into v_el_p2o5
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_P2O5'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_p2o5 := null;
+        end;
+
+        begin
+          select chem_result into v_el_pb
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_PB'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_pb := null;
+        end;
+
+        begin
+          select chem_result into v_el_s
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_S'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_s := null;
+        end;
+
+        begin
+          select chem_result into v_el_se
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_SE'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_se := null;
+        end;
+
+        begin
+          select chem_result into v_el_si
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_SI'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_si := null;
+        end;
+
+        begin
+          select chem_result into v_el_sio2
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_SIO2'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_sio2 := null;
+        end;
+
+        begin
+          select chem_result into v_el_sn
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_SN'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_sn := null;
+        end;
+        begin
+          select chem_result into v_el_te
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_TE'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_te := null;
+        end;
+
+        begin
+          select chem_result into v_el_ti
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_TI'
+             and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_ti := null;
+        end;
+
+        begin
+          select chem_result into v_el_tio2
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_TIO2'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_tio2 := null;
+        end;
+
+        begin
+          select chem_result into v_el_v
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_V'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_v := null;
+        end;
+
+        begin
+          select chem_result into v_el_v2o5
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_V2O5'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_v2o5 := null;
+        end;
+
+        begin
+          select chem_result into v_el_zn
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_ZN'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_zn := null;
+        end;
+
+        begin
+          select chem_result into v_el_zr
+          from xqd_chem_compos_vd
+          where sampmatid = max_sampmatid
+            and characteristicname = 'EL_ZR'
+            and me_id = v_me_id;
+        exception
+          when no_data_found then
+            v_el_zr := null;
+        end;
+
+        /* obtaining minimum and maximum values of an element corresponding to
+        a fa_nr for different chemical elements (al, c, cr, cu, mn, n, p, s, si) */
+        -- minimum
+        begin
+          select ag into v_ag_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_ag_min := null;
+        end;
+        begin
+          select al into v_al_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_al_min := null;
+        end;
+        begin
+          select al2o3 into v_al2o3_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_al2o3_min := null;
+        end;
+        begin
+          select ase into v_ase_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_ase_min := null;
+        end;
+        begin
+          select b into v_b_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_b_min := null;
+        end;
+        begin
+          select bi into v_bi_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_bi_min := null;
+        end;
+        begin
+          select c into v_c_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_c_min := null;
+        end;
+        begin
+          select ca into v_ca_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_ca_min := null;
+        end;
+        begin
+          select caf2 into v_caf2_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_caf2_min := null;
+        end;
+        begin
+          select cao into v_cao_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_cao_min := null;
+        end;
+        begin
+          select ce into v_ce_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_ce_min := null;
+        end;
+        begin
+          select co into v_co_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_co_min := null;
+        end;
+        begin
+          select cr into v_cr_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_cr_min := null;
+        end;
+        begin
+          select cr2o3 into v_cr2o3_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_cr2o3_min := null;
+        end;
+        begin
+          select cu into v_cu_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_cu_min := null;
+        end;
+        begin
+          select fe into v_fe_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_fe_min := null;
+        end;
+        begin
+          select fe2o3 into v_fe2o3_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_fe2o3_min := null;
+        end;
+        begin
+          select feo into v_feo_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_feo_min := null;
+        end;
+        begin
+          select li into v_li_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_li_min := null;
+        end;
+        begin
+          select mg into v_mg_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_mg_min := null;
+        end;
+        begin
+          select mgo into v_mgo_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_mgo_min := null;
+        end;
+        begin
+          select mn into v_mn_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_mn_min := null;
+        end;
+        begin
+          select mno into v_mno_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_mno_min := null;
+        end;
+        begin
+          select mo into v_mo_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_mo_min := null;
+        end;
+        begin
+          select n into v_n_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_n_min := null;
+        end;
+        begin
+          select nb into v_nb_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_nb_min := null;
+        end;
+        begin
+          select ni into v_ni_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_ni_min := null;
+        end;
+        begin
+          select p into v_p_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_p_min := null;
+        end;
+        begin
+          select p2o5 into v_p2o5_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_p2o5_min := null;
+        end;
+        begin
+          select pb into v_pb_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_pb_min := null;
+        end;
+        begin
+          select s into v_s_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_s_min := null;
+        end;
+        begin
+          select se into v_se_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_se_min := null;
+        end;
+        begin
+          select si into v_si_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_si_min := null;
+        end;
+        begin
+          select sio2 into v_sio2_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_sio2_min := null;
+        end;
+        begin
+          select sn into v_sn_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_sn_min := null;
+        end;
+        begin
+          select te into v_te_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_te_min := null;
+        end;
+        begin
+          select ti into v_ti_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_ti_min := null;
+        end;
+        begin
+          select tio2 into v_tio2_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_tio2_min := null;
+        end;
+        begin
+          select v into v_v_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_v_min := null;
+        end;
+        begin
+          select v2o5 into v_v2o5_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_v2o5_min := null;
+        end;
+        begin
+          select zn into v_zn_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_zn_min := null;
+        end;
+        begin
+          select zr into v_zr_min from fauanalysis where fa_nr = v_fa_nr and anaref = 'MIN';
+        exception
+          when no_data_found then
+            v_zr_min := null;
+        end;
+
+
+        -- maximum
+        begin
+          select ag into v_ag_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_ag_max := null;
+        end;
+        begin
+          select al into v_al_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_al_max := null;
+        end;
+        begin
+          select al2o3 into v_al2o3_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_al2o3_max := null;
+        end;
+        begin
+          select ase into v_ase_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_ase_max := null;
+        end;
+        begin
+          select b into v_b_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_b_max := null;
+        end;
+        begin
+          select bi into v_bi_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_bi_max := null;
+        end;
+        begin
+          select c into v_c_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_c_max := null;
+        end;
+        begin
+          select ca into v_ca_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_ca_max := null;
+        end;
+        begin
+          select caf2 into v_caf2_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_caf2_max := null;
+        end;
+        begin
+          select cao into v_cao_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_cao_max := null;
+        end;
+        begin
+          select ce into v_ce_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_ce_max := null;
+        end;
+        begin
+          select co into v_co_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_co_max := null;
+        end;
+        begin
+          select cr into v_cr_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_cr_max := null;
+        end;
+        begin
+          select cr2o3 into v_cr2o3_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_cr2o3_max := null;
+        end;
+        begin
+         -- select cu into v_cu_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+         select nvl((select MAXCU from XRESLEVELTHICKCALC where grade =v_grade
+         and SERNO in (select MAX(SERNO) from XRESLEVELTHICKCALC 
+         where grade = v_grade and RESLEVEL =v_residlevel)),180) into v_cu_max from dual;
+        exception
+          when no_data_found then
+            v_cu_max := null;
+        end;
+        
+        
+        begin
+          select fe into v_fe_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_fe_max := null;
+        end;
+        begin
+          select fe2o3 into v_fe2o3_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_fe2o3_max := null;
+        end;
+        begin
+          select feo into v_feo_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_feo_max := null;
+        end;
+        begin
+          select li into v_li_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_li_max := null;
+        end;
+        begin
+          select mg into v_mg_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_mg_max := null;
+        end;
+        begin
+          select mgo into v_mgo_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_mgo_max := null;
+        end;
+        begin
+          select mn into v_mn_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_mn_max := null;
+        end;
+        begin
+          select mno into v_mno_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_mno_max := null;
+        end;
+        begin
+          select mo into v_mo_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_mo_max := null;
+        end;
+        begin
+          select n into v_n_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_n_max := null;
+        end;
+        begin
+          select nb into v_nb_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_nb_max := null;
+        end;
+        begin
+          select ni into v_ni_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_ni_max := null;
+        end;
+        begin
+          select p into v_p_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_p_max := null;
+        end;
+        begin
+          select p2o5 into v_p2o5_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_p2o5_max := null;
+        end;
+        begin
+          select pb into v_pb_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_pb_max := null;
+        end;
+        begin
+          select s into v_s_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_s_max := null;
+        end;
+        begin
+          select se into v_se_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_se_max := null;
+        end;
+        begin
+          select si into v_si_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_si_max := null;
+        end;
+        begin
+          select sio2 into v_sio2_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_sio2_max := null;
+        end;
+        begin
+          select sn into v_sn_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_sn_max := null;
+        end;
+        begin
+          select te into v_te_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_te_max := null;
+        end;
+        begin
+          select ti into v_ti_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_ti_max := null;
+        end;
+        begin
+          select tio2 into v_tio2_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_tio2_max := null;
+        end;
+        begin
+          select v into v_v_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_v_max := null;
+        end;
+        begin
+          select v2o5 into v_v2o5_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_v2o5_max := null;
+        end;
+        begin
+          select zn into v_zn_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_zn_max := null;
+        end;
+        begin
+          select zr into v_zr_max from fauanalysis where fa_nr = v_fa_nr and anaref = 'MAX';
+        exception
+          when no_data_found then
+            v_zr_max := null;
+        end;
+
+
+        /*Conditions*/
+
+        -- AG
+        if v_el_ag is not null then
+            if (v_ag_min is not null) and (v_ag_max is not null) then
+                if v_el_ag  between v_ag_min and v_ag_max then
+                    f_element := false;
+                end if;
+            elsif (v_ag_min is null) and (v_ag_max is not null) then
+                    if v_el_ag > v_ag_max then
+                        f_element := false;
+                    end if;
+            elsif (v_ag_min is not null) and (v_ag_max is null) then
+                    if v_el_ag < v_ag_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+               v_element :='AG';
+              -- return ('AG');
+            end if;
+        end if;
+
+        -- AL
+        if v_el_al is not null then
+            if (v_al_min is not null) and (v_al_max is not null) then
+                if v_el_al between v_al_min and v_al_max then
+                  f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_al_min is null) and (v_al_max is not null) then
+                    if v_el_al > v_al_max then
+                        f_element := false;
+                    end if;
+            elsif (v_al_min is not null) and (v_al_max is null) then
+                    if v_el_al < v_al_min then
+                        f_element := false;
+                    end if;
+                else
+              f_element := true;
+            end if;
+
+            if f_element = false then
+            --v_element:=v_element||';'||'AL';
+               -- return ('AL');
+
+               if v_element is null then
+                  v_element:=v_element||'AL';
+               else
+                  v_element:=v_element||';'||'AL';
+               end if;
+
+            end if;
+        end if;
+
+        -- AL2O3
+        if v_el_al2o3 is not null then
+            if (v_al2o3_min is not null) and (v_al2o3_max is not null) then
+                if v_el_al2o3  between v_al2o3_min and v_al2o3_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_al2o3_min is null) and (v_al2o3_max is not null) then
+                    if v_el_al2o3 > v_al2o3_max then
+                        f_element := false;
+                    end if;
+            elsif (v_al2o3_min is not null) and (v_al2o3_max is null) then
+                    if v_el_al2o3 < v_al2o3_min then
+                        f_element := false;
+                    end if;
+                     else
+               f_element := true;
+            end if;
+
+            if f_element = false then
+              --  v_element :=v_element||';'||'AL2O3';
+              --  return ('AL2O3');
+
+                if v_element is null then
+                  v_element:=v_element||'AL2O3';
+               else
+                  v_element:=v_element||';'||'AL2O3';
+               end if;
+            end if;
+        end if;
+
+        -- ASE
+        if v_el_ase is not null then
+            if (v_ase_min is not null) and (v_ase_max is not null) then
+                if v_el_ase  between v_ase_min and v_ase_max then
+                   f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_ase_min is null) and (v_ase_max is not null) then
+                    if v_el_ase > v_ase_max then
+                        f_element := false;
+                    end if;
+            elsif (v_ase_min is not null) and (v_ase_max is null) then
+                    if v_el_ase < v_ase_min then
+                        f_element := false;
+                    end if;
+            end if;
+         else
+           f_element := true;
+        end if;
+
+        if f_element = false then
+       -- v_element :=v_element||';'||'ASE';
+           -- return ('ASE');
+            if v_element is null then
+                  v_element:=v_element||'ASE';
+               else
+                  v_element:=v_element||';'||'ASE';
+               end if;
+
+        end if;
+
+        -- B
+        if v_el_b is not null then
+            if (v_b_min is not null) and (v_b_max is not null) then
+                if v_el_b between v_b_min and v_b_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_b_min is null) and (v_b_max is not null) then
+                    if v_el_b > v_b_max then
+                        f_element := false;
+                    end if;
+            elsif (v_b_min is not null) and (v_b_max is null) then
+                    if v_el_b < v_b_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+          --  v_element :=v_element||';'||'B';
+             -- return v_element;
+
+             if v_element is null then
+                  v_element:=v_element||'B';
+               else
+                  v_element:=v_element||';'||'B';
+               end if;
+
+            end if;
+        end if;
+
+        -- BI
+        if v_el_bi is not null then
+            if (v_bi_min is not null) and (v_bi_max is not null) then
+                if v_el_bi  between v_bi_min and v_bi_max then
+                   f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_bi_min is null) and (v_bi_max is not null) then
+                    if v_el_bi > v_bi_max then
+                        f_element := false;
+                    end if;
+            elsif (v_bi_min is not null) and (v_bi_max is null) then
+                    if v_el_bi < v_bi_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+            -- v_element :=v_element||';'||'BI';
+                --return ('BI');
+
+
+             if v_element is null then
+                  v_element:=v_element||'BI';
+               else
+                  v_element:=v_element||';'||'BI';
+               end if;
+            end if;
+        end if;
+
+        -- C
+        if v_el_c is not null then
+            if (v_c_min is not null) and (v_c_max is not null) then
+                if v_el_c  between v_c_min and v_c_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_c_min is null) and (v_c_max is not null) then
+                    if v_el_c > v_c_max then
+                        f_element := false;
+                    end if;
+            elsif (v_c_min is not null) and (v_c_max is null) then
+                    if v_el_c < v_c_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+            -- v_element :=v_element||';'||'C';
+              -- return ('C');
+
+                if v_element is null then
+                  v_element:=v_element||'C';
+               else
+                  v_element:=v_element||';'||'C';
+               end if;
+            end if;
+        end if;
+
+        -- CA
+        if v_el_ca is not null then
+            if (v_ca_min is not null) and (v_ca_max is not null) then
+                if v_el_ca  between v_ca_min and v_ca_max then
+                   f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_ca_min is null) and (v_ca_max is not null) then
+                    if v_el_ca > v_ca_max then
+                        f_element := false;
+                    end if;
+            elsif (v_ca_min is not null) and (v_ca_max is null) then
+                    if v_el_ca < v_ca_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+           --  v_element :=v_element||';'||'CA';
+               --return ('CA');
+
+                   if v_element is null then
+                  v_element:=v_element||'CA';
+               else
+                  v_element:=v_element||';'||'CA';
+               end if;
+            end if;
+        end if;
+
+        -- CAF2
+        if v_el_caf2 is not null then
+            if (v_caf2_min is not null) and (v_caf2_max is not null) then
+                if v_el_caf2  between v_caf2_min and v_caf2_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_caf2_min is null) and (v_caf2_max is not null) then
+                    if v_el_caf2 > v_caf2_max then
+                        f_element := false;
+                    end if;
+            elsif (v_caf2_min is not null) and (v_caf2_max is null) then
+                    if v_el_caf2 < v_caf2_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+            -- v_element :=v_element||';'||'CAF2';
+             --  return ('CAF2');
+
+               if v_element is null then
+                  v_element:=v_element||'CAF2';
+               else
+                  v_element:=v_element||';'||'CAF2';
+               end if;
+
+            end if;
+        end if;
+
+        -- CAO
+        if v_el_cao is not null then
+            if (v_cao_min is not null) and (v_cao_max is not null) then
+                if v_el_cao  between v_cao_min and v_cao_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_cao_min is null) and (v_cao_max is not null) then
+                    if v_el_cao > v_cao_max then
+                        f_element := false;
+                    end if;
+            elsif (v_cao_min is not null) and (v_cao_max is null) then
+                    if v_el_cao < v_cao_min then
+                        f_element := false;
+                     end if;
+            end if;
+
+            if f_element = false then
+            -- v_element :=v_element||';'||'CA0';
+              -- return ('CAO');
+
+                 if v_element is null then
+                  v_element:=v_element||'CA0';
+               else
+                  v_element:=v_element||';'||'CA0';
+               end if;
+
+            end if;
+        end if;
+
+        -- CE
+        if v_el_ce is not null then
+            if (v_ce_min is not null) and (v_ce_max is not null) then
+                if v_el_ce  between v_ce_min and v_ce_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_ce_min is null) and (v_ce_max is not null) then
+                    if v_el_ce > v_ce_max then
+                        f_element := false;
+                    end if;
+            elsif (v_ce_min is not null) and (v_ce_max is null) then
+                    if v_el_ce < v_ce_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+           --  v_element :=v_element||';'||'CE';
+             --  return ('CE');
+
+                    if v_element is null then
+                  v_element:=v_element||'CE';
+               else
+                  v_element:=v_element||';'||'CE';
+               end if;
+            end if;
+        end if;
+
+        -- CO
+        if v_el_co is not null then
+            if (v_co_min is not null) and (v_co_max is not null) then
+                if v_el_co  between v_co_min and v_co_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_co_min is null) and (v_co_max is not null) then
+                    if v_el_co > v_co_max then
+                        f_element := false;
+                    end if;
+            elsif (v_co_min is not null) and (v_co_max is null) then
+                    if v_el_co < v_co_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+            -- v_element :=v_element||';'||'CO';
+               -- return ('CO');
+
+                    if v_element is null then
+                  v_element:=v_element||'CO';
+               else
+                  v_element:=v_element||';'||'CO';
+               end if;
+            end if;
+        end if;
+
+        -- CR
+        if v_el_cr is not null then
+            if (v_cr_min is not null) and (v_cr_max is not null) then
+                if v_el_cr  between v_cr_min and v_cr_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_cr_min is null) and (v_cr_max is not null) then
+                    if v_el_cr > v_cr_max then
+                        f_element := false;
+                    end if;
+            elsif (v_cr_min is not null) and (v_cr_max is null) then
+                    if v_el_cr < v_cr_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+            -- v_element :=v_element||';'||'CR';
+              -- return ('CR');
+                  if v_element is null then
+                  v_element:=v_element||'CR';
+               else
+                  v_element:=v_element||';'||'CR';
+               end if;
+
+            end if;
+        end if;
+
+        -- CR2O3
+        if v_el_cr2o3 is not null then
+            if (v_cr2o3_min is not null) and (v_cr2o3_max is not null) then
+                if v_el_cr2o3  between v_cr2o3_min and v_cr2o3_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_cr2o3_min is null) and (v_cr2o3_max is not null) then
+                    if v_el_cr2o3 > v_cr2o3_max then
+                        f_element := false;
+                    end if;
+            elsif (v_cr2o3_min is not null) and (v_cr2o3_max is null) then
+                    if v_el_cr2o3 < v_cr2o3_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+            -- v_element :=v_element||';'||'CR203';
+                --return ('CR2O3');
+
+                     if v_element is null then
+                  v_element:=v_element||'CR203';
+               else
+                  v_element:=v_element||';'||'CR203';
+               end if;
+            end if;
+        end if;
+
+        -- CU
+        if v_el_cu is not null then
+           -- if (v_cu_min is not null) and (v_cu_max is not null) then
+                if v_el_cu  <  v_cu_max then
+                 f_element := true;
+                else
+                    f_element := false;
+                end if;
+--            elsif (v_cu_min is null) and (v_cu_max is not null) then
+--                    if v_el_cu > v_cu_max then
+--                        f_element := false;
+--                    end if;
+--            elsif (v_cu_min is not null) and (v_cu_max is null) then
+--                    if v_el_cu < v_cu_min then
+--                        f_element := false;
+--                    end if;
+     --       end if;
+
+            if f_element = false then
+           --  v_element :=v_element||';'||'CU';
+             --  return ('CU');
+
+                       if v_element is null then
+                  v_element:=v_element||'CU';
+               else
+                  v_element:=v_element||';'||'CU';
+               end if;
+            end if;
+        end if;
+
+        -- FE
+        if v_el_fe is not null then
+            if (v_fe_min is not null) and (v_fe_max is not null) then
+                if v_el_fe  between v_fe_min and v_fe_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_fe_min is null) and (v_fe_max is not null) then
+                    if v_el_fe > v_fe_max then
+                        f_element := false;
+                    end if;
+            elsif (v_fe_min is not null) and (v_fe_max is null) then
+                    if v_el_fe < v_fe_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+           --  v_element :=v_element||';'||'FE';
+              --  return ('FE');
+
+               if v_element is null then
+                  v_element:=v_element||'FE';
+               else
+                  v_element:=v_element||';'||'FE';
+               end if;
+            end if;
+        end if;
+
+        -- FE2O3
+        if v_el_fe2o3 is not null then
+            if (v_fe2o3_min is not null) and (v_fe2o3_max is not null) then
+                if v_el_fe2o3  between v_fe2o3_min and v_fe2o3_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_fe2o3_min is null) and (v_fe2o3_max is not null) then
+                    if v_el_fe2o3 > v_fe2o3_max then
+                        f_element := false;
+                    end if;
+            elsif (v_fe2o3_min is not null) and (v_fe2o3_max is null) then
+                    if v_el_fe2o3 < v_fe2o3_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+          --  v_element :=v_element||';'||'FE203';
+              -- return ('FE2O3');
+
+                 if v_element is null then
+                  v_element:=v_element||'FE203';
+               else
+                  v_element:=v_element||';'||'FE203';
+               end if;
+            end if;
+        end if;
+
+        -- FEO
+        if v_el_feo is not null then
+            if (v_feo_min is not null) and (v_feo_max is not null) then
+                if v_el_feo  between v_feo_min and v_feo_max then
+                   f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_feo_min is null) and (v_feo_max is not null) then
+                    if v_el_feo > v_feo_max then
+                        f_element := false;
+                    end if;
+            elsif (v_feo_min is not null) and (v_feo_max is null) then
+                    if v_el_feo < v_feo_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+          --  v_element :=v_element||';'||'FEO';
+               --return ('FEO');
+
+                   if v_element is null then
+                  v_element:=v_element||'FEO';
+               else
+                  v_element:=v_element||';'||'FEO';
+               end if;
+            end if;
+        end if;
+
+        -- LI
+        if v_el_li is not null then
+            if (v_li_min is not null) and (v_li_max is not null) then
+                if v_el_li  between v_li_min and v_li_max then
+                   f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_li_min is null) and (v_li_max is not null) then
+                    if v_el_li > v_li_max then
+                        f_element := false;
+                    end if;
+            elsif (v_li_min is not null) and (v_li_max is null) then
+                    if v_el_li < v_li_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+            --v_element :=v_element||';'||'LI';
+             --  return ('LI');
+
+                    if v_element is null then
+                  v_element:=v_element||'LI';
+               else
+                  v_element:=v_element||';'||'LI';
+               end if;
+            end if;
+        end if;
+
+        -- MG
+        if v_el_mg is not null then
+            if (v_mg_min is not null) and (v_mg_max is not null) then
+                if v_el_mg  between v_mg_min and v_mg_max then
+                   f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_mg_min is null) and (v_mg_max is not null) then
+                    if v_el_mg > v_mg_max then
+                        f_element := false;
+                    end if;
+            elsif (v_mg_min is not null) and (v_mg_max is null) then
+                    if v_el_mg < v_mg_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+           -- v_element :=v_element||';'||'MG';
+              -- return ('MG');
+
+                    if v_element is null then
+                  v_element:=v_element||'MG';
+               else
+                  v_element:=v_element||';'||'MG';
+               end if;
+            end if;
+        end if;
+
+        -- MGO
+        if v_el_mgo is not null then
+            if (v_mgo_min is not null) and (v_mgo_max is not null) then
+                if v_el_mgo  between v_mgo_min and v_mgo_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_mgo_min is null) and (v_mgo_max is not null) then
+                    if v_el_mgo > v_mgo_max then
+                        f_element := false;
+                    end if;
+            elsif (v_mgo_min is not null) and (v_mgo_max is null) then
+                    if v_el_mgo < v_mgo_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+          --  v_element :=v_element||';'||'MGO';
+              -- return ('MGO');
+
+                      if v_element is null then
+                  v_element:=v_element||'MGO';
+               else
+                  v_element:=v_element||';'||'MGO';
+               end if;
+            end if;
+        end if;
+
+        -- MN
+        if v_el_mn is not null then
+            if (v_mn_min is not null) and (v_mn_max is not null) then
+                if v_el_mn  between v_mn_min and v_mn_max then
+                   f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_mn_min is null) and (v_mn_max is not null) then
+                    if v_el_mn > v_mn_max then
+                        f_element := false;
+                    end if;
+            elsif (v_mn_min is not null) and (v_mn_max is null) then
+                    if v_el_mn < v_mn_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+            -- v_element :=v_element||';'||'MN';
+                --return ('MN');
+
+                        if v_element is null then
+                  v_element:=v_element||'MN';
+               else
+                  v_element:=v_element||';'||'MN';
+               end if;
+            end if;
+        end if;
+
+        -- MNO
+        if v_el_mno is not null then
+            if (v_mno_min is not null) and (v_mno_max is not null) then
+                if v_el_mno  between v_mno_min and v_mno_max then
+                   f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_mno_min is null) and (v_mno_max is not null) then
+                    if v_el_mno > v_mno_max then
+                        f_element := false;
+                    end if;
+            elsif (v_mno_min is not null) and (v_mno_max is null) then
+                    if v_el_mno < v_mno_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+             --v_element :=v_element||';'||'MNO';
+             --  return ('MNO');
+
+                    if v_element is null then
+                  v_element:=v_element||'MNO';
+               else
+                  v_element:=v_element||';'||'MNO';
+               end if;
+            end if;
+        end if;
+
+        -- MO
+        if v_el_mo is not null then
+            if (v_mo_min is not null) and (v_mo_max is not null) then
+                if v_el_mo  between v_mo_min and v_mo_max then
+                   f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_mo_min is null) and (v_mo_max is not null) then
+                    if v_el_mo > v_mo_max then
+                        f_element := false;
+                    end if;
+            elsif (v_mo_min is not null) and (v_mo_max is null) then
+                    if v_el_mo < v_mo_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+            -- v_element :=v_element||';'||'MO';
+               --return ('MO');
+
+                       if v_element is null then
+                  v_element:=v_element||'MO';
+               else
+                  v_element:=v_element||';'||'MO';
+               end if;
+            end if;
+        end if;
+
+        -- N
+        if v_el_n is not null then
+            if (v_n_min is not null) and (v_n_max is not null) then
+                if v_el_n  between v_n_min and v_n_max then
+                   f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_n_min is null) and (v_n_max is not null) then
+                    if v_el_n > v_n_max then
+                        f_element := false;
+                    end if;
+            elsif (v_n_min is not null) and (v_n_max is null) then
+                    if v_el_n < v_n_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+           -- v_element :=v_element||';'||'N';
+               -- return ('N');
+
+               if v_element is null then
+                  v_element:=v_element||'N';
+               else
+                  v_element:=v_element||';'||'N';
+               end if;
+            end if;
+        end if;
+
+        -- NB
+        if v_el_nb is not null then
+            if (v_nb_min is not null) and (v_nb_max is not null) then
+                if v_el_nb  between v_nb_min and v_nb_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_nb_min is null) and (v_nb_max is not null) then
+                    if v_el_nb > v_nb_max then
+                        f_element := false;
+                    end if;
+            elsif (v_nb_min is not null) and (v_nb_max is null) then
+                    if v_el_nb < v_nb_min then
+                        f_element := false;
+                    end if;
+            end if;
+            if f_element = false then
+          --  v_element :=v_element||';'||'NB';
+            --   return ('NB');
+
+             if v_element is null then
+                  v_element:=v_element||'NB';
+               else
+                  v_element:=v_element||';'||'NB';
+               end if;
+            end if;
+        end if;
+
+        -- NI
+        if v_el_ni is not null then
+            if (v_ni_min is not null) and (v_ni_max is not null) then
+                if v_el_ni  between v_ni_min and v_ni_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_ni_min is null) and (v_ni_max is not null) then
+                    if v_el_ni > v_ni_max then
+                        f_element := false;
+                    end if;
+            elsif (v_ni_min is not null) and (v_ni_max is null) then
+                    if v_el_ni < v_ni_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+           -- v_element :=v_element||';'||'NI';
+              -- return ('NI');
+
+               if v_element is null then
+                  v_element:=v_element||'NI';
+               else
+                  v_element:=v_element||';'||'NI';
+               end if;
+            end if;
+        end if;
+
+        -- P
+        if v_el_p is not null then
+            if (v_p_min is not null) and (v_p_max is not null) then
+                if v_el_p  between v_p_min and v_p_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_p_min is null) and (v_p_max is not null) then
+                    if v_el_p > v_p_max then
+                        f_element := false;
+                    end if;
+            elsif (v_p_min is not null) and (v_p_max is null) then
+                    if v_el_p < v_p_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+           --v_element :=v_element||';'||'P';
+               --return v_element;
+
+              if v_element is null then
+                  v_element:=v_element||'P';
+               else
+                  v_element:=v_element||';'||'P';
+               end if;
+            end if;
+        end if;
+
+        -- P2O5
+        if v_el_p2o5 is not null then
+            if (v_p2o5_min is not null) and (v_p2o5_max is not null) then
+                if v_el_p2o5 between v_p2o5_min and v_p2o5_max then
+                   f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_p2o5_min is null) and (v_p2o5_max is not null) then
+                    if v_el_p2o5 > v_p2o5_max then
+                        f_element := false;
+                    end if;
+            elsif (v_p2o5_min is not null) and (v_p2o5_max is null) then
+                    if v_el_p2o5 < v_p2o5_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+           -- v_element :=v_element||';'||'P2O5';
+              -- return ('P2O5');
+
+                      if v_element is null then
+                  v_element:=v_element||'P2O5';
+               else
+                  v_element:=v_element||';'||'P2O5';
+               end if;
+            end if;
+        end if;
+
+        -- PB
+        if v_el_pb is not null then
+            if (v_pb_min is not null) and (v_pb_max is not null) then
+                if v_el_pb  between v_pb_min and v_pb_max then
+                   f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_pb_min is null) and (v_pb_max is not null) then
+                    if v_el_pb > v_pb_max then
+                        f_element := false;
+                    end if;
+            elsif (v_pb_min is not null) and (v_pb_max is null) then
+                    if v_el_pb < v_pb_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+           -- v_element :=v_element||';'||'PB';
+             --  return ('PB');
+
+
+                      if v_element is null then
+                  v_element:=v_element||'PB';
+               else
+                  v_element:=v_element||';'||'PB';
+               end if;
+            end if;
+        end if;
+
+        -- S
+        if v_el_s is not null then
+            if (v_s_min is not null) and (v_s_max is not null) then
+                if v_el_s between v_s_min and v_s_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_s_min is null) and (v_s_max is not null) then
+                    if v_el_s > v_s_max then
+                        f_element := false;
+                    end if;
+            elsif (v_s_min is not null) and (v_s_max is null) then
+                    if v_el_s < v_s_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+           -- v_element :=v_element||';'||'S';
+             --  return ('S');
+
+
+                      if v_element is null then
+                  v_element:=v_element||'S';
+               else
+                  v_element:=v_element||';'||'S';
+               end if;
+            end if;
+        end if;
+
+        -- SE
+        if v_el_se is not null then
+            if (v_se_min is not null) and (v_se_max is not null) then
+                if v_el_se between v_se_min and v_se_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_se_min is null) and (v_se_max is not null) then
+                    if v_el_se > v_se_max then
+                        f_element := false;
+                    end if;
+            elsif (v_se_min is not null) and (v_se_max is null) then
+                    if v_el_se < v_se_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+           -- v_element :=v_element||';'||'SE';
+               --return ('S');
+
+                      if v_element is null then
+                  v_element:=v_element||'SE';
+               else
+                  v_element:=v_element||';'||'SE';
+               end if;
+            end if;
+        end if;
+
+        -- SI
+        if v_el_si is not null then
+            if (v_si_min is not null) and (v_si_max is not null) then
+                if v_el_si  between v_si_min and v_si_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_si_min is null) and (v_si_max is not null) then
+                    if v_el_si > v_si_max then
+                        f_element := false;
+                    end if;
+            elsif (v_si_min is not null) and (v_si_max is null) then
+                    if v_el_si < v_si_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+          --  v_element :=v_element||';'||'SI';
+              -- return ('SI');
+
+             if v_element is null then
+                  v_element:=v_element||'SI';
+               else
+                  v_element:=v_element||';'||'SI';
+               end if;
+            end if;
+        end if;
+
+        -- SIO2
+        if v_el_sio2 is not null then
+            if (v_sio2_min is not null) and (v_sio2_max is not null) then
+                if v_el_sio2  between v_sio2_min and v_sio2_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_sio2_min is null) and (v_sio2_max is not null) then
+                    if v_el_sio2 > v_sio2_max then
+                        f_element := false;
+                    end if;
+            elsif (v_sio2_min is not null) and (v_sio2_max is null) then
+                    if v_el_sio2 < v_sio2_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+           -- v_element :=v_element||';'||'SI02';
+              -- return ('SIO2');
+
+               if v_element is null then
+                  v_element:=v_element||'SI02';
+               else
+                  v_element:=v_element||';'||'SI02';
+               end if;
+            end if;
+        end if;
+
+        -- SN
+        if v_el_sn is not null then
+            if (v_sn_min is not null) and (v_sn_max is not null) then
+                if v_el_sn  between v_sn_min and v_sn_max then
+                   f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_sn_min is null) and (v_sn_max is not null) then
+                    if v_el_sn > v_sn_max then
+                        f_element := false;
+                    end if;
+            elsif (v_sn_min is not null) and (v_sn_max is null) then
+                    if v_el_sn < v_sn_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+          --  v_element :=v_element||';'||'SN';
+              -- return ('SN');
+
+               if v_element is null then
+                  v_element:=v_element||'SN';
+               else
+                  v_element:=v_element||';'||'SN';
+               end if;
+            end if;
+        end if;
+
+        -- TE
+        if v_el_te is not null then
+            if (v_te_min is not null) and (v_te_max is not null) then
+                if v_el_te  between v_te_min and v_te_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_te_min is null) and (v_te_max is not null) then
+                    if v_el_te > v_te_max then
+                        f_element := false;
+                    end if;
+            elsif (v_te_min is not null) and (v_te_max is null) then
+                    if v_el_te < v_te_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+            --v_element :=v_element||';'||'TE';
+             --  return ('TE');
+
+              if v_element is null then
+                  v_element:=v_element||'TE';
+               else
+                  v_element:=v_element||';'||'TE';
+               end if;
+            end if;
+        end if;
+
+        -- TI
+        if v_el_ti is not null then
+            if (v_ti_min is not null) and (v_ti_max is not null) then
+                if v_el_ti  between v_ti_min and v_ti_max then
+                  f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_ti_min is null) and (v_ti_max is not null) then
+                    if v_el_ti > v_ti_max then
+                        f_element := false;
+                    end if;
+            elsif (v_ti_min is not null) and (v_ti_max is null) then
+                    if v_el_ti < v_ti_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+           -- v_element :=v_element||';'||'TI';
+              -- return ('TI');
+
+              if v_element is null then
+                  v_element:=v_element||'TI';
+               else
+                  v_element:=v_element||';'||'TI';
+               end if;
+            end if;
+        end if;
+
+        -- TIO2
+        if v_el_tio2 is not null then
+            if (v_tio2_min is not null) and (v_tio2_max is not null) then
+                if v_el_tio2  between v_tio2_min and v_tio2_max then
+                   f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_tio2_min is null) and (v_tio2_max is not null) then
+                    if v_el_tio2 > v_tio2_max then
+                        f_element := false;
+                    end if;
+            elsif (v_tio2_min is not null) and (v_tio2_max is null) then
+                    if v_el_tio2 < v_tio2_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+         --   v_element :=v_element||';'||'TIO2';
+              -- return ('TIO2');
+
+              if v_element is null then
+                  v_element:=v_element||'TIO2';
+               else
+                  v_element:=v_element||';'||'TIO2';
+               end if;
+            end if;
+        end if;
+
+        -- V
+        if v_el_v is not null then
+            if (v_v_min is not null) and (v_v_max is not null) then
+                if v_el_v  between v_v_min and v_v_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_v_min is null) and (v_v_max is not null) then
+                    if v_el_v > v_v_max then
+                        f_element := false;
+                    end if;
+            elsif (v_v_min is not null) and (v_v_max is null) then
+                    if v_el_v < v_v_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+           --  v_element :=v_element||';'||'V';
+             --  return ('V');
+
+              if v_element is null then
+                  v_element:=v_element||'V';
+               else
+                  v_element:=v_element||';'||'V';
+               end if;
+            end if;
+        end if;
+
+        -- V2O5
+        if v_el_v2o5 is not null then
+            if (v_v2o5_min is not null) and (v_v2o5_max is not null) then
+                if v_el_v2o5  between v_v2o5_min and v_v2o5_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_v2o5_min is null) and (v_v2o5_max is not null) then
+                    if v_el_v2o5 > v_v2o5_max then
+                        f_element := false;
+                    end if;
+            elsif (v_v2o5_min is not null) and (v_v2o5_max is null) then
+                    if v_el_v2o5 < v_v2o5_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+            -- v_element :=v_element||';'||'V2O5';
+               --return ('V2O5');
+
+               if v_element is null then
+                  v_element:=v_element||'V2O5';
+               else
+                  v_element:=v_element||';'||'V2O5';
+               end if;
+            end if;
+        end if;
+
+        -- ZN
+        if v_el_zn is not null then
+            if (v_zn_min is not null) and (v_zn_max is not null) then
+                if v_el_zn  between v_zn_min and v_zn_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_zn_min is null) and (v_zn_max is not null) then
+                    if v_el_zn > v_zn_max then
+                        f_element := false;
+                    end if;
+            elsif (v_zn_min is not null) and (v_zn_max is null) then
+                    if v_el_zn < v_zn_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+           --  v_element :=v_element||';'||'ZN';
+           --   return ('ZN');
+            if v_element is null then
+                  v_element:=v_element||'ZN';
+               else
+                  v_element:=v_element||';'||'ZN';
+               end if;
+            end if;
+        end if;
+
+        -- ZR
+          if v_el_zr is not null then
+            if (v_zr_min is not null) and (v_zr_max is not null) then
+                if v_el_zr  between v_zr_min and v_zr_max then
+                    f_element := true;
+                else
+                    f_element := false;
+                end if;
+            elsif (v_zr_min is null) and (v_zr_max is not null) then
+                    if v_el_zr > v_zr_max then
+                        f_element := false;
+                    end if;
+            elsif (v_zr_min is not null) and (v_zr_max is null) then
+                    if v_el_zr < v_zr_min then
+                        f_element := false;
+                    end if;
+            end if;
+
+            if f_element = false then
+           --   v_element :=v_element||';'||'ZR';
+             -- return ('ZR');
+
+              if v_element is null then
+                  v_element:=v_element||'ZR';
+               else
+                  v_element:=v_element||';'||'ZR';
+               end if;
+            end if;
+        end if;
+    end if;
+
+ return v_element;
+
+exception
+   when no_data_found then
+    return(null);
+   when others then
+      return null;
+
+end is_chem_result_in_range;
+
+
+-- ===========================================================================
+--
+-- FUNCTION:   ysminval_direccionT
+--
+-- DESCRIPTION: ysminval_direccionT
+--
+-- ===========================================================================
+FUNCTION ysminval_direccionT(
+  pi_POID POCHAR.POID%TYPE
+ ) RETURN NUMBER
+IS
+vST VARCHAR2(10);
+vYSMINVAL NUMBER;
+vCHARNAME VARCHAR2(15);
+
+BEGIN
+
+   SELECT SUBSTR(CHARNAME, LENGTH(CHARNAME)) INTO vST FROM POCHAR
+   WHERE POID = pi_POID
+   AND CHARNAME LIKE 'CP_TENSILETESTSAMPLEDIRCD_%'
+   AND CVALUE = 'T';
+
+   vCHARNAME := 'CP_YSMINVAL_'|| vST;
+
+    SELECT NVALUE INTO vYSMINVAL FROM POCHAR WHERE
+    POID = pi_POID
+    AND CHARNAME = vCHARNAME;
+
+    RETURN vYSMINVAL;
+
+ EXCEPTION
+     WHEN NO_DATA_FOUND THEN
+       RETURN NULL;
+     WHEN OTHERS THEN
+        RETURN NULL;
+END ysminval_direccionT;
+
+-- ===========================================================================
+--
+-- FUNCTION:   ysmaxval_direccionT
+--
+-- DESCRIPTION: ysmaxval_direccionT
+--
+-- ===========================================================================
+FUNCTION ysmaxval_direccionT(
+  pi_POID POCHAR.POID%TYPE
+ ) RETURN NUMBER
+IS
+vST VARCHAR2(10);
+vYSMAXVAL NUMBER;
+vCHARNAME VARCHAR2(15);
+
+BEGIN
+
+   SELECT SUBSTR(CHARNAME, LENGTH(CHARNAME)) INTO vST FROM POCHAR
+   WHERE POID = pi_POID
+   AND CHARNAME LIKE 'CP_TENSILETESTSAMPLEDIRCD_%'
+   AND CVALUE = 'T';
+
+   vCHARNAME := 'CP_YSMAXVAL_'|| vST;
+
+    SELECT NVALUE INTO vYSMAXVAL FROM POCHAR WHERE
+    POID = pi_POID
+    AND CHARNAME = vCHARNAME;
+
+    RETURN vYSMAXVAL;
+
+ EXCEPTION
+     WHEN NO_DATA_FOUND THEN
+       RETURN NULL;
+     WHEN OTHERS THEN
+        RETURN NULL;
+END ysmaxval_direccionT;
+
+-- ===========================================================================
+--
+-- FUNCTION:   ysminval_direccionL
+--
+-- DESCRIPTION: ysminval_direccionL
+--
+-- ===========================================================================
+FUNCTION ysminval_direccionL(
+  pi_POID POCHAR.POID%TYPE
+ ) RETURN NUMBER
+IS
+vST VARCHAR2(10);
+vYSMINVAL NUMBER;
+vCHARNAME VARCHAR2(15);
+
+BEGIN
+
+   SELECT SUBSTR(CHARNAME, LENGTH(CHARNAME)) INTO vST FROM POCHAR
+   WHERE POID = pi_POID
+   AND CHARNAME LIKE 'CP_TENSILETESTSAMPLEDIRCD_%'
+   AND CVALUE = 'L';
+
+   vCHARNAME := 'CP_YSMINVAL_'|| vST;
+
+    SELECT NVALUE INTO vYSMINVAL FROM POCHAR WHERE
+    POID = pi_POID
+    AND CHARNAME = vCHARNAME;
+
+    RETURN vYSMINVAL;
+
+ EXCEPTION
+     WHEN NO_DATA_FOUND THEN
+       RETURN NULL;
+     WHEN OTHERS THEN
+        RETURN NULL;
+END ysminval_direccionL;
+
+-- ===========================================================================
+--
+-- FUNCTION:   ysmaxval_direccionL
+--
+-- DESCRIPTION: ysmaxval_direccionL
+--
+-- ===========================================================================
+FUNCTION ysmaxval_direccionL(
+  pi_POID POCHAR.POID%TYPE
+ ) RETURN NUMBER
+IS
+vST VARCHAR2(10);
+vYSMAXVAL NUMBER;
+vCHARNAME VARCHAR2(15);
+
+BEGIN
+
+   SELECT SUBSTR(CHARNAME, LENGTH(CHARNAME)) INTO vST FROM POCHAR
+   WHERE POID = pi_POID
+   AND CHARNAME LIKE 'CP_TENSILETESTSAMPLEDIRCD_%'
+   AND CVALUE = 'L';
+
+   vCHARNAME := 'CP_YSMAXVAL_'|| vST;
+
+    SELECT NVALUE INTO vYSMAXVAL FROM POCHAR WHERE
+    POID = pi_POID
+    AND CHARNAME = vCHARNAME;
+
+    RETURN vYSMAXVAL;
+
+ EXCEPTION
+     WHEN NO_DATA_FOUND THEN
+       RETURN NULL;
+     WHEN OTHERS THEN
+        RETURN NULL;
+END ysmaxval_direccionL;
+
+-- ===========================================================================
+--
+-- FUNCTION:   utsminval_direccionT
+--
+-- DESCRIPTION: utsminval_direccionT
+--
+-- ===========================================================================
+FUNCTION utsminval_direccionT(
+  pi_POID POCHAR.POID%TYPE
+ ) RETURN NUMBER
+IS
+vST VARCHAR2(10);
+vUTSMINVAL NUMBER;
+vCHARNAME VARCHAR2(15);
+
+BEGIN
+
+   SELECT SUBSTR(CHARNAME, LENGTH(CHARNAME)) INTO vST FROM POCHAR
+   WHERE POID = pi_POID
+   AND CHARNAME LIKE 'CP_TENSILETESTSAMPLEDIRCD_%'
+   AND CVALUE = 'T';
+
+   vCHARNAME := 'CP_UTSMINVAL_'|| vST;
+
+    SELECT NVALUE INTO vUTSMINVAL FROM POCHAR WHERE
+    POID = pi_POID
+    AND CHARNAME = vCHARNAME;
+
+    RETURN vUTSMINVAL;
+
+ EXCEPTION
+     WHEN NO_DATA_FOUND THEN
+       RETURN NULL;
+     WHEN OTHERS THEN
+        RETURN NULL;
+END utsminval_direccionT;
+
+-- ===========================================================================
+--
+-- FUNCTION:   utsmaxval_direccionT
+--
+-- DESCRIPTION: utsmaxval_direccionT
+--
+-- ===========================================================================
+FUNCTION utsmaxval_direccionT(
+  pi_POID POCHAR.POID%TYPE
+ ) RETURN NUMBER
+IS
+vST VARCHAR2(10);
+vUTSMAXVAL NUMBER;
+vCHARNAME VARCHAR2(15);
+
+BEGIN
+
+   SELECT SUBSTR(CHARNAME, LENGTH(CHARNAME)) INTO vST FROM POCHAR
+   WHERE POID = pi_POID
+   AND CHARNAME LIKE 'CP_TENSILETESTSAMPLEDIRCD_%'
+   AND CVALUE = 'T';
+
+   vCHARNAME := 'CP_UTSMAXVAL_'|| vST;
+
+    SELECT NVALUE INTO vUTSMAXVAL FROM POCHAR WHERE
+    POID = pi_POID
+    AND CHARNAME = vCHARNAME;
+
+    RETURN vUTSMAXVAL;
+
+ EXCEPTION
+     WHEN NO_DATA_FOUND THEN
+       RETURN NULL;
+     WHEN OTHERS THEN
+        RETURN NULL;
+END utsmaxval_direccionT;
+
+-- ===========================================================================
+--
+-- FUNCTION:   utsminval_direccionL
+--
+-- DESCRIPTION: utsminval_direccionL
+--
+-- ===========================================================================
+FUNCTION utsminval_direccionL(
+  pi_POID POCHAR.POID%TYPE
+ ) RETURN NUMBER
+IS
+vST VARCHAR2(10);
+vUTSMINVAL NUMBER;
+vCHARNAME VARCHAR2(15);
+
+BEGIN
+
+   SELECT SUBSTR(CHARNAME, LENGTH(CHARNAME)) INTO vST FROM POCHAR
+   WHERE POID = pi_POID
+   AND CHARNAME LIKE 'CP_TENSILETESTSAMPLEDIRCD_%'
+   AND CVALUE = 'L';
+
+   vCHARNAME := 'CP_UTSMINVAL_'|| vST;
+
+    SELECT NVALUE INTO vUTSMINVAL FROM POCHAR WHERE
+    POID = pi_POID
+    AND CHARNAME = vCHARNAME;
+
+    RETURN vUTSMINVAL;
+
+ EXCEPTION
+     WHEN NO_DATA_FOUND THEN
+       RETURN NULL;
+     WHEN OTHERS THEN
+        RETURN NULL;
+END utsminval_direccionL;
+
+-- ===========================================================================
+--
+-- FUNCTION:   utsmaxval_direccionL
+--
+-- DESCRIPTION: utsmaxval_direccionL
+--
+-- ===========================================================================
+FUNCTION utsmaxval_direccionL(
+  pi_POID POCHAR.POID%TYPE
+ ) RETURN NUMBER
+IS
+vST VARCHAR2(10);
+vUTSMAXVAL NUMBER;
+vCHARNAME VARCHAR2(15);
+
+BEGIN
+
+   SELECT SUBSTR(CHARNAME, LENGTH(CHARNAME)) INTO vST FROM POCHAR
+   WHERE POID = pi_POID
+   AND CHARNAME LIKE 'CP_TENSILETESTSAMPLEDIRCD_%'
+   AND CVALUE = 'L';
+
+   vCHARNAME := 'CP_UTSMAXVAL_'|| vST;
+
+    SELECT NVALUE INTO vUTSMAXVAL FROM POCHAR WHERE
+    POID = pi_POID
+    AND CHARNAME = vCHARNAME;
+
+    RETURN vUTSMAXVAL;
+
+ EXCEPTION
+     WHEN NO_DATA_FOUND THEN
+       RETURN NULL;
+     WHEN OTHERS THEN
+        RETURN NULL;
+END utsmaxval_direccionL;
+
+-- ===========================================================================
+--
+-- FUNCTION:   elgminval_direccionT
+--
+-- DESCRIPTION: elgminval_direccionT
+--
+-- ===========================================================================
+FUNCTION elgminval_direccionT(
+  pi_POID POCHAR.POID%TYPE
+ ) RETURN NUMBER
+IS
+vST VARCHAR2(10);
+vELGMINVAL NUMBER;
+vCHARNAME VARCHAR2(15);
+
+BEGIN
+
+   SELECT SUBSTR(CHARNAME, LENGTH(CHARNAME)) INTO vST FROM POCHAR
+   WHERE POID = pi_POID
+   AND CHARNAME LIKE 'CP_TENSILETESTSAMPLEDIRCD_%'
+   AND CVALUE = 'T';
+
+   vCHARNAME := 'CP_ELGMINVAL_'|| vST;
+
+    SELECT NVALUE INTO vELGMINVAL FROM POCHAR WHERE
+    POID = pi_POID
+    AND CHARNAME = vCHARNAME;
+
+    RETURN vELGMINVAL;
+
+ EXCEPTION
+     WHEN NO_DATA_FOUND THEN
+       RETURN NULL;
+     WHEN OTHERS THEN
+        RETURN NULL;
+END elgminval_direccionT;
+
+-- ===========================================================================
+--
+-- FUNCTION:   elgmaxval_direccionT
+--
+-- DESCRIPTION: elgmaxval_direccionT
+--
+-- ===========================================================================
+FUNCTION elgmaxval_direccionT(
+  pi_POID POCHAR.POID%TYPE
+ ) RETURN NUMBER
+IS
+vST VARCHAR2(10);
+vELGMAXVAL NUMBER;
+vCHARNAME VARCHAR2(15);
+
+BEGIN
+
+   SELECT SUBSTR(CHARNAME, LENGTH(CHARNAME)) INTO vST FROM POCHAR
+   WHERE POID = pi_POID
+   AND CHARNAME LIKE 'CP_TENSILETESTSAMPLEDIRCD_%'
+   AND CVALUE = 'T';
+
+   vCHARNAME := 'CP_ELGMAXVAL_'|| vST;
+
+    SELECT NVALUE INTO vELGMAXVAL FROM POCHAR WHERE
+    POID = pi_POID
+    AND CHARNAME = vCHARNAME;
+
+    RETURN vELGMAXVAL;
+
+ EXCEPTION
+     WHEN NO_DATA_FOUND THEN
+       RETURN NULL;
+     WHEN OTHERS THEN
+        RETURN NULL;
+END elgmaxval_direccionT;
+
+-- ===========================================================================
+--
+-- FUNCTION:   elgminval_direccionL
+--
+-- DESCRIPTION: elgminval_direccionL
+--
+-- ===========================================================================
+FUNCTION elgminval_direccionL(
+  pi_POID POCHAR.POID%TYPE
+ ) RETURN NUMBER
+IS
+vST VARCHAR2(10);
+vELGMINVAL NUMBER;
+vCHARNAME VARCHAR2(15);
+
+BEGIN
+
+   SELECT SUBSTR(CHARNAME, LENGTH(CHARNAME)) INTO vST FROM POCHAR
+   WHERE POID = pi_POID
+   AND CHARNAME LIKE 'CP_TENSILETESTSAMPLEDIRCD_%'
+   AND CVALUE = 'L';
+
+   vCHARNAME := 'CP_ELGMINVAL_'|| vST;
+
+    SELECT NVALUE INTO vELGMINVAL FROM POCHAR WHERE
+    POID = pi_POID
+    AND CHARNAME = vCHARNAME;
+
+    RETURN vELGMINVAL;
+
+ EXCEPTION
+     WHEN NO_DATA_FOUND THEN
+       RETURN NULL;
+     WHEN OTHERS THEN
+        RETURN NULL;
+END elgminval_direccionL;
+
+-- ===========================================================================
+--
+-- FUNCTION:   elgmaxval_direccionL
+--
+-- DESCRIPTION: elgmaxval_direccionL
+--
+-- ===========================================================================
+FUNCTION elgmaxval_direccionL(
+  pi_POID POCHAR.POID%TYPE
+ ) RETURN NUMBER
+IS
+vST VARCHAR2(10);
+vELGMAXVAL NUMBER;
+vCHARNAME VARCHAR2(15);
+
+BEGIN
+
+   SELECT SUBSTR(CHARNAME, LENGTH(CHARNAME)) INTO vST FROM POCHAR
+   WHERE POID = pi_POID
+   AND CHARNAME LIKE 'CP_TENSILETESTSAMPLEDIRCD_%'
+   AND CVALUE = 'L';
+
+   vCHARNAME := 'CP_ELGMAXVAL_'|| vST;
+
+    SELECT NVALUE INTO vELGMAXVAL FROM POCHAR WHERE
+    POID = pi_POID
+    AND CHARNAME = vCHARNAME;
+
+    RETURN vELGMAXVAL;
+
+ EXCEPTION
+     WHEN NO_DATA_FOUND THEN
+       RETURN NULL;
+     WHEN OTHERS THEN
+        RETURN NULL;
+END elgmaxval_direccionL;
+
+-- ===========================================================================
+--
+-- FUNCTION:   manualdefSettle
+--
+-- DESCRIPTION: manualdefSettle
+--
+-- ===========================================================================
+FUNCTION manualdefSettle(
+  pi_Me_Id IN MAT.Me_Id%TYPE,
+  pi_Defect IN MATFEHLER.FEHLERTYP%TYPE
+ ) RETURN VARCHAR2
+IS
+vST VARCHAR2(10);
+vAPA VARCHAR2(30);
+vFlag NUMBER;
+
+BEGIN
+
+   -- select XAPADATE into vAPA from mat where ME_ID =pi_Me_Id;
+
+   -- IF vapa is null then
+
+   select count(FEHLERTYP) into vFlag from MATFEHLER
+    where ME_ID =pi_Me_Id
+    AND FEHLERTYP = pi_Defect
+    AND FLAGISACTIVE ='Y';
+
+    IF vflag = 0 THEN
+
+        vST := 'N';
+         RETURN vST;
+     ELSE
+      vST := 'Y';
+       RETURN vST;
+         END IF;
+        RETURN vST;
+
+
+ EXCEPTION
+     when no_data_found THEN
+       vST := 'N';
+       RETURN vST;
+ END manualdefSettle;
+
+
+--============================================================================================
+--
+-- FUNCTION:   XCOMMERCIALWEIGHT_RANGE
+--
+-- DESCRIPTION: XCOMMERCIALWEIGHT_RANGE
+--
+-- ===========================================================================================
+FUNCTION XCOMMERCIALWEIGHT_RANGE (v_ME_ID IN MAT.ME_ID%TYPE) RETURN VARCHAR2 IS
+
+    v_POID                 POCHAR.POID%TYPE;  -- local variable to store POID corresponding to the concerned ME_ID
+    v_XCOMMERCIALWEIGHT    MAT.XCOMMERCIALWEIGHT%TYPE;  -- local variable to store XCOMMERCIALWEIGHT corresponding to the concerned ME_ID
+    v_CP_MINNETWVAL        VARCHAR2(40);  -- local variable to store CP_MINNETWVAL corresponding to the concerned POID
+    v_CP_MAXNETWVAL        VARCHAR2(40);   -- local variable to store CP_MINNETWVAL corresponding to the concerned POID
+    f_XCOMMERCIALWEIGHT_2  BOOLEAN := FALSE;
+    f_XCOMMERCIALWEIGHT_3  BOOLEAN := FALSE;
+    f_XCOMMERCIALWEIGHT_2_AND_3  BOOLEAN := FALSE;
+    v_XCOMMERCIALWEIGHT_2_AND_3  VARCHAR2(1) := 'N';
+
+BEGIN
+
+    BEGIN
+        SELECT FA_NR INTO v_POID
+        FROM MAT
+            WHERE ME_ID = v_ME_ID
+           AND ROWNUM = 1;
+      EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+           v_POID := NULL;
+    END;
+
+    BEGIN
+       SELECT XCOMMERCIALWEIGHT INTO v_XCOMMERCIALWEIGHT
+       FROM MAT
+           WHERE ME_ID = v_ME_ID
+             AND ROWNUM = 1;
+        EXCEPTION
+           WHEN NO_DATA_FOUND THEN
+             v_XCOMMERCIALWEIGHT := NULL;
+    END;
+
+    BEGIN
+        SELECT NVALUE INTO v_CP_MINNETWVAL
+        FROM POCHAR
+          WHERE POID = v_POID
+          AND CHARNAME = 'CP_MINNETWVAL';
+      EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+           v_CP_MINNETWVAL := NULL;
+    END;
+
+    BEGIN
+        SELECT NVALUE INTO v_CP_MAXNETWVAL
+        FROM POCHAR
+            WHERE POID = v_POID
+            AND CHARNAME = 'CP_MAXNETWVAL';
+     EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+       v_CP_MAXNETWVAL := NULL;
+    END;
+
+
+    IF v_XCOMMERCIALWEIGHT IS NOT NULL THEN
+        IF (v_CP_MINNETWVAL IS NOT NULL) AND (v_CP_MAXNETWVAL IS NOT NULL) THEN
+            IF (v_XCOMMERCIALWEIGHT / 2) NOT BETWEEN v_CP_MINNETWVAL AND v_CP_MAXNETWVAL THEN
+                f_XCOMMERCIALWEIGHT_2 := TRUE;
+            END IF;
+        END IF;
+    END IF;
+
+    IF v_XCOMMERCIALWEIGHT IS NOT NULL THEN
+        IF (v_CP_MINNETWVAL IS NOT NULL) AND (v_CP_MAXNETWVAL IS NOT NULL) THEN
+            IF (v_XCOMMERCIALWEIGHT / 3) NOT BETWEEN v_CP_MINNETWVAL AND v_CP_MAXNETWVAL THEN
+                f_XCOMMERCIALWEIGHT_3 := TRUE;
+            END IF;
+        END IF;
+    END IF;
+
+    f_XCOMMERCIALWEIGHT_2_AND_3 := f_XCOMMERCIALWEIGHT_2 AND f_XCOMMERCIALWEIGHT_3;
+
+    IF f_XCOMMERCIALWEIGHT_2_AND_3 = TRUE THEN
+        v_XCOMMERCIALWEIGHT_2_AND_3 := 'Y';
+    ELSE
+        v_XCOMMERCIALWEIGHT_2_AND_3 := 'N';
+    END IF;
+
+    RETURN v_XCOMMERCIALWEIGHT_2_AND_3;
+
+EXCEPTION
+   WHEN OTHERS THEN
+      RETURN NULL;
+
+END XCOMMERCIALWEIGHT_RANGE;
+
+--============================================================================================
+--
+-- FUNCTION:   CheckMezcla
+--
+-- DESCRIPTION: CheckMezcla
+--
+-- ===========================================================================================
+FUNCTION CheckMezcla(
+  pi_Me_Id IN MAT.Me_Id%TYPE
+ ) RETURN NUMBER
+IS
+vST NUMBER;
+BEGIN
+  SELECT COUNT('1') into vST
+    FROM PGRCHAR
+    WHERE (PGID||ORDNO||ORDNOSUB) = (select PG_ID||LFD_ZEILE||LFD_ZEILE_SUB
+                                             from pgza
+                                             where sys_kz = 'A' and P_STATUS ='E'
+                                               and me_id = pi_Me_Id)
+    AND CHARNAME LIKE 'MIXED_COIL%';
+
+   IF vST = 1
+    THEN
+      vST:= 1;
+    ELSE
+    vST:=0;
+     END IF;
+    RETURN vST;
+    EXCEPTION
+ WHEN OTHERS THEN
+            vST := 0;
+       RETURN vST;
+ END CheckMezcla;
+
+--============================================================================================
+--
+-- FUNCTION:   checkPklSchedule
+--
+-- DESCRIPTION: checkPklSchedule
+--
+-- ===========================================================================================
+ FUNCTION checkPklSchedule (
+  pi_Me_Id IN MAT.Me_Id%TYPE
+ ) RETURN VARCHAR2
+IS
+vST VARCHAR2(20);
+
+BEGIN
+SELECT PG_ID INTO vST FROM PGZ
+WHERE ANLAGE = 'SE-CR-PCL1'
+AND SYS_KZ = 'A' AND ME_ID =pi_Me_Id;
+
+   IF vST is not null
+    THEN
+      vST:='Y';
+    ELSE
+    vST:='N';
+     END IF;
+    RETURN vST;
+ EXCEPTION when no_data_found
+  THEN
+  vST := 'N';
+  RETURN vST;
+END checkPklSchedule;
+-- ==========================================================================================
+
+-- ==========================================================================
+--
+-- FUNCTION:     YS_TENSILE
+--
+-- DESCRIPTION:   YS_TENSILE
+--
+-- =========================================================================
+FUNCTION YS_TENSILE(
+  pi_POID POCHAR.POID%TYPE,
+  pi_ME_ID MAT.ME_ID%TYPE
+ ) RETURN NUMBER
+IS
+vST VARCHAR2(10);
+vYSTENSILEVAL VARCHAR2(2);
+vCHARNAME VARCHAR2(20);
+vL2_REH NUMBER;
+vL2_RP02 NUMBER;
+vL2_RP05 NUMBER;
+vL2_REL NUMBER;
+
+BEGIN
+
+   SELECT SUBSTR(CHARNAME, LENGTH(CHARNAME)) INTO vST FROM POCHAR
+   WHERE POID = pi_POID
+   AND CHARNAME LIKE 'CP_TENSILETESTSAMPLEDIRCD_%'
+   AND CVALUE IN (SELECT SAMP_DIRECTION from XQD_MECH_TENSILE_VD where ME_ID =pi_ME_ID);
+
+   vCHARNAME := 'CP_YSMEASTCOND_'|| vST;
+
+    SELECT CVALUE INTO vYSTENSILEVAL FROM POCHAR WHERE
+    POID = pi_POID
+    AND CHARNAME = vCHARNAME;
+
+ IF (vYSTENSILEVAL= 'H')
+      THEN
+      SELECT NVL(L2_REH,L2_RP02) INTO vL2_REH from XQD_MECH_TENSILE_VD where ME_ID =pi_ME_ID;
+      RETURN vL2_REH;
+    ELSIF (vYSTENSILEVAL = '2')
+      THEN
+      SELECT NVL(L2_RP02,0) INTO vL2_RP02 from XQD_MECH_TENSILE_VD where ME_ID =pi_ME_ID;
+      RETURN vL2_RP02;
+    ELSIF (vYSTENSILEVAL = '5')
+      THEN
+      SELECT NVL(vL2_RP05,L2_RP02) INTO vL2_RP05 from XQD_MECH_TENSILE_VD where ME_ID =pi_ME_ID;
+      RETURN vL2_RP05;
+   ELSIF (vYSTENSILEVAL = 'L')
+      THEN
+      SELECT NVL(L2_REL,L2_RP02) INTO vL2_REL from XQD_MECH_TENSILE_VD where ME_ID =pi_ME_ID;
+      RETURN vL2_REL;
+  ELSE
+     RETURN 0;
+ END IF;
+  EXCEPTION
+     WHEN NO_DATA_FOUND THEN
+       RETURN 0;
+     WHEN OTHERS THEN
+        RETURN 0;
+END YS_TENSILE;
+
+-- =========================================================================
+--
+-- FUNCTION:    getPlanCoilPosOnHeat
+--
+-- DESCRIPTION: gets LFD_ZEILE_SUB from mat
+--
+--
+-- HISTORY:     calvarez 2025-03-28 created
+--
+--
+-- ===========================================================================
+FUNCTION getPlanCoilPosOnHeat(
+  pi_ME_ID MAT.ME_ID%TYPE
+ ) RETURN PGZ.LFD_ZEILE_SUB%TYPE
+ IS
+vPos    PGZ.LFD_ZEILE_SUB%TYPE;
+ BEGIN
+
+  SELECT MAX (PGZA.LFD_ZEILE_SUB) INTO vPos
+  FROM PGZ, PGZA
+  WHERE PGZ.PG_ID = PGZA.PG_ID
+  AND PGZ.LFD_ZEILE = PGZA.LFD_ZEILE
+  AND PGZ.LFD_ZEILE_SUB = PGZA.LFD_ZEILE_SUB
+  AND PGZA.ME_ID = pi_ME_ID
+  AND PGZ.ANLAGE = entAnlagePrx.LINE_SE_HR_HRM1;
+
+  RETURN vPos;
+
+ END getPlanCoilPosOnHeat;
+
+
+ -- =========================================================================
+--
+-- FUNCTION:    getSecondSampPos
+--
+-- DESCRIPTION: gets Second Samp pos for TR.
+--              If null checks rest of TR for same heat and test, and returns it.
+--
+--
+-- HISTORY:     calvarez 2025-03-28 created
+--
+--
+-- ===========================================================================
+FUNCTION getSecondSampPos(
+  pi_ME_ID MAT.ME_ID%TYPE,
+  pi_TESTREQUIREMENTID   TESTREQUIREMENT.TESTREQUIREMENTID%TYPE
+ ) RETURN INSPECTIONPLANCH.TARGETVALUENUM%TYPE
+ IS
+  vPG         PGZA.PG_ID%TYPE;
+  vHeatPos    PGZA.LFD_ZEILE%TYPE;
+  vPos        INSPECTIONPLANCH.TARGETVALUENUM%TYPE;
+  vTestClass  QMOPERATION.TESTCLASS%TYPE;
+  vTReq_L     tabTestRequirement.typTabRow;
+ BEGIN
+
+  SELECT MAX (TARGETVALUENUM) INTO vPos
+  FROM INSPECTIONPLANCH
+  WHERE REFTYPE = 'TREQ-DETAILS'
+  AND REFKEY = pi_TESTREQUIREMENTID
+  AND INSPECPLNUSAGE = 'STD'
+  AND CHARACTERISTICNAME = 'SMP_POS2';
+
+  IF vPos IS NOT NULL THEN
+    RETURN vPos;
+  END IF;
+
+  SELECT MAX(PG.PG_ID) INTO vPG FROM PGZA , PG
+  WHERE PGZA.PG_ID = PG.PG_ID AND PG.ANLAGE = entAnlagePrx.LINE_SE_HR_HRM1 AND ME_ID = pi_ME_ID;
+
+  SELECT MAX(PGZA.LFD_ZEILE) INTO vHeatPos FROM PGZA , PG
+  WHERE PGZA.PG_ID = PG.PG_ID AND PG.ANLAGE = entAnlagePrx.LINE_SE_HR_HRM1 AND ME_ID = pi_ME_ID;
+
+  SELECT MAX(TESTCLASS) INTO vTestClass FROM QMOPERATION OP, TESTREQUIREMENT TR WHERE
+  OP.OPERATIONNUMBER = TR.QMOPERATION AND TR.TESTREQUIREMENTID = pi_TESTREQUIREMENTID;
+
+  FOR CR IN (SELECT * FROM PGZA WHERE PG_ID = vPG AND LFD_ZEILE = vHeatPos) LOOP
+
+    -- get test requirement for the production order
+    kmpQMPTLotHandlerPes.getPTLTestRequirements (
+      pi_FA_NR        => CR.FA_NR_TGT
+      ,pi_PlanTrigger => gloDefQM.TEST_PLANTRIGGER_SCHEDINPUT
+      ,pi_QPoStepId   => entFagPES.getAg_Id2Agtyp(CR.FA_NR_TGT,  entAgStammdatenPrx.POSTEPTYPE_HR)
+      ,pi_Agtyp       => entAgStammdatenPrx.POSTEPTYPE_HR
+      ,po_TReq_L      => vTReq_L
+    );
+
+    FOR vi IN 1..vTReq_L.COUNT LOOP
+
+      IF vTReq_L(vi).QMOPERATION LIKE vTestClass || '%' AND vTReq_L(vi).FREQCODE <> 'TONNAGE' THEN
+
+        SELECT MAX (TARGETVALUENUM) INTO vPos
+        FROM INSPECTIONPLANCH
+        WHERE REFTYPE = 'TREQ-DETAILS'
+        AND REFKEY = vTReq_L(vi).TESTREQUIREMENTID
+        AND INSPECPLNUSAGE = 'STD'
+        AND CHARACTERISTICNAME = 'SMP_POS2';
+
+        IF vPos IS NOT NULL THEN
+          RETURN vPos;
+        END IF;
+
+      END IF;
+    END LOOP;
+
+  END LOOP;
+  RETURN vPos;
+ END getSecondSampPos;
+
+ -- ===========================================================================
+--
+-- FUNCTION:   getFreqCodeTon4Heat
+--
+-- DESCRIPTION: Returns freqCode = 'TONNAGE' if any material in the heat of coil
+--              has TR freqCode = 'TONNAGE'. else TESTREQUIREMENT.FREQCODE
+--
+-- HISTORY:     sla 2025-04-28 created
+--
+-- ===========================================================================
+FUNCTION getFreqCodeTon4Heat (
+  pi_ME_ID                MAT.ME_ID%TYPE,
+  pi_TESTREQUIREMENTID    TESTREQUIREMENT.TESTREQUIREMENTID%TYPE
+) RETURN TESTREQUIREMENT.FREQCODE%TYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getFreqCodeTON4Heat';
+  vTestReq           TestRequirement%ROWTYPE;
+  vtPGZA             tabPGZA.typTabRow;
+  vPGZA              PGZA%ROWTYPE;
+  vTReq_L            tabTestRequirement.typTabRow;
+BEGIN
+
+  tabTestRequirement.sel(pi_TESTREQUIREMENTID, vTestReq);
+
+  IF NVL(vTestReq.FREQCODE, 'X') = 'TONNAGE' THEN
+    RETURN vTestReq.FREQCODE;
+  END IF;
+
+  SELECT PGZA.* INTO vPGZA FROM PGZA , PG
+  WHERE PGZA.PG_ID = PG.PG_ID AND PG.ANLAGE = entAnlagePrx.LINE_SE_HR_HRM1 AND PGZA.ME_ID = pi_ME_ID;
+
+  SELECT PGZA.* BULK COLLECT INTO vtPGZA
+  FROM PGZA
+  WHERE PG_ID = vPGZA.PG_ID
+  AND   LFD_ZEILE = vPGZA.LFD_ZEILE;
+
+  FOR vi IN 1..vtPGZA.COUNT LOOP
+    IF vtPGZA(vi).LFD_ZEILE_SUB <> vPGZA.LFD_ZEILE_SUB THEN
+      -- get test requirement for the production order
+      kmpQMPTLotHandlerPes.getPTLTestRequirements (
+        pi_FA_NR       => vtPGZA(vi).FA_NR_TGT
+       ,pi_PlanTrigger => gloDefQM.TEST_PLANTRIGGER_SCHEDINPUT
+       ,pi_QPoStepId   => entFagPES.getAg_Id2Agtyp(vtPGZA(vi).FA_NR_TGT,  entAgStammdatenPrx.POSTEPTYPE_HR)
+       ,pi_Agtyp       => entAgStammdatenPrx.POSTEPTYPE_HR
+       ,po_TReq_L      => vTReq_L
+      );
+
+      FOR vj IN 1..vTReq_L.COUNT LOOP
+	      IF vTReq_L(vj).QMOPERATION LIKE SUBSTR(vTestReq.QMOPERATION, 1, 3) || '%' AND  vTReq_L(vj).FREQCODE = 'TONNAGE' THEN
+          RETURN vTReq_L(vj).FREQCODE;
+        END IF;
+      END LOOP;
+    END IF;
+  END LOOP;
+  RETURN vTestReq.FREQCODE;
+EXCEPTION
+  WHEN NO_DATA_FOUND THEN
+    RETURN vTestReq.FREQCODE;
+
+END getFreqCodeTon4Heat;
+
+-- ===========================================================================
+--
+-- FUNCTION:   getWeightFreqTon4Heat
+--
+-- DESCRIPTION:
+--
+-- HISTORY:     sla 2025-04-28 created
+--
+-- ===========================================================================
+FUNCTION getWeightFreqTon4Heat (
+  pi_ME_ID                MAT.ME_ID%TYPE,
+  pi_TESTREQUIREMENTID    TESTREQUIREMENT.TESTREQUIREMENTID%TYPE
+) RETURN INSPECTIONPLANCH.TARGETVALUENUM%TYPE
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getFreqCodeTON4Heat';
+  vTestReq           TestRequirement%ROWTYPE;
+  vtPGZA            tabPGZA.typTabRow ;
+  vPGZA             PGZA%ROWTYPE ;
+  vTReq_L           tabTestRequirement.typTabRow;
+  vWeightMax        INSPECTIONPLANCH.TARGETVALUENUM%TYPE;
+BEGIN
+
+  tabTestRequirement.sel(pi_TESTREQUIREMENTID, vTestReq);
+
+  IF NVL(vTestReq.FREQCODE, 'X') = 'TONNAGE' THEN
+    SELECT TARGETVALUENUM INTO vWeightMax FROM INSPECTIONPLANCH
+           WHERE CHARACTERISTICNAME = 'SMP_WEIGHT_FREQ_TONNAGE'
+           AND REFKEY = vTestReq.TESTREQUIREMENTID;
+           RETURN vWeightMax;
+  END IF;
+
+  SELECT PGZA.* INTO vPGZA FROM PGZA , PG
+  WHERE PGZA.PG_ID = PG.PG_ID AND PG.ANLAGE = entAnlagePrx.LINE_SE_HR_HRM1 AND PGZA.ME_ID = pi_ME_ID;
+
+  SELECT PGZA.* BULK COLLECT INTO vtPGZA
+  FROM PGZA
+  WHERE PG_ID = vPGZA.PG_ID
+  AND   LFD_ZEILE = vPGZA.LFD_ZEILE;
+
+  FOR vi IN 1..vtPGZA.COUNT LOOP
+
+    IF vtPGZA(vi).LFD_ZEILE_SUB <> vPGZA.LFD_ZEILE_SUB THEN
+
+      -- get test requirement for the production order
+      kmpQMPTLotHandlerPes.getPTLTestRequirements (
+        pi_FA_NR       => vtPGZA(vi).FA_NR_TGT
+       ,pi_PlanTrigger => gloDefQM.TEST_PLANTRIGGER_SCHEDINPUT
+       ,pi_QPoStepId   => entFagPES.getAg_Id2Agtyp(vtPGZA(vi).FA_NR_TGT,  entAgStammdatenPrx.POSTEPTYPE_HR)
+       ,pi_Agtyp       => entAgStammdatenPrx.POSTEPTYPE_HR
+       ,po_TReq_L      => vTReq_L
+      );
+
+      FOR vj IN 1..vTReq_L.COUNT LOOP
+
+	      IF vTReq_L(vj).QMOPERATION LIKE SUBSTR(vTestReq.QMOPERATION, 1, 3) || '%' AND  vTReq_L(vj).FREQCODE = 'TONNAGE' THEN
+           SELECT TARGETVALUENUM INTO vWeightMax FROM INSPECTIONPLANCH
+           WHERE CHARACTERISTICNAME = 'SMP_WEIGHT_FREQ_TONNAGE'
+           AND REFKEY = vTReq_L(vj).TESTREQUIREMENTID;
+           RETURN vWeightMax;
+        END IF;
+      END LOOP;
+    END IF;
+  END LOOP;
+
+  SELECT TARGETVALUENUM INTO vWeightMax FROM INSPECTIONPLANCH
+  WHERE CHARACTERISTICNAME = 'SMP_WEIGHT_FREQ_TONNAGE'
+  AND REFKEY = vTestReq.TESTREQUIREMENTID;
+  RETURN vWeightMax;
+
+EXCEPTION
+  WHEN NO_DATA_FOUND THEN
+    SELECT TARGETVALUENUM INTO vWeightMax FROM INSPECTIONPLANCH
+    WHERE CHARACTERISTICNAME = 'SMP_WEIGHT_FREQ_TONNAGE'
+    AND REFKEY = vTestReq.TESTREQUIREMENTID;
+    RETURN vWeightMax;
+
+END getWeightFreqTon4Heat;
+
+
+END kmpRERulePrx;--

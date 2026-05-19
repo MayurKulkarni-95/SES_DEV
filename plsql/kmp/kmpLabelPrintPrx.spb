@@ -1,0 +1,128 @@
+create or replace PACKAGE BODY
+-- last update $Author: vishal.panwar $ $Date:: 2025-10-15 11:12:51 +0530 #$ $Revision: 29122 $
+kmpLabelPrintPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2024 PSI Metals
+--
+-- PACKAGE:     kmpLabelPrintPrx
+--
+-- DESCRIPTION: Sending of IPC message for interface PRINTER.
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+PACKNAME     CONSTANT gloLog.typLocation := 'kmpLabelPrintPrx.';
+
+-- local types
+-- ---------------
+
+-- local variables
+-- ---------------
+
+-- ===========================================================================
+--
+-- PROCEDURE:   getLabelFormat
+--
+-- DESCRIPTION: Return label format
+-- HISTORY:     vp   2025-09-15, Need to chage TP_XXX parameters for CP_XXX
+--
+-- ===========================================================================
+FUNCTION getLabelFormat(
+  pi_MAT IN        MAT%ROWTYPE
+) RETURN VARCHAR2
+IS
+LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getLabelFormat';
+  vLabelFormat     VARCHAR2(20);
+  vSafetyLogo      VARCHAR2(20);  --ZA_PRD_PRDSJTERG
+  vAmericanOrder   BOOLEAN;       --ZA_REF_UNTTLRDIM
+  vFau             FAU%ROWTYPE;
+BEGIN
+  gloLogPrj.TraceIn('ME_ID<'||pi_MAT.ME_ID||'>',LOCATION);
+
+  -- Consider original PO (Master POID if allocated to rework) for getting PO info
+  vFau := kmpFauPrx.getMasterPO(pi_MAT.FA_NR);
+  vSafetyLogo    := NVL(kmpCharAuxPrx.getPoCharCValue(vFau.FA_NR, 'CP_PRDSUBJECTTOREGU'),       --MESSE-811
+                        kmpCharAuxPrx.getPoCharCValue(vFau.FA_NR, 'TP_PRDSUBJECTTOREGU'));
+  vAmericanOrder := COALESCE(kmpCharAuxPrx.getPoCharCValue(vFau.FA_NR, 'CP_THKTOLUNIT'),         --MESSE-811
+                        kmpCharAuxPrx.getPoCharCValue(vFau.FA_NR, 'TP_THKTOLUNIT')) = 'INH';
+
+  IF pi_MAT.ERPMATERIALNR = gloDefPrx.HR_MATERIAL THEN
+    vLabelFormat := CASE WHEN vAmericanOrder THEN 'FORM2001'
+                         WHEN vSafetyLogo LIKE '%B' THEN 'FORM2000SR'
+                         WHEN vSafetyLogo LIKE '%T' THEN 'FORM2000SR'
+                         WHEN vSafetyLogo LIKE '%S' THEN 'FORM2000S'
+                         WHEN vSafetyLogo LIKE '%R' THEN 'FORM2000R'
+                         WHEN vSafetyLogo LIKE '%W' THEN 'FORM2000R'
+                                                    ELSE 'FORM2000'
+                    END;
+
+  ELSIF pi_MAT.ERPMATERIALNR = gloDefPrx.PICKLED_MATERIAL THEN
+     vLabelFormat := CASE WHEN vAmericanOrder THEN 'FORM2101'
+                         WHEN vSafetyLogo LIKE '%B' THEN 'FORM2100SR'
+                         WHEN vSafetyLogo LIKE '%T' THEN 'FORM2100SR'
+                         WHEN vSafetyLogo LIKE '%S' THEN 'FORM2100S'
+                         WHEN vSafetyLogo LIKE '%R' THEN 'FORM2100R'
+                         WHEN vSafetyLogo LIKE '%W' THEN 'FORM2100R'
+                         WHEN entMatPrx.isHireworkCoil(pi_mat) = 'Y' 
+                                THEN 'FORM2102' 
+                                ELSE 'FORM2100'
+                    END;
+  ELSE
+    gloErr4Glo.raiseInvalidParamValue(pi_WERT => pi_MAT.ERPMATERIALNR, pi_PARAMETERBEZ => 'ERPMATERIALNR');
+  END IF;
+
+  gloLogPrj.TraceOut('LabelFormat<'||vLabelFormat||'>',LOCATION);
+
+  RETURN vLabelFormat;
+
+END getLabelFormat;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   printMatLabel
+--
+-- DESCRIPTION: asynchronous call for creation of telegram LabelSnd.
+--
+-- HISTORY:     Generated on Sat Aug 24 10:13:17 BST 2024
+--
+-- ===========================================================================
+PROCEDURE printMatLabel(
+  pio_MatPrjRec      IN OUT  gloDefPrj.TypMatprjRec,
+  pio_EK             IN OUT  gloDefPrj.typEreigniskontextPrj,
+  pi_Printer         IN      VARCHAR2 := NULL,
+  pi_NumberOfLabels  IN      NUMBER := 1,
+  pi_External        IN      BOOLEAN := FALSE,
+  pi_SetPrintedDate  IN      BOOLEAN := TRUE,
+  pi_Queue           IN      VARCHAR2 := 'I748'
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'LabelSnd';
+  vMsgbuf gloIpcPRINTERPrx.typMesgBuf_GENTLG_PRINTER;
+
+  vMatPrjRec       gloDefPrj.TypMatprjRec;
+BEGIN
+
+  gloLogPrj.TraceIn ('ME_ID<'||pio_MatPrjRec.vMat.ME_ID||'>',LOCATION);
+
+  IF pi_SetPrintedDate THEN
+    entMatPrx.setLabelPrintedDate (
+      pio_MatPrjRec  => pio_MatPrjRec,
+      pio_EK         => pio_EK
+    );
+  END IF;
+
+  vMsgbuf.TlgId          := TlgPRINTERPrx.TLG_LabelSnd;
+  vMsgbuf.ME_ID          := pio_MatPrjRec.vMat.ME_ID;
+  vMsgbuf.Printer        := pi_Printer;
+  vMsgbuf.NumberOfLabels := pi_NumberOfLabels;
+  vMsgbuf.External       := pi_External;
+  vMsgbuf.Queue          := pi_Queue;
+  gloIpcPRINTERPrx.sendMesg_GENTLG_PRINTER(gloIpcPRINTERPrx.IPC_MESGCODE_GENTLG_PRINTER, vMsgbuf);
+
+  gloLogPrj.TraceOut ('',LOCATION);
+
+END printMatLabel;
+
+END kmpLabelPrintPrx;

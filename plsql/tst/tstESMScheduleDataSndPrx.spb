@@ -1,0 +1,79 @@
+CREATE OR REPLACE PACKAGE BODY
+tstESMScheduleDataSndPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     tstESMScheduleDataSndPrx
+--
+-- DESCRIPTION: Esmeralda ScheduleDataSnd telegram tests 
+--
+-- HISTORY:     sbarreras 2023-08-30 created
+--
+-- last update $Author: sbarreras $ $Date:: 2023-09-11 15:00:24 +0530 #$ $Revision: 899 $
+--
+-- ===========================================================================
+-- local constants
+-- ---------------
+PACKNAME  CONSTANT gloLog.typLocation := 'tstESMScheduleDataSndPrx.';
+-- local types
+-- -----------
+-- local variables
+-- ---------------
+-- ============================================================================
+--
+--  NAME:        beforeEach
+--
+--  DESCRIPTION: setup the environment before each tests
+--
+---- ============================================================================
+-- %beforeEach
+PROCEDURE beforeEach
+IS
+BEGIN
+  DBMS_OUTPUT.ENABLE(buffer_size => null);
+END;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstCreationScheduleDataSnd
+--
+-- DESCRIPTION: Test Process State for Heat creation
+--
+-- ============================================================================
+-- %test
+PROCEDURE tstCreationScheduleDataSnd
+IS
+  LOCATION CONSTANT    gloLog.typLocation := PACKNAME||'tstCreationScheduleDataSnd';  
+  vScheduleDataSnd     tlgESMPrx.TScheduleDataSnd;
+  tMsg                 tsthlp.typTabTcqMsg;
+  vMsg                 VARCHAR2(200);
+
+BEGIN
+   
+  tstCommon.logTestInfo('Init test ScheduleDataSnd tlg to Esmeralda', LOCATION );
+  ------------------------------------------------------------------------------
+  -- Execute Test
+  ------------------------------------------------------------------------------
+  tsthlp.startWatchingQueue('TCQ_ESM_S');
+  
+  tstESMHelperPrX.sendScheduleDataSnd('SE-HR-HRM1', vScheduleDataSnd);
+
+  tsthlp.stopWatchingQueue('TCQ_ESM_S');
+
+  tstHlp.logThen('A ScheduleDataSnd telegram has been sent to Esmeralda');
+ -- check message
+  tMsg := tsthlp.getMessageRecs('TCQ_ESM_S', tlgESMPrx.TLG_ScheduleDataSnd);
+
+  -- check: no message sent
+  vMsg := 'Expected 1 message for Esmeralda!';
+  ut.expect(tMsg.COUNT, vMsg).to_equal(1);
+
+END tstCreationScheduleDataSnd;
+
+-- =============================================================================
+END tstESMScheduleDataSndPrx;
+
+
+
+

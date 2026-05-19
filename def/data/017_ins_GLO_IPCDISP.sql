@@ -1,0 +1,1 @@
+Insert into GLO_IPCDISP (PROCNAME,IPCCODE,ISACTIVE,HANDLER,ERRORHANDLER,USERCOMMENT,RETRYCOUNTMAX,DTANGELEGT,DTGEAENDERT,USERID,SYSTEM) values ('PSI_CYCLIC_LONG','CHECKSUPPORTUTIL','Y','kmpSupportUtilPrj.dispatch',null,'handler to dispatch support utility checks',null,to_date('27-01-25','DD-MM-RR'),to_date('27-01-25','DD-MM-RR'),':A1111102','PRJMD');

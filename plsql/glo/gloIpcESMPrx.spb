@@ -1,0 +1,115 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: fnaseri $ $Date:: 2018-03-16 14:38:05 +0100 #$ $Revision: 1848 $
+gloIpcESMPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2018 PSI Metals GmbH
+--
+-- PACKAGE:     gloIpcESMPrx
+--
+-- DESCRIPTION: Project specific constants and services for the inter process
+-- communication.
+--
+-- For each receiver process the following will be defined:
+--
+--  - Structure: typMesgBuf_<PROCESSNAME>
+--       Sum of all parameters of messages which the process ist able to receive
+--       process.
+--
+-- - Procedure: sendMesg_<PROCESSNAME>
+--     Method for sending a message to this process.
+--
+-- - Procedure: convMesgBuf_<PROCESSNAME>
+--     Method to convert the message buffer of a received message into the
+--     process specific structure.
+--
+-- For each message type there is a constant:
+--                 IPC_MESGCODE_<MessageName>
+--
+-- ATTENTION: You may collect processes having similar tasks (e.g. interface
+--  processes). You may also collect identical messages for different processes
+--  in one message.
+--
+-- HISTORY:     Generated on Thu Jul 06 16:35:12 CEST 2023
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+PACKNAME  CONSTANT gloLog.typLocation := 'gloIpcESMPrx.';
+
+-- local types
+-- ---------------
+
+-- local variables
+-- ---------------
+
+-- ===========================================================================
+--
+-- PROCEDURE:    sendMesg_GENTLG_ESM
+--
+-- DESCRIPTION: Sends a message to the ipcConsumer process for module ESM.
+--
+-- @param pi_MesgCode Code of the message
+-- @param pi_MesgBuf  Content of the message
+-- @param po_Prio     Proiority for sending IPC
+--
+-- ===========================================================================
+PROCEDURE sendMesg_GENTLG_ESM (
+  pi_MesgCode           IN      gloIpc.typMesgCode,
+  pi_MesgBuf            IN      typMesgBuf_GENTLG_ESM,
+  pi_Prio               IN      INTEGER DEFAULT IPC_DEFAULT_PRIO
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'sendMesg_GENTLG_ESM';
+  vMesgBuf  gloIPC.typMesgBuf;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  gloIPC.resetBuffer(vMesgBuf);
+  gloIPC.packMesg (pi_MesgBuf.TlgId,    vMesgBuf);
+--<<< PRJ-CUSTOMIZE >>>
+  gloIPC.packMesg (pi_MesgBuf.vAnlage,  vMesgBuf);
+  --gloIPC.packMesg (pi_MesgBuf.Dummy2,    vMesgBuf);
+
+  gloIPC.sendMesg (IPCCONSUMER, pi_MesgCode, vMesgBuf, gloIpc.IPC_DEFAULT_PRIO);
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END sendMesg_GENTLG_ESM;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    convMesgBuf_GENTLG_ESM
+--
+-- DESCRIPTION: Converts the message buffer of IPC to the destination structure.
+--
+--  Extracts the elements of the message buffer and stores them in the
+--  appropriate structure.
+--
+-- @param pi_MesgBuf  content of packed message
+-- @param po_MesgBuf  output structure
+--
+-- ===========================================================================
+PROCEDURE convMesgBuf_GENTLG_ESM (
+  pi_MesgBuf            IN  gloIpc.typMesgBuf,
+  po_MesgBuf            OUT NOCOPY typMesgBuf_GENTLG_ESM
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'convMesgBuf_GENTLG_ESM';
+  -- copy Message-Buffer locally, to prevent modifying the input buffer.
+  -- see gloIpc.unpackMesg
+  vMesgBuf  gloIpc.typMesgBuf := pi_MesgBuf;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  gloIPC.unpackMesg (po_MesgBuf.TlgId,  vMesgBuf);
+--<<< PRJ-CUSTOMIZE >>>
+  gloIPC.unpackMesg (po_MesgBuf.vAnlage, vMesgBuf);
+  --gloIPC.unpackMesg (po_MesgBuf.Dummy2, vMesgBuf);
+
+  gloLogPrj.TraceOut ('',LOCATION);
+  
+END convMesgBuf_GENTLG_ESM;
+-- ===========================================================================
+
+END gloIpcESMPrx;

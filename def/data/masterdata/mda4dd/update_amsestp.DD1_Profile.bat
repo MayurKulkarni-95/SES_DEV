@@ -1,0 +1,1 @@
+..\..\..\..\..\..\tools\deliveryManagement\mda4dd\cmd\createSqlUpdates.bat amsestp.DD1

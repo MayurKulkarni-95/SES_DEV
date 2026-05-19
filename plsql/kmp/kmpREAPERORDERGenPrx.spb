@@ -1,0 +1,314 @@
+create or replace PACKAGE BODY
+-- last update $Author: msarkar $ $Date:: 2025-05-28 16:34:33 +0530 #$ $Revision: 21409 $
+kmpREAPERORDERGenPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2018 PSI Metals
+--
+-- PACKAGE:     kmpREAPERORDERGenPrx
+--
+-- DESCRIPTION: sending of telegramms for interface REAPERORDER.
+--
+-- HISTORY:     Generated with version 5.24.0-metals Wed Jul 03 10:14:08 IST 2024
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+PACKNAME     CONSTANT gloLog.typLocation := 'kmpREAPERORDERGenPrx.';
+
+-- local types
+-- ---------------
+--SUBTYPE typTlgData IS gloTlg.typTlgData;      -- force short payload (string)
+--SUBTYPE typTlgData IS tc_csvBuf2.TBuffer;     -- force large payload (CLOB)
+SUBTYPE typTlgData IS tlgREAPERORDERAMTmpl.vgBuf_%TYPE; -- dynamic detection via tlg-Pkg
+
+-- local variables
+-- ---------------
+vgSender CONSTANT gloTlg.typSender := 'PSI_REAPER_ORDER_GEN';
+vgReceiver CONSTANT VARCHAR2(10) := SUBSTR('REAPERORDER', 1, 10);
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendMsg
+--
+-- DESCRIPTION: enqueue a message in the target queue (short payload version)
+--
+-- HISTORY:     Generated on Wed Jul 03 10:14:08 IST 2024
+--
+-- @param pi_tlgId   ID of the message
+-- @param pi_tlgdata content of the message
+-- @param pi_attr1   content for ATTR1 column in TCQ-table  (optional)
+-- @param pi_attr2   content for ATTR2 column in TCQ-table  (optional)
+-- @param pi_attr3   content for ATTR3 column in TCQ-table  (optional)
+--
+-- ===========================================================================
+PROCEDURE L_sendMsg(pi_tlgId    IN gloTlg.typTlgType,
+                    pi_tlgdata  IN gloTlg.typTlgData,
+                    pi_attr1    IN VARCHAR2 := NULL,
+                    pi_attr2    IN VARCHAR2 := NULL,
+                    pi_attr3    IN VARCHAR2 := NULL,
+                    pi_Receiver IN VARCHAR2 := NULL
+) IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_sendMsgShort';
+
+  vReceiver VARCHAR2(10) := NVL(pi_Receiver, vgReceiver);
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  gloTlgDispSend.dispatch(pi_TlgId
+                         ,pi_TlgData
+                         ,vgSender
+                         ,vReceiver
+                         ,pi_Attr1
+                         ,pi_Attr2
+                         ,pi_Attr3
+                         );
+  gloLogPrj.Detail ('Tlg ' || pi_TlgId || ' was sent', LOCATION);
+  gloLogPrj.TraceOut ('',LOCATION);
+END L_sendMsg;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendMsg
+--
+-- DESCRIPTION: enqueue a message in the target queue (large payload version)
+--
+-- HISTORY:     Generated on Wed Jul 03 10:14:08 IST 2024
+--
+-- @param pi_tlgId   ID of the message
+-- @param pi_tlgdata content of the message
+-- @param pi_attr1   content for ATTR1 column in TCQ-table  (optional)
+-- @param pi_attr2   content for ATTR2 column in TCQ-table  (optional)
+-- @param pi_attr3   content for ATTR3 column in TCQ-table  (optional)
+--
+-- ===========================================================================
+PROCEDURE L_sendMsg(pi_tlgId    IN gloTlg.typTlgType,
+                    pi_tlgdata  IN tc_csvBuf2.TBuffer,
+                    pi_attr1    IN VARCHAR2 := NULL,
+                    pi_attr2    IN VARCHAR2 := NULL,
+                    pi_attr3    IN VARCHAR2 := NULL,
+                    pi_Receiver IN VARCHAR2 := NULL
+) IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_sendMsgLarge';
+
+  vReceiver VARCHAR2(10) := NVL(pi_Receiver, vgReceiver);
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  gloTlgDispSend.dispatchClob(pi_TlgId
+                             ,pi_TlgData
+                             ,vgSender
+                             ,vReceiver
+                             ,SUBSTR(pi_Attr1
+                             ,pi_Attr2
+                             ,pi_Attr3)
+                             );
+  gloLogPrj.Detail ('Tlg ' || pi_TlgId || ' was sent', LOCATION);
+  gloLogPrj.TraceOut ('',LOCATION);
+END L_sendMsg;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_sendplants
+--
+-- DESCRIPTION: .
+--
+--  
+--
+-- HISTORY:     Generated on Wed Jul 03 10:14:08 IST 2024
+--
+-- ===========================================================================
+PROCEDURE L_sendplants(
+  pio_msgbuf IN OUT gloIpcREAPERORDERAMTmpl.typMesgBuf_GENTLG_REAPERORDER
+)
+IS
+  LOCATION                           CONSTANT gloLog.typLocation := PACKNAME||'L_sendplants';
+  vMesgBuf                           gloIpcREAPERORDERAMTmpl.typMesgBuf_GENTLG_REAPERORDER;
+  vTlg                               TlgREAPERORDERAMTmpl.Tplants;
+  vFauPos                            NUMBER := 0;
+  vTlgData                           typTlgData;
+  vTlgId                             gloTlg.typTlgType;
+  vleverage_order_number             varchar2(100);
+  vleverage_item_number              varchar2(100);
+  vdelivery_date                     varchar2(100);
+  vREMAINING_TONNAGE                 NUMBER;
+  vSTEEL_CODE_LOCAL                  varchar2(100);
+  vFLATNESS                          varchar2(100);
+  vSURFACE_ASPECT_LOCAL_OUTSIDE      varchar2(100);
+  vSURFACE_ASPECT_LOCAL_INSIDE       varchar2(100);
+  x0                                 varchar2(100);
+  x1                                 varchar2(100);
+  x2                                 varchar2(100);
+  vCTMAX                             varchar2(100);
+  vCTMIN                             varchar2(100);
+  vFTMAX                             varchar2(100);
+  vFTMIN                             varchar2(100);
+  vENVIRONMENTAL_REQUIREMENT         varchar2(100);
+  vRCMIN                             varchar2(100);
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+  vTlgId := TlgREAPERORDERAMTmpl.TLG_plants;
+
+  -- fill telegram structure
+  -- vTlg.xxx := pi_msgbuf.xxxx
+  FOR vi IN
+  (SELECT DISTINCT A.FA_NR,A.ERPFA_NR,A.FAU_ST_ID,A.ERPMATERIALNR,A.AU_NR,A.UPOS_NR
+  FROM FAU A
+  JOIN DEMANDITEMPOS_DM_VD B
+  ON A.AU_NR||A.UPOS_NR=B.AU_NR||B.UPOS_NR
+  JOIN POCHAR C
+  ON C.POID=A.FA_NR
+  WHERE C.CHARNAME||C.CVALUE='TIPEDCLI01'
+  AND B.XCOMPLETIONSTATUS='NC')
+  LOOP  
+  vFauPos := vFauPos + 1;
+  
+  vTlg.plant.plant_id := '9360';--'FN';--vi.ERPWERK;
+  
+  vTlg.plant.vOrder(vFauPos).identification.order_number := SUBSTR(vi.AU_NR,1,INSTR(vi.AU_NR,'/')-1);--vi.AU_NR;
+  vTlg.plant.vOrder(vFauPos).identification.item_number := SUBSTR(vi.AU_NR,INSTR(vi.AU_NR,'/')+1,INSTR(vi.AU_NR,'/')-1);--vi.UPOS_NR;
+  vTlg.plant.vOrder(vFauPos).identification.article_number := vi.ERPMATERIALNR;
+  SELECT MAX(CVALUE) INTO vleverage_order_number FROM POCHAR WHERE CHARNAME='CODPDSAP' AND POID=vi.FA_NR;
+  vTlg.plant.vOrder(vFauPos).identification.leverage_order_number := vleverage_order_number;
+  SELECT MAX(CVALUE) INTO vleverage_item_number FROM POCHAR WHERE CHARNAME='NUMLISAP' AND POID=vi.FA_NR;
+  vTlg.plant.vOrder(vFauPos).identification.leverage_item_number := vleverage_item_number;
+  
+  --SELECT MAX(CVALUE) INTO vdelivery_date FROM POCHAR WHERE CHARNAME='FECPLACO' AND POID=vi.FA_NR;
+  SELECT TO_CHAR(MAX(SYSDATE),'YYYY') INTO x0 FROM DUAL;
+  SELECT TO_CHAR(MAX(TERMIN_SOLL),'YYYY') INTO x1 FROM FAG WHERE FA_NR=vi.FA_NR AND SYS_KZ='A';
+  SELECT MAX(CVALUE) INTO x2 FROM POCHAR WHERE CHARNAME='FECSEMCO' AND POID=vi.FA_NR;
+  IF x2 IS NULL THEN
+    NULL;
+  ELSE
+    IF x1 IS NOT NULL THEN
+      vdelivery_date := x1||x2;
+    ELSE
+      vdelivery_date := x0||x2;
+    END IF;
+  END IF;
+  vTlg.plant.vOrder(vFauPos).identification.delivery_date := vdelivery_date;
+  /*SELECT CONCAT(TO_CHAR(MAX(TERMIN_SOLL),'YYYYmmddHHMISS'),'000') INTO vDELIVERY_DATE FROM FAG WHERE FA_NR=vi.FA_NR AND SYS_KZ='A';
+  IF vDELIVERY_DATE<>'000' THEN
+    vTlg.plant.vOrder(vFauPos).identification.delivery_date := vDELIVERY_DATE;
+  END IF;*/
+
+  SELECT MAX(ROUND(OPEN_INPUT_WEIGHT)) INTO vREMAINING_TONNAGE FROM POFULFILL_VD WHERE FA_NR=vi.FA_NR;
+  vTlg.plant.vOrder(vFauPos).tonnage.remaining_tonnage := vREMAINING_TONNAGE;
+  
+  SELECT MAX(CVALUE) INTO vRCMIN FROM POCHAR WHERE CHARNAME='RESIDUALLEVEL' AND POID=vi.FA_NR;
+  vTlg.plant.vOrder(vFauPos).analysis.residual_chemistry_min := vRCMIN;
+  vTlg.plant.vOrder(vFauPos).analysis.residual_chemistry_max := NULL;
+  
+  --SELECT MAX(CVALUE) INTO vSTEEL_CODE_LOCAL FROM POCHAR WHERE CHARNAME='TP_STGRNAME' AND POID=vi.FA_NR;
+  SELECT MAX(SUBSTR(CVALUE,1,4)) INTO vSTEEL_CODE_LOCAL FROM POCHAR WHERE CHARNAME='CLASE_CALIDAD' AND POID=vi.FA_NR;
+  vTlg.plant.vOrder(vFauPos).steel_grade.steel_code_local := vSTEEL_CODE_LOCAL;
+  
+  vTlg.plant.vOrder(vFauPos).mechanical_properties.hot_shortness_bending_min := NULL;
+  
+  SELECT MAX(CVALUE) INTO vFLATNESS FROM POCHAR WHERE CHARNAME='TP_FLATTOLSEVERITYCD' AND POID=vi.FA_NR;
+  vTlg.plant.vOrder(vFauPos).surface.flatness := vFLATNESS;
+  SELECT MAX(CVALUE) INTO vSURFACE_ASPECT_LOCAL_OUTSIDE FROM POCHAR WHERE CHARNAME='SURFACE_ASPECT' AND POID=vi.FA_NR;
+  vTlg.plant.vOrder(vFauPos).surface.surface_aect_local_outside := vSURFACE_ASPECT_LOCAL_OUTSIDE;
+  SELECT MAX(CVALUE) INTO vSURFACE_ASPECT_LOCAL_INSIDE FROM POCHAR WHERE CHARNAME='SURFACE_ASPECT' AND POID=vi.FA_NR;
+  vTlg.plant.vOrder(vFauPos).surface.surface_aspect_local_inside := vSURFACE_ASPECT_LOCAL_INSIDE;
+  
+  SELECT MAX(TO_CHAR(NVALUE)) INTO vFTMAX FROM POSTEPLINECHAR WHERE CHARNAME='STRIP_TEMP_MAX' AND POSTEPID=20 AND POID=vi.FA_NR;
+  vTlg.plant.vOrder(vFauPos).process.finishing_temperature_max := vFTMAX;
+  SELECT MAX(TO_CHAR(NVALUE)) INTO vFTMIN FROM POSTEPLINECHAR WHERE CHARNAME='STRIP_TEMP_MIN' AND POSTEPID=20 AND POID=vi.FA_NR;
+  vTlg.plant.vOrder(vFauPos).process.finishing_temperature_min := vFTMIN;
+  SELECT MAX(TO_CHAR(NVALUE)) INTO vCTMAX FROM POSTEPLINECHAR WHERE CHARNAME='COIL_TEMP_MAX' AND POSTEPID=20 AND POID=vi.FA_NR;
+  vTlg.plant.vOrder(vFauPos).process.coiling_temperature_max := vCTMAX;
+  SELECT MAX(TO_CHAR(NVALUE)) INTO vCTMIN FROM POSTEPLINECHAR WHERE CHARNAME='COIL_TEMP_MIN' AND POSTEPID=20 AND POID=vi.FA_NR;
+  vTlg.plant.vOrder(vFauPos).process.coiling_temperature_min := vCTMIN;
+  
+  vTlg.plant.vOrder(vFauPos).slab.slab_producer := 'ES';
+  
+  SELECT MAX(CVALUE) INTO vENVIRONMENTAL_REQUIREMENT FROM POCHAR WHERE CHARNAME='XCARB_TYPE' AND POID=vi.FA_NR;
+  vTlg.plant.vOrder(vFauPos).miscellaneous.environmental_requirement := vENVIRONMENTAL_REQUIREMENT;
+  vTlg.plant.vOrder(vFauPos).miscellaneous.long_term_declaration := NULL;
+  
+  END LOOP;
+  vTlg.plant.order_count := vFauPos;
+
+  --vTlgData := TlgREAPERORDERAMTmpl.serialize(vTlg);
+  tlgREAPERORDERAMTmpl.serialize(vTlg, vTlgData);
+  L_sendMsg(vTlgId, vTlgData
+            -- ATTR1 - ATTR3 fill values like defined in project
+           );
+  gloLogPrj.TraceOut ('',LOCATION);
+END;
+
+-- ===========================================================================
+-- PROCEDURE:   dispatch
+--
+-- DESCRIPTION: handling of message dependig on pi_Code.
+--
+-- HISTORY:     Generated on Wed Jul 03 10:14:08 IST 2024
+--
+-- @param pi_Id         Unique number of this IPC
+-- @param pi_Code       IPC message code (name) of this IPC
+-- @param pi_Data       Data of this IPC
+-- @param pi_Sender     Name of the process which sent this IPC
+-- @param pi_Prio       Priority of the IPC
+-- @param pi_DtCreated  Date/time when the IPC was sent
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE dispatch(
+  pi_Ide IN INTEGER,
+  pi_Code IN gloIPC.typMesgCode,
+  pi_Data IN gloIPC.typMesgBuf,
+  pi_Sender IN gloIPC.typIPCName,
+  pi_Prio IN INTEGER,
+  pi_DTCreated IN DATE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'dispatch';
+  vMesgBuf  gloIpcREAPERORDERAMTmpl.typMesgBuf_GENTLG_REAPERORDER;
+  vData     gloIPC.typMesgBuf := pi_Data;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  IF pi_Code = gloIpcREAPERORDERAMTmpl.IPC_MESGCODE_GENTLG_REAPERORDER THEN
+    gloIpcREAPERORDERAMTmpl.convMesgBuf_GENTLG_REAPERORDER(vData, vMesgBuf);
+    gloLogPrj.Detail ('called to generate Tlg  <' || vMesgBuf.TlgId || '>.');
+
+    IF FALSE THEN NULL; -- Dummy
+    ELSIF vMesgBuf.TlgId = TlgREAPERORDERAMTmpl.TLG_plants THEN
+      L_sendplants(vMesgBuf);
+    ELSE
+      gloErr4Glo.raiseTlgIdNotExist(vMesgBuf.TlgId);
+    END IF;
+  ELSE
+    gloErr4Glo.raiseUnknownMsgCode(pi_Code);
+  END IF;
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   onError
+--
+-- DESCRIPTION: IPC-message error-handler for GENTLG_REAPERORDER.
+--
+--  %details%
+--
+-- @param pi_SQLCode    SQL-Error-Code wich occured in IPC-handling
+-- @param pi_ErrText    Error text derived from SQL-Error or exception
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE onError (
+  pi_SQLCode      IN      INTEGER,
+  pi_ErrText      IN      VARCHAR2)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'onError';
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END onError;
+
+END kmpREAPERORDERGenPrx;

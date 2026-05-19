@@ -1,0 +1,319 @@
+CREATE OR REPLACE PACKAGE BODY 
+-- last update $Author: zliu $ $Date:: 2023-09-01 12:38:47 +0530 #$ $Revision: 796 $
+kmpQMSemInterfacePrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     kmpQMSemInterfacePrx
+--
+-- DESCRIPTION: Project specific package for PG related PTL generation.
+--
+-- HISTORY:     zliu 2023-08-25 created
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'kmpQMSemInterfacePrx.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+
+-- ===========================================================================
+--
+-- FUNCTION:    PGRExist
+--
+-- DESCRIPTION: Checks if a row in PGRCHAR exists..
+--
+-- HISTORY:     zliu 2023-08-28 created
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION PGRExist (
+  pi_PGRChar       IN    PGRCHAR%ROWTYPE
+)
+RETURN BOOLEAN
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'PGRExist';
+  vCnt               BINARY_INTEGER;
+BEGIN
+  SELECT /*+ INDEX(PGRCHAR,PK_PGRCHAR) */ COUNT(1)
+    INTO vCnt
+    FROM PGRCHAR
+   WHERE PGID     = pi_PGRChar.PGID
+     AND ORDNO    = pi_PGRChar.ORDNO
+     AND ORDNOSUB = pi_PGRChar.ORDNOSUB
+     AND CHARNAME = pi_PGRChar.CHARNAME
+     AND ROWNUM <= 1;
+  RETURN vCnt = 1;
+END PGRExist;
+
+-- ===========================================================================
+--
+-- FUNCTION:    getPGRCharValue
+--
+-- DESCRIPTION: Checks if a row in PGRCHAR exists..
+--
+-- HISTORY:     zliu 2023-08-28 created
+--
+-- @throws none
+--
+-- ===========================================================================
+FUNCTION getPGRCharValue (
+  pi_tChar         IN    TypTGenericChar
+ ,pi_CharName      IN    PGRCHAR.CHARNAME%TYPE 
+ ,pi_DefaultValue  IN    PGRCHAR.CVALUE%TYPE
+)
+RETURN VARCHAR2
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'getPGRCharValue';
+  vResult            PGRCHAR.CVALUE%TYPE;
+BEGIN
+  FOR vi IN (SELECT CVALUE
+               FROM TABLE(pi_tChar)
+              WHERE CHARNAME = pi_CharName )
+  LOOP
+    vResult := vi.CVALUE;
+  END LOOP;
+
+  IF vResult IS NULL THEN
+    vResult := pi_DefaultValue;
+  END IF;
+
+  RETURN vResult;
+END getPGRCharValue;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    TriggerSamplePlanning
+--
+-- DESCRIPTION:  user exit to trigger sample planning for hot rolling
+--               in case of specific line schedule status change
+--
+-- HISTORY:      zliu  2023.08.23 created
+--
+-- ===========================================================================
+PROCEDURE TriggerSamplePlanning(
+  pi_Anlage       IN      PG.Anlage%TYPE,
+  pi_P_StatusOld  IN      PG.P_Status%TYPE,
+  pi_P_StatusNew  IN      PG.P_Status%TYPE,
+  pio_EK          IN OUT  gloDefPrj.typEreigniskontextPrj,   --> PG_ID, SubSystem
+  pio_EAttr_L     IN OUT  gloDef.typEreignisAttr_L
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'TriggerSamplePlanning';
+  vMatPrjRec        gloDefPrj.typMatPrjRec;
+  vMat_L            tabMat.typTabRow;
+  vPGZA             PGZA%ROWTYPE;
+  vPGZ              PGZ%ROWTYPE;
+  vPG               PG%ROWTYPE;
+  vCharCont         gloDefDD.typRecGenCharContainer;
+  tChar             TypTGenericChar;
+  vCValue           PGRCHAR.CVALUE%TYPE;
+BEGIN
+  gloLogPrj.traceIn('PG_ID: '||pio_EK.PG_ID, LOCATION);
+
+  -- check the sequence is for hot rolling
+  tabPG.sel(pio_EK.PG_ID, vPG);
+  IF vPG.ANLAGE  != entAnlagePrx.LINE_SE_HR_HRM1 THEN
+    gloLogPrj.traceOut('just for hot rolling, otherwise call standard interface kmpQMSEMInterface.TriggerSamplePlanning', LOCATION);
+    kmpQMSEMInterface.TriggerSamplePlanning(
+      pi_Anlage       => pi_Anlage
+     ,pi_P_StatusOld  => pi_P_StatusOld
+     ,pi_P_StatusNew  => pi_P_StatusNew
+     ,pio_EK          => pio_EK
+     ,pio_EAttr_L     => pio_EAttr_L
+    );
+    RETURN;
+  END IF;
+  --
+  kmpQMInstrPESprj.RemoveQMInstr4PG (pio_EK.PG_ID);
+
+  /* 
+    due to CSP have no slab/coil data in FM, the dummy MAT entry will be 
+    created for planned testlot generation.
+  */
+  FOR viPGZ IN (SELECT * FROM PGZ
+                 WHERE PG_ID   = pio_EK.PG_ID
+                   AND SYS_KZ  = gloDef.SYS_KZ_AKTIV
+                   AND PGZTYP  = 'M')
+  LOOP
+    -- try to find output coil info
+    FOR viPGZA IN (SELECT * 
+                     FROM PGZA
+                    WHERE PG_ID          = viPGZ.PG_ID
+                      AND LFD_ZEILE      = viPGZ.LFD_ZEILE
+                      AND LFD_ZEILE_SUB  = viPGZ.LFD_ZEILE_SUB
+                      AND SYS_KZ  = gloDef.SYS_KZ_AKTIV)
+    LOOP
+      vPGZA := viPGZA;
+    END LOOP;
+  
+    glo.assert( vPGZA.PG_ID IS NOT NULL, 'No PGZA design for hot rolling PGZ');
+
+    IF NOT tabMat.exist(viPGZ.ME_ID) THEN
+      tabMAT.init(vMatPrjRec.vMAT);
+      vMatPrjRec.vMAT.ME_ID         := viPGZ.ME_ID;
+      vMatPrjRec.vMAT.BEZEICHNUNG   := viPGZ.ME_ID;
+      vMatPrjRec.vMat.ERPChargeNr   := viPGZ.ME_ID;
+      vMatPrjRec.vMAT.FA_NR         := vPGZA.FA_NR_TGT;
+      vMatPrjRec.vMAT.AG_ID         := vPGZA.AG_ID_TGT;
+      vMatPrjRec.vMAT.P_STATUS      := vPGZA.ME_P_STATUS;
+      vMatPrjRec.vMat.TYP           := vPGZA.ME_TYP;
+      vMatPrjRec.vMat.DICKE         := vPGZA.DICKE;
+      vMatPrjRec.vMat.BREITE        := vPGZA.BREITE;
+      vMatPrjRec.vMat.LAENGE        := vPGZA.LAENGE;
+      vMatPrjRec.vMat.DIAGONALE     := vPGZA.OUTERDIAMETER;
+      vMatPrjRec.vMat.GEW           := vPGZA.GEWICHT;
+
+      kmpPgCharPrj.getPgRChars( viPGZ.PG_ID, viPGZ.LFD_ZEILE, 
+        viPGZ.LFD_ZEILE_SUB, vCharCont );
+      entDDGenericChar.getCharCollection( vCharCont, tChar );
+      -- temp used for flag SAMPLE_FLAG 
+      vCValue := getPGRCharValue (
+                   pi_tChar         => tChar
+                  ,pi_CharName      => PGR_CHARNAME_SAMPLEFLAG
+                 ,pi_DefaultValue   => 'N');
+      SELECT DECODE(vCValue, 'Y', 'Y', 'N') INTO vMatPrjRec.vMat.KZGEOELT 
+        FROM DUAL;
+
+      -- temp used for flag MIXED_COIL 
+      vCValue := getPGRCharValue (
+                   pi_tChar         => tChar
+                  ,pi_CharName      => PGR_CHARNAME_MIXEDCOIL
+                 ,pi_DefaultValue   => 'N');
+      SELECT DECODE(vCValue, 'Y', 'Y', 'N') INTO vMatPrjRec.vMat.KZSPALTBAND 
+        FROM DUAL;
+
+      -- temp used for flag LAST_SEQ 
+      vCValue := getPGRCharValue (
+                   pi_tChar         => tChar
+                  ,pi_CharName      => PGR_CHARNAME_LAST_SEQ
+                 ,pi_DefaultValue   => 'N');
+      SELECT DECODE(vCValue, 'Y', 'Y', 'N') INTO vMatPrjRec.vMat.KZEMPFINDLICH 
+        FROM DUAL;
+
+      SELECT HEATID INTO vMatPrjRec.vMat.HEATNO
+        FROM XHEAT
+       WHERE PG_ID     = viPGZ.PG_ID
+         AND LFD_ZEILE = viPGZ.LFD_ZEILE;
+
+      tabMAT.ins(vMatPrjRec.vMAT);
+      
+      -- store to variant for deleting later
+      vMat_L(vMat_L.COUNT+1) := vMatPrjRec.vMAT;
+    END IF;
+  END LOOP;
+  --
+  kmpQMInstrPESprj.TestLotPlanning4PG(pio_EK.PG_ID);
+
+  -- create sample for intermediate PO
+  FOR viPGZ IN (SELECT PGZ.* FROM PGZ, FAU
+                 WHERE PGZ.pg_id = pio_EK.PG_ID
+                   AND PGZ.lfd_zeile_sub > 0
+                   AND PGZ.SYS_KZ  = gloDef.SYS_KZ_AKTIV
+                   AND PGZ.FA_NR = FAU.FA_NR
+                   AND NVL(FAU.AUFTRAGSART,'-') = 'CAX'
+                ORDER BY lfd_zeile, lfd_zeile_sub)
+  LOOP
+    gloLogPrj.trace('Create sample for intermediate slab <'||viPGZ.ME_ID||'>', LOCATION);
+    kmpSampPes.TestPlanning(
+        pi_MATREFTYPE      => gloDefQM.REFTYPE_MAT,
+        pi_MATID           => viPGZ.ME_ID,
+        pi_FA_NR           => viPGZ.FA_NR,
+        pi_AG_ID           => viPGZ.AG_ID,
+        pi_Anlage          => viPGZ.Anlage,
+        pi_PG_ID           => pio_EK.PG_ID,
+        pi_PlanScope       => pio_EK.PG_ID,
+        pi_PrStepRel       => NULL,
+        pi_ProcessContext  => NULL,
+        pi_PlanTrigger     => gloDefQM.TEST_PLANTRIGGER_SCHEDINPUT);
+  END LOOP;
+
+  -- create sample for mixed coil
+  -- TODO add code
+
+  -- create sample according to TReq except intermediate PO and mixed coil.
+  FOR viPGZ IN (SELECT PGZ.* FROM PGZ, FAU
+                 WHERE PGZ.pg_id = pio_EK.PG_ID
+                   AND PGZ.lfd_zeile_sub > 0
+                   AND PGZ.SYS_KZ  = gloDef.SYS_KZ_AKTIV
+                   AND PGZ.FA_NR = FAU.FA_NR
+                   AND NVL(FAU.AUFTRAGSART,'-') != 'CAX'
+                ORDER BY lfd_zeile, lfd_zeile_sub)
+  LOOP
+    gloLogPrj.trace('create general sample for coil <'||viPGZ.ME_ID||'>', LOCATION);
+    kmpSampPes.TestPlanning(
+        pi_MATREFTYPE      => gloDefQM.REFTYPE_MAT,
+        pi_MATID           => viPGZ.ME_ID,
+        pi_FA_NR           => viPGZ.FA_NR,
+        pi_AG_ID           => viPGZ.AG_ID,
+        pi_Anlage          => viPGZ.Anlage,
+        pi_PG_ID           => pio_EK.PG_ID,
+        pi_PlanScope       => pio_EK.PG_ID,
+        pi_PrStepRel       => NULL,
+        pi_ProcessContext  => NULL,
+        pi_PlanTrigger     => gloDefQM.TEST_PLANTRIGGER_SCHEDINPUT);
+  END LOOP;
+
+  -- delete mat entry
+  FOR vi IN 1..vMat_L.COUNT LOOP
+    tabMAT.del(vMat_L(vi).ME_ID);
+  END LOOP;
+
+  gloLogPrj.traceOut('', LOCATION);
+END TriggerSamplePlanning;
+
+
+-- ===========================================================================
+--
+-- PROCEDURE:    TriggerPGRChar4QM
+--
+-- DESCRIPTION:  post QM operation for 'program release', create PGRChar template
+--               for later usage.
+--
+-- HISTORIE:     zliu  29.06.06 Creation
+--
+-- ===========================================================================
+PROCEDURE TriggerPGRChar4QM(
+  pi_Anlage       IN      PG.Anlage%TYPE,
+  pi_P_StatusOld  IN      PG.P_Status%TYPE,
+  pi_P_StatusNew  IN      PG.P_Status%TYPE,
+  pio_EK          IN OUT  gloDefPrj.typEreigniskontextPrj,   --> PG_ID, SubSystem
+  pio_EAttr_L     IN OUT  gloDef.typEreignisAttr_L
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'TriggerPGRChar4QM';
+  vPGRChar           PGRCHAR%ROWTYPE;
+BEGIN
+  gloLogPrj.traceIn('PG_ID: '||pio_EK.PG_ID, LOCATION);
+  --
+  -- add additional char for PGRCHAR
+  FOR viPGZ IN (SELECT * FROM PGZ
+                 WHERE PGZ.lfd_zeile_sub > 0
+                   AND PGZ.SYS_KZ  = gloDef.SYS_KZ_AKTIV
+                   AND PG_ID  = pio_EK.PG_ID)
+  LOOP
+    tabPGRCHAR.init(vPGRChar);
+    vPGRChar.PGID      := viPGZ.PG_ID;
+    vPGRChar.ORDNO      := viPGZ.LFD_ZEILE;
+    vPGRChar.ORDNOSUB   := viPGZ.LFD_ZEILE_SUB;
+    vPGRChar.CHARNAME   := PGR_CHARNAME_SAMPLEFLAG;
+    vPGRChar.VALUETYPE  := gloDefQM.CHARACTERISTIC_CHAR;
+
+    IF NOT PGRExist(vPGRChar) THEN
+      tabPGRCHAR.ins(vPGRChar);
+    END IF;
+  END LOOP;
+
+  gloLogPrj.traceOut('', LOCATION);
+END TriggerPGRChar4QM;
+
+-- ===========================================================================
+END kmpQMSemInterfacePrx;

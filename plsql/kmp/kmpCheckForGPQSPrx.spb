@@ -1,0 +1,315 @@
+CREATE OR REPLACE PACKAGE BODY kmpCheckForGPQSPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2011 PSI Metals
+--
+-- PACKAGE:      kmpCheckForGPQS
+--
+-- DESCRIPTION:
+--
+-- HISTORY:      lnevrela 2023/8/22 Created
+--
+-- ===========================================================================
+--
+-- Lokale Konstanten
+-- -----------------
+PACKNAME CONSTANT gloLog.typLocation := 'kmpCheckForGPQS.';
+--
+-- Lokale Typen
+-- ------------
+--
+-- Lokale Variablen
+
+--PROCEDURE onFirstMatAllocation(
+--  pio_MatPrjRec    IN OUT gloDefPrj.typMatPrjRec,
+--  pio_EK           IN OUT gloDefPrj.typEreigniskontextPrj)
+--IS
+--BEGIN
+-- raise_application_error(-20002, 'onFirstMatAllocation');
+--  null; -- TODO vyplnit funkci pro prvni alokaci materialu
+--END;
+
+
+PROCEDURE onFirstMatAllocation(
+  pio_MatActionCtx    IN OUT  kmpPES.typMatActionPESCtx)
+IS
+-- vMat                MAT%ROWTYPE;
+ vIsFirstAllocation  VARCHAR2(1);
+BEGIN
+  FOR i IN pio_MatActionCtx.MatPrjRecInOrg_L.FIRST .. pio_MatActionCtx.MatPrjRecInOrg_L.LAST LOOP
+    vIsFirstAllocation := isFirstAllocMU(pio_MatActionCtx.MatPrjRecInOrg_L(i).vMat.ME_ID);
+  END LOOP;
+  null; -- TODO vyplnit funkci pro prvni alokaci materialu
+END;
+
+-- =========================================================================
+--
+-- FUNCTION:   isLineEquippedGPQSOL 
+--
+-- DESCRIPTION: Check if material is allocated for the first time
+--
+-- HISTORY:     lnevrela 2023/8/22 Created
+--
+-- =========================================================================
+FUNCTION isLineEquippedGPQSOL (
+  pi_MeId    IN  ANLAGE%ROWTYPE)
+  RETURN VARCHAR2
+IS
+  LOCATION       gloLog.typLocation := PACKNAME || 'isLineEquippedGPQSOL';
+BEGIN  
+-- TODO
+  RETURN NULL;
+END isLineEquippedGPQSOL; 
+  
+-- =========================================================================
+--
+-- PROCEDURE:   isFirstAllocMU
+--
+-- DESCRIPTION: Check if material is allocated for the first time
+--
+-- HISTORY:     lnevrela 2023/8/22 Created
+--
+-- =========================================================================
+FUNCTION isFirstAllocMU(
+  pi_MeId    IN  MATEREIGNIS.ME_ID%TYPE)
+  RETURN VARCHAR2 
+IS
+  LOCATION      gloLog.typLocation := PACKNAME || 'isFirstAllocMU';
+  vMatEreignis  MATEREIGNIS%ROWTYPE;
+  vCount        NUMBER;
+BEGIN
+
+-- raise_application_error(-20003, pi_MeId);
+  SELECT COUNT(*) INTO vCount FROM MatEreignis WHERE Me_Id = pi_MeId AND MeTyp = 'Anbinden';
+  
+  IF vCount = 1 THEN
+    gloLogPrj.traceOut('', LOCATION);
+    RETURN 'Y';
+  END IF;
+  
+  gloLogPrj.traceOut('', LOCATION);
+  RETURN 'N';  
+END isFirstAllocMU;
+
+-- =========================================================================
+--
+-- PROCEDURE:   isMU4Reallocation
+--
+-- DESCRIPTION: Check if material is re-allocated
+--
+-- HISTORY:     lnevrela 2023/8/22 Created
+--
+-- =========================================================================
+FUNCTION isMU4Reallocation(
+  pi_MeId    IN  MATEREIGNIS.ME_ID%TYPE)
+  RETURN VARCHAR2 
+IS
+  LOCATION      gloLog.typLocation := PACKNAME || 'isFirstAllocMU';
+  vMatEreignis  MATEREIGNIS%ROWTYPE;
+  vCount        NUMBER;
+BEGIN
+
+-- raise_application_error(-20003, pi_MeId);
+  SELECT COUNT(*) INTO vCount FROM MatEreignis WHERE Me_Id = pi_MeId AND MeTyp = 'Anbinden';
+  
+  IF vCount > 1 THEN
+    gloLogPrj.traceOut('', LOCATION);
+    RETURN 'Y';
+  END IF;
+  
+  gloLogPrj.traceOut('', LOCATION);
+  RETURN 'N';  
+END isMU4Reallocation;
+
+-- =========================================================================
+--
+-- PROCEDURE:   isL2QualPendingMU
+--
+-- DESCRIPTION: Check if material is blocked
+--
+-- HISTORY:     lnevrela 2023/8/22 Created
+--
+-- =========================================================================
+FUNCTION isL2QualPendingMU(
+  pi_MeId        IN  MAT.ME_ID%TYPE)
+  RETURN VARCHAR2 
+IS
+  LOCATION      gloLog.typLocation := PACKNAME || 'isFirstAllocMU';
+  vMatEreignis  MATEREIGNIS%ROWTYPE;
+  vCount        NUMBER;
+BEGIN  
+  SELECT COUNT(*) INTO vCount FROM XGQPQSQualStatus WHERE Me_Id = pi_MeId;
+    
+    IF vCount >= 1 THEN
+    gloLogPrj.traceOut('', LOCATION);
+    RETURN 'Y';
+  END IF;
+  
+  gloLogPrj.traceOut('', LOCATION);
+  RETURN 'N'; 
+  gloLogPrj.traceOut('', LOCATION);
+END isL2QualPendingMU;
+
+-- =========================================================================
+--
+-- PROCEDURE:   isExistsBlocking
+--
+-- DESCRIPTION: Check if material is blocked
+--
+-- HISTORY:     lnevrela 2023/8/22 Created
+--
+-- =========================================================================
+FUNCTION isExistsBlocking(
+  pi_MeId        IN  MAT.ME_ID%TYPE,
+  pi_FehlerType  IN  VLFEHLERTYP.FEHLERTYP%TYPE)
+  RETURN VARCHAR2 
+IS
+  LOCATION      gloLog.typLocation := PACKNAME || 'isFirstAllocMU';
+  vMatEreignis  MATEREIGNIS%ROWTYPE;
+  vCount        NUMBER;
+BEGIN  
+  SELECT COUNT(*) INTO vCount FROM MatFehler WHERE Me_Id = pi_MeId AND FehlerTyp = pi_FehlerType 
+    AND KZSPERRT = 'Y' AND Sys_KZ = 'A';
+    
+    IF vCount >= 1 THEN
+    gloLogPrj.traceOut('', LOCATION);
+    RETURN 'Y';
+  END IF;
+  
+  gloLogPrj.traceOut('', LOCATION);
+  RETURN 'N'; 
+  gloLogPrj.traceOut('', LOCATION);
+END isExistsBlocking;
+
+-- =========================================================================
+--
+-- PROCEDURE:   isChangeIPlan4GPQS
+--
+-- DESCRIPTION: Check if material is blocked
+--
+-- HISTORY:     lnevrela 2023/8/22 Created
+--
+-- =========================================================================
+FUNCTION isChangeIPlan4GPQS(
+  pi_MeId  IN  MAT.ME_ID%TYPE,
+  pi_Fau   IN  FAU%ROWTYPE)
+  RETURN VARCHAR2 
+IS
+  LOCATION       gloLog.typLocation := PACKNAME || 'isChangeIPlan4GPQS';
+BEGIN  
+-- TODO
+  gloLogPrj.traceOut('', LOCATION);
+  RETURN NULL;
+END isChangeIPlan4GPQS;    
+
+-- =========================================================================
+--
+-- PROCEDURE:   isReady4QualMU
+--
+-- DESCRIPTION: Check if material is blocked
+--
+-- HISTORY:     lnevrela 2023/8/22 Created
+--
+-- =========================================================================
+FUNCTION isReady4QualMU(
+  pi_MeId        IN  MAT.ME_ID%TYPE)
+  RETURN VARCHAR2
+IS
+  LOCATION       gloLog.typLocation := PACKNAME || 'isReady4QualMU';
+BEGIN  
+-- TODO
+  RETURN NULL;
+END isReady4QualMU; 
+
+-- =========================================================================
+--
+-- PROCEDURE:   isMatUpdate4GPQS
+--
+-- DESCRIPTION: Check if material is blocked
+--
+-- HISTORY:     lnevrela 2023/8/22 Created
+--
+-- =========================================================================
+FUNCTION isMatUpdate4GPQS(
+  pi_MeId  IN  MAT.ME_ID%TYPE,
+  pi_Fau   IN  FAU%ROWTYPE)
+  RETURN VARCHAR2
+IS
+  LOCATION       gloLog.typLocation := PACKNAME || 'isMatUpdate4GPQS';
+BEGIN  
+-- TODO
+  RETURN NULL;
+END isMatUpdate4GPQS; 
+          
+-- =========================================================================
+--
+-- PROCEDURE:   IsMUReady4FinalRelease
+--
+-- DESCRIPTION: Check if material is blocked
+--
+-- HISTORY:     lnevrela 2023/8/22 Created
+--
+-- =========================================================================
+FUNCTION IsMUReady4FinalRelease(
+  pi_MeId  IN  MAT.ME_ID%TYPE,
+  pi_Fau   IN  FAU%ROWTYPE)
+  RETURN VARCHAR2
+IS
+  LOCATION       gloLog.typLocation := PACKNAME || 'IsMUReady4FinalRelease';
+BEGIN  
+-- TODO
+  RETURN NULL;
+END IsMUReady4FinalRelease; 
+  
+-- =========================================================================
+--
+-- PROCEDURE:   getNextGPQSMessage
+--
+-- DESCRIPTION: Check if material is blocked
+--
+-- HISTORY:     lnevrela 2023/8/22 Created
+--
+-- =========================================================================
+FUNCTION getNextGPQSMessage(
+  pi_MeId         IN  MAT.ME_ID%TYPE,
+  pi_TriggerEvent  IN  XGPQSPWTLGSEQ.TriggerEvent%TYPE)
+  RETURN VARCHAR2
+IS
+  LOCATION       gloLog.typLocation := PACKNAME || 'getNextGPQSMessage';
+  vMessageType   XGPQSPWTLGSEQ.TriggerEvent%TYPE;
+  vCount         NUMBER;
+BEGIN  
+  SELECT COUNT(*) INTO vCount FROM XGPQSPWTLGSEQ WHERE Me_Id = pi_MeId AND TriggerEvent = pi_TriggerEvent;
+    
+  IF vCount >= 1 THEN
+    SELECT MessageType INTO vMessageType FROM XGPQSPWTLGSEQ WHERE Me_Id = pi_MeId AND TriggerEvent = pi_TriggerEvent;
+    gloLogPrj.traceOut('', LOCATION);
+    RETURN vMessageType;
+  END IF;
+
+  gloLogPrj.traceOut('', LOCATION);
+END getNextGPQSMessage;
+
+        
+-- =========================================================================
+--
+-- PROCEDURE:   getNextGPQSMessageName
+--
+-- DESCRIPTION: Check if material is blocked
+--
+-- HISTORY:     lnevrela 2023/8/22 Created
+--
+-- =========================================================================
+FUNCTION getNextGPQSMessageName(
+  pi_MeId  IN  MAT.ME_ID%TYPE,
+  pi_Fau   IN  XGPQSPWTLGSEQ.MessageType%TYPE)
+  RETURN VARCHAR2
+IS
+  LOCATION       gloLog.typLocation := PACKNAME || 'getNextGPQSMessageName';
+BEGIN  
+-- TODO
+  RETURN NULL;
+END getNextGPQSMessageName; 
+
+END kmpCheckForGPQSPrx;
+/

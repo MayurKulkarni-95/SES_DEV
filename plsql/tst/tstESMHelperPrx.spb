@@ -1,0 +1,211 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: sbarreras $ $Date:: 2023-09-11 15:00:24 +0530 #$ $Revision: 899 $
+tstESMHelperPrX AS
+-- ===========================================================================
+--
+-- Copyright (C) 2019 PSI Metals
+--
+-- PACKAGE:     tstESMHelperPrX
+--
+-- DESCRIPTION: Tools for Esmeralda tests.
+--
+-- HISTORY:     sbarreras 2023-08-31 created
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'tstESMHelperPrX.';
+
+SENDER     CONSTANT tc_q.TypSender  := 'PSI_ESM_GEN';
+vgReceiver CONSTANT VARCHAR2(10)    := SUBSTR('ESM', 1, 10);
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+
+--
+-- ===========================================================================
+-- local procedures / function declarations
+PROCEDURE L_handleESMMessage (
+    pi_MessageType          IN      tc_util.TTlgType
+  , pi_SerializedPayload    IN      tc_csvbuf2.TBuffer);
+
+PROCEDURE L_fillTlgInfo(
+    pio_TlgInfo   IN OUT  gloTlg.typTlgInfo
+  , pi_TlgType    IN      gloTlg.typTlgType
+  , pi_Sender     IN      glo_TlgDisp.Sender%Type
+  , pi_MsgID      IN      INTEGER DEFAULT NULL
+);
+
+FUNCTION L_convert2TlgRec(
+    pi_Msg IN  TC_Q.TYPMSG
+) RETURN gloTlg.TypTlgRec;
+
+
+-- ===========================================================================
+--
+-- PROCEDURE:   sendScheduleDataSnd
+--
+-- DESCRIPTION: Prepare and process the ScheduleDataSnd message.
+--
+-- HISTORY:     sbarreras 2023-08-31 created
+--
+-- ===========================================================================
+PROCEDURE sendScheduleDataSnd (
+      pi_line IN PG.ANLAGE%TYPE,
+      pio_Tlg IN OUT NOCOPY tlgESMPrx.TScheduleDataSnd
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'sendScheduleDataSnd';
+
+  vCLOB        CLOB;
+  vTlgRec      gloTlg.TypTlgRec;
+  vMsg         tc_q.TypMsg;
+  vBuf         tc_csvBuf2.tBuffer;
+  vMesgBuf     gloIPC.typMesgBuf;
+  vSender      gloIPC.typIPCName;
+  vDate        DATE;
+BEGIN
+  
+  gloIPC.resetBuffer(vMesgBuf);
+  gloIPC.packMesg (TlgESMPrx.TLG_ScheduleDataSnd, vMesgBuf); --TlgId
+  gloIPC.packMesg (pi_line,  vMesgBuf);  --vAnlage
+  vSender := SENDER;
+  vDate   := SYSDATE;
+  kmpESMGenPrx.dispatch(
+      pi_Ide       => 1,
+      pi_Code      => gloIpcESMPrx.IPC_MESGCODE_GENTLG_ESM,
+      pi_Data      => vMesgBuf,
+      pi_Sender    => vSender,
+      pi_Prio      => 1,
+      pi_DTCreated => vDate);
+
+END sendScheduleDataSnd;
+
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_handleESMMessage
+--
+-- DESCRIPTION: Prepare and process the telegram via arb process
+--              kmpESMArbPrx.
+--
+-- HISTORY:     sbarreras 2023-08-31 created
+--
+-- ===========================================================================
+PROCEDURE L_handleESMMessage (
+  pi_MessageType          IN      tc_util.TTlgType,
+  pi_SerializedPayload    IN      tc_csvbuf2.TBuffer)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_handleESMMessage';
+  vCLOB        CLOB;
+  vTlgRec      gloTlg.TypTlgRec;
+  vMsg         tc_q.TypMsg;
+BEGIN
+
+  tstCommon.logTestInfo('Preparation of tlg message', LOCATION );
+  -- tlg preparation and handling
+  vCLOB := NULL;
+  DBMS_LOB.createTemporary(vCLOB, false);
+  tc_stream.write2CLOB(vCLOB, pi_SerializedPayload);
+  gloTlg.setClobData(vCLOB);
+
+  vMsg.sender    := SENDER;
+  vMsg.msgtype   := pi_MessageType;
+  vMsg.dtEnqueue := SYSDATE;
+  vMsg.large     := TRUE;
+  vMsg.CLOBLoc   := vCLOB;
+
+  vTlgRec := L_convert2TlgRec(vMsg);
+
+  IF pi_MessageType = TlgESMPrx.TLG_LineSeqDataToMES THEN
+    kmpESMArbPrx.processLineSeqDataToMES(
+       pi_TlgType => vTlgRec.tlgType,
+       pi_TlgData => vTlgRec.data,
+       pi_Date    => SYSDATE);
+  ELSE
+    gloErr4Glo.raiseOperationNotApplicable(
+      pi_Operation => 'Handle message',
+      pi_Reason    => 'Message type <'||pi_MessageType||'> is not implemented '
+                      ||'in unit test framework yet!');
+  END IF;
+
+END L_handleESMMessage;
+--
+-- =========================================================================
+--
+-- PROCEDURE:   L_fillTlgInfo
+--
+-- DESCRIPTION: Fills the given meta-data structure pio_TlgInfo with default values.
+--              - All Attr attributes are reset (NULL)
+--              - If the given pi_MsgId is not NULL it is set.
+--                Else the message id will be taken from TestMsg_Seq
+--              - the given pi_TlgType is set
+--
+-- =========================================================================
+PROCEDURE L_fillTlgInfo(
+  pio_TlgInfo   IN OUT  gloTlg.typTlgInfo
+ ,pi_TlgType    IN      gloTlg.typTlgType
+ ,pi_Sender     IN      glo_TlgDisp.Sender%Type
+ ,pi_MsgID      IN      INTEGER DEFAULT NULL
+)
+IS
+  vMsgID      INTEGER;
+BEGIN
+  IF pi_MsgID IS NOT NULL
+  THEN
+    vMsgID := pi_MsgID;
+  ELSE
+    SELECT TestMsgID_SQ.NEXTVAL INTO vMsgID FROM DUAL;
+  END IF;
+  pio_TlgInfo.ID         := vMsgID;
+  pio_TlgInfo.TlgType    := pi_TlgType;
+  pio_TlgInfo.Attr1      := NULL;
+  pio_TlgInfo.Attr2      := NULL;
+  pio_TlgInfo.Attr3      := NULL;
+  pio_TlgInfo.dtReceived := SYSDATE;
+  pio_TlgInfo.sender     := pi_Sender;
+
+END L_fillTlgInfo;
+
+--
+-- =========================================================================
+--
+-- PROCEDURE:   L_convert2TlgRec
+--
+-- DESCRIPTION: convert message to tlg rec
+--
+-- =========================================================================
+FUNCTION L_convert2TlgRec(
+  pi_Msg IN  TC_Q.TYPMSG
+) RETURN gloTlg.TypTlgRec
+IS
+  vTlgRec   gloTlg.TypTlgRec;
+  vTlgInfo  gloTlg.typTlgInfo := gloTlg.getTlgInfo();
+BEGIN
+  vTlgRec.large      := pi_Msg.large;
+  vTlgRec.tlgType    := pi_Msg.msgType;
+  vTlgRec.dtReceived := pi_Msg.dtEnqueue;
+  vTlgRec.sender     := pi_Msg.sender;
+  vTlgRec.attr1      := pi_Msg.attr1;
+  vTlgRec.attr2      := pi_Msg.attr2;
+  vTlgRec.attr3      := pi_Msg.attr3;
+  vTlgRec.text       := pi_Msg.errorinfo;
+  vTlgRec.id         := pi_Msg.msgId;
+  vTlgRec.data       := pi_Msg.payload;
+  vTlgRec.clobLoc    := pi_Msg.clobLoc;
+
+  L_fillTlgInfo(pio_TlgInfo => vTlgInfo
+               ,pi_TlgType  => pi_Msg.msgType
+               ,pi_Sender   => pi_Msg.sender);
+
+  gloTlg.setTlgInfo(vTlgInfo);
+  RETURN vTlgRec;
+
+END L_convert2TlgRec;
+-- =========================================================================
+
+END tstESMHelperPrX;

@@ -1,0 +1,87 @@
+CREATE OR REPLACE PACKAGE BODY kmpRD4PSIMDODSyncPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     kmpRD4PSIMDODSyncPrx
+--
+-- DESCRIPTION: Synchronize RD4PSI Masterdata to Order dressing 
+--
+--
+-- ===========================================================================
+
+-- global constants
+-- ---------------
+
+-- global types
+-- ---------------
+
+-- global variables
+-- ---------------
+PACKNAME CONSTANT gloLog.typLocation := 'kmpRD4PSIMDODSyncPrx.';
+-- ===========================================================================
+--
+-- PROCEDURE:   syncDomainFM2OD
+--
+-- DESCRIPTION: Syncronise new Domains from FM 2 OD
+--
+-- ===========================================================================
+PROCEDURE syncDomainFM2OD(
+    pi_DomainName    VARCHAR2)
+IS
+vCountGenElm NUMBER(1);
+BEGIN 
+   select count (*)  into vCountGenElm from PPC.PPC_MD_DOMAINS where DOM_ID = SUBSTR(UPPER(pi_DomainName),0,30);
+          IF vCountGenElm = 0 THEN
+           kmpODDomSyncPrx.syncDomFm2Od(    
+                              pi_DomId   => pi_DomainName,
+                              pi_DomType  => GENERALE_ELEM);
+          END IF;
+END;
+-- ===========================================================================
+--
+-- PROCEDURE:   syncTestTypeFM2OD
+--
+-- DESCRIPTION: Syncronise Test types from FM 2 OD
+--
+-- ===========================================================================
+PROCEDURE syncTestTypeFM2OD(
+        pi_TestType VARCHAR2,
+        pi_InstrType VARCHAR2)
+IS
+BEGIN
+        ppc.kmpODTestCataSync.insertUpdateTestProcedure (
+                                    vTprName => pi_TestType,
+                                    vTprInstrType => pi_InstrType);  
+END;
+-- ===========================================================================
+--
+-- PROCEDURE:   syncTestCharFM2OD
+--
+-- DESCRIPTION: Syncronise Test characteristic from FM 2 OD
+--
+-- ===========================================================================
+PROCEDURE syncTestCharFM2OD(
+       pi_Characteristic VARCHAR2
+)   
+IS 
+BEGIN
+        ppc.kmpODTestCataSync.insertUpdateTPRChar (vCharName => pi_Characteristic);  
+END;
+-- ===========================================================================
+--
+-- PROCEDURE:   syncInstrTypeFM2OD
+--
+-- DESCRIPTION: Syncronise Test Instruction type from FM 2 OD
+--
+-- ===========================================================================
+PROCEDURE syncInstrTypeFM2OD(
+      pi_InstrTypeID VARCHAR2,
+      pi_InstrTypeDesc VARCHAR2
+)
+IS
+BEGIN 
+        ppc.kmpODTestCataSync.insertUpdateInstructionType (vInstrTypeId => pi_InstrTypeID,
+                                                             vInstrTypeDesc => pi_InstrTypeDesc);
+END;     
+END kmpRD4PSIMDODSyncPrx;

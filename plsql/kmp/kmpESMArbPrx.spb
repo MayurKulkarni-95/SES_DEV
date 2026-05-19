@@ -1,0 +1,340 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: HBrieger $ $Date:: 2018-03-20 15:16:15 +0100 #$ $Revision: 1880 $
+kmpESMArbPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2018 PSI Metals
+--
+-- PACKAGE:     kmpESMArbPrx
+--
+-- DESCRIPTION: Telegramm for interface ESM.
+--
+-- HISTORY:     Generated with version 5.24.1-metals Mon Jul 31 09:40:41 BST 2023
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+PACKNAME  CONSTANT gloLog.typLocation := 'kmpTlgESMArbPrx.';
+
+-- local types
+-- ---------------
+--SUBTYPE typTlgData IS gloTlg.typTlgData;      -- force short payload (string)
+--SUBTYPE typTlgData IS tc_csvBuf2.TBuffer;     -- force large payload (CLOB)
+SUBTYPE typTlgData IS tlgESMPrx.vgBuf_%TYPE; -- dynamic detection via tlg-Pkg
+
+-- local variables
+-- ---------------
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getTlgData (short payload version)
+--
+-- DESCRIPTION: Returns TlgData corresponding to actual used payload type.
+--
+--  This method is overloaded (version for short and long payload type).
+--  Corresponding to the actual used payload type, the correct version is used
+--  automatically. Therefore the implementation of the TlgHandler can be
+--  unchanged, when changing payload type from short to long or vice versa.
+--
+--  If short payload type is used, just the given payload (passed directly
+--  to the TlgHandler from TlgConsumer) is returned.
+--  If long payload type is used, the CLOB payload is retreived and returned
+--  (the given payload is not used, because it is not filled by the TlgConsumer
+--  in this case).
+--
+-- HISTORY:     mma 2009-09-10 created
+--
+-- @param po_TlgData    Telegram buffer (copied from short payload)
+-- @param pi_TlgData    Short payload passed to TlgHandler by TlgConsumer.
+--
+-- @throws      none
+--
+-- ===========================================================================
+PROCEDURE L_getTlgData (
+  po_TlgData    OUT     NOCOPY gloTlg.typTlgData,
+  pi_TlgData    IN      gloTlg.typTlgData)
+IS
+BEGIN
+  po_TlgData := pi_TlgData;
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getTlgData (long payload version)
+--
+-- DESCRIPTION: Returns TlgData corresponding to actual used payload type.
+--
+--  See L_getTlgData (short payload version) for details.
+--
+-- HISTORY:     mma 2009-09-10 created
+--
+-- @param po_TlgData    Telegram buffer (copied from long payload)
+-- @param pi_TlgData    Short payload passed to TlgHandler by TlgConsumer.
+--                      (can be ommited when no dynamic payload type detection
+--                      is needed and just long payload is used).
+--
+-- @throws      none
+--
+-- ===========================================================================
+PROCEDURE L_getTlgData (
+  po_TlgData    OUT     NOCOPY tc_csvBuf2.TBuffer,
+  pi_TlgData    IN      gloTlg.typTlgData := NULL)
+IS
+BEGIN
+  tc_stream.readFromCLOB(gloTlg.getCLOBData(), po_TlgData);
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_addChar
+--
+-- DESCRIPTION: Add char to container
+--
+-- HISTORY:     adi 2023-10-03 updated
+-- ===========================================================================
+PROCEDURE L_addChar (
+  pio_CharCont      IN OUT NOCOPY GLODEFDD.TYPRECGENCHARCONTAINER,
+  pi_CharName       IN     PGRCHAR.CHARNAME%TYPE,
+  pi_Value          IN     PGRCHAR.CVALUE%TYPE,
+  pi_ValueType      IN     PGRCHAR.VALUETYPE%TYPE := ENTDDGENERICCHAR.VALUETYPE_STRING
+)
+IS
+  vChar           TypRGenericChar;
+BEGIN
+
+  vChar := new TypRGenericChar();
+  vChar.CHARNAME  := pi_CharName;
+  vChar.VALUETYPE := pi_ValueType;
+
+  -- Check the Value Type
+  CASE pi_ValueType
+
+  -- When the characteristic value type is String
+  WHEN ENTDDGENERICCHAR.VALUETYPE_STRING THEN
+    vChar.CVALUE    := pi_Value;
+
+  -- When the characteristic value type is Number
+  WHEN ENTDDGENERICCHAR.VALUETYPE_NUMBER THEN
+    vChar.NVALUE    := TO_NUMBER(pi_Value);
+
+  -- When the characteristic value type is Date
+  WHEN ENTDDGENERICCHAR.VALUETYPE_DATE THEN
+    vChar.DVALUE    := TO_DATE(pi_Value);
+
+  ELSE
+    vChar.CVALUE    := pi_Value;
+  END CASE;
+  
+  entDDGenericChar.addCharRec(
+      pio_CharCont        => pio_CharCont,
+      pi_CharRec          => vChar
+    );
+
+END L_addChar;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   processLineSeqDataToMES
+--
+-- DESCRIPTION: .
+--
+--  
+--
+-- HISTORY:     Generated on Mon Jul 31 09:40:41 BST 2023
+--
+-- @param pi_TlgType  Type (name) of the telegram
+-- @param pi_TlgData  Payload of the telegram
+-- @param pi_Date     Date/time when the telegram was enqueued
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE processLineSeqDataToMES(
+  pi_TlgType IN gloTlg.typTlgType,
+  pi_TlgData IN gloTlg.typTlgData,
+  pi_Date IN DATE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'processLineSeqDataToMES';
+  vTlg      TlgESMPrx.TLineSeqDataToMES;
+  vTlgData  typTlgData; -- payload type defined for this interface
+  vTlgInfo  gloTlg.typTlgInfo := gloTlg.getTlgInfo;
+
+  vPgPrjRec       gloDefPrj.typPgPrjRec;
+  vPgzPrjRec_L    gloDefPrj.typPgzPrjRec_L;
+  vPgzaPrjRec_L   gloDefPrj.typPgzaPrjRec_L;
+  pio_EK          gloDefPrj.typEreigniskontextPrj;
+  pio_EAttr_L     gloDef.typEreignisAttr_L;
+
+  vPG             PG%ROWTYPE;
+  vPgzCount       INTEGER := 0;
+  vPgzaCount      INTEGER := 0;
+  vHeat           XHEAT%ROWTYPE;
+  vLastSlab       VARCHAR2(1);
+
+  vMatPrjRec      gloDefPrj.typMatPrjRec;
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  -- Transform telegram into PL/SQL structure.
+  L_getTlgData (vTlgData, pi_TlgData);
+  TlgESMPrx.load(vTlgData, vTlg);
+
+  -- Currently only sequences for Hot Mill are supported
+  IF NVL(vTlg.LineId,'-') != entAnlagePrx.LINE_SE_HR_HRM1 THEN
+    gloErr4DD.raiseError('Schedules for <'||vTlg.LineId||'> not supported');
+  END IF;
+
+  -- Check if schedule already exists
+  tabPG.sel(vTlg.LineSequenceId, vPG, pi_raise => FALSE);
+
+  -- 
+  IF NVL(vPG.P_STATUS, entPG.P_STATUS_STORED) != entPG.P_STATUS_STORED THEN
+    gloErr4DD.raiseError('Not possible to modify schedule <'||vTlg.LineSequenceId||'>');
+  END IF;
+
+  -- Delete existing schedule
+  IF vPG.PG_ID IS NOT NULL THEN
+    DELETE FROM PGZA  WHERE PG_ID = vPG.PG_ID;
+    DELETE FROM PGZ   WHERE PG_ID = vPG.PG_ID;
+    DELETE FROM PG    WHERE PG_ID = vPG.PG_ID;
+    DELETE FROM XHEAT WHERE PG_ID = vPG.PG_ID;
+  END IF;
+
+  -- initialize
+  vPgPrjRec := NULL;
+  vPgzPrjRec_L.DELETE;
+  vPgzaPrjRec_L.DELETE;          
+  
+  -- set identifikation
+  vPgPrjRec.vPG.PG_Id          := vTlg.LineSequenceId; 
+  vPgPrjRec.vPG.PGBEZEICHNUNG  := vTlg.LineSequenceId; 
+  vPgPrjRec.vPG.ANLAGE         := vTlg.LineId;
+  vPgPrjRec.vPG.PGGROUPID      := '-';
+  
+  -- set version
+  vPgPrjRec.vPG.Version := 1;
+  
+  FOR vIdy IN 1 .. vTlg.CountInputMat 
+  LOOP
+    vHeat.PG_ID         := vTlg.LineSequenceId;    
+    vHeat.LFD_ZEILE		  := vTlg.InputMat(vIdy).LineSeqPos;
+    vHeat.TUNDISHSEQID  := vTlg.InputMat(vIdy).TundishSeqId; 
+    vHeat.HEATPOSITION  := vTlg.InputMat(vIdy).HeatPosition; 
+    vHeat.HEATID        := LPAD(TO_CHAR(vHeat.TUNDISHSEQID), 6, '0') || LPAD(TO_CHAR(vHeat.HEATPOSITION ), 2, '0');
+    vHeat.REMARKS       := vTlg.InputMat(vIdy).Remarks;
+    vHeat.HEATWEIGHT    := vTlg.InputMat(vIdy).Weight;
+    vHeat.HEATGRADE     := vTlg.InputMat(vIdy).Grade;
+    tabXHEAT.ins(vHeat);
+  END LOOP;
+  
+  FOR vIdy IN 1 .. vTlg.CountOutputMat 
+  LOOP
+
+    tabXHEAT.sel(vTlg.LineSequenceId, vTlg.OutputMat(vIdy).LineSeqPos, vHeat);
+
+    --PGZ order row
+    IF vTlg.OutputMat(vIdy).LineSlabPos = 1 THEN
+      vPgzCount := vPgzCount + 1;
+      vPgzPrjRec_L(vPgzCount).vPGZ.PG_Id           := vTlg.LineSequenceId;
+      vPgzPrjRec_L(vPgzCount).vPGZ.Lfd_Zeile       := vTlg.OutputMat(vIdy).LineSeqPos;
+      vPgzPrjRec_L(vPgzCount).vPGZ.Lfd_Zeile_Sub   := 0;
+      vPgzPrjRec_L(vPgzCount).vPGZ.FA_NR           := vTlg.OutputMat(vIdy).OrderNumberOutput;
+      vPgzPrjRec_L(vPgzCount).vPGZ.AG_ID           := vTlg.OutputMat(vIdy).POStepIDOutput;
+    END IF;
+
+    --PGZ material row (Slab)
+    vPgzCount := vPgzCount + 1;
+    vPgzPrjRec_L(vPgzCount).vPGZ.PG_Id             := vTlg.LineSequenceId;
+    vPgzPrjRec_L(vPgzCount).vPGZ.Lfd_Zeile         := vTlg.OutputMat(vIdy).LineSeqPos;
+    vPgzPrjRec_L(vPgzCount).vPGZ.Lfd_Zeile_Sub     := vTlg.OutputMat(vIdy).LineSlabPos;
+    vPgzPrjRec_L(vPgzCount).vPgz.ME_ID             := vHeat.HeatId || LPAD(TO_CHAR(vTlg.OutputMat(vIdy).LineSlabPos ), 2, '0');
+    vPgzPrjRec_L(vPgzCount).vPGZ.FA_NR             := vTlg.OutputMat(vIdy).OrderNumberOutput;
+    vPgzPrjRec_L(vPgzCount).vPGZ.AG_ID             := '10';
+
+    kmpSEMPGChar.createPGRCharCont(vPgPrjRec.vPG, vPgzPrjRec_L(vPgzCount).vPgz, vPgzPrjRec_L(vPgzCount).vPGRCharCont);
+    L_addChar(vPgzPrjRec_L(vPgzCount).vPGRCharCont, gloDefPrx.CHARNAME_SAMPLE_FLAG, GLO.FLAG_NO);
+    L_addChar(vPgzPrjRec_L(vPgzCount).vPGRCharCont, gloDefPrx.CHARNAME_MIXED_COIL,  GLO.FLAG_NO);
+    vLastSlab := CASE WHEN vIdy = vTlg.CountOutputMat THEN GLO.FLAG_YES ELSE GLO.FLAG_NO END;
+    L_addChar(vPgzPrjRec_L(vPgzCount).vPGRCharCont, gloDefPrx.CHARNAME_LAST_SEQUENCE,  vLastSlab);
+
+    --TODO: Needs to be reviewed
+    --Create Planned Slab 
+    IF vPgzPrjRec_L(vPgzCount).vPGZ.FA_NR IS NOT NULL THEN
+      vMatPrjRec.vMat.ME_ID            := vPgzPrjRec_L(vPgzCount).vPgz.ME_ID;
+      vMatPrjRec.vMat.BEZEICHNUNG      := vPgzPrjRec_L(vPgzCount).vPgz.ME_ID;
+      vMatPrjRec.vMat.ERPCHARGENR      := vPgzPrjRec_L(vPgzCount).vPgz.ME_ID;
+      vMatPrjRec.vMat.FA_NR            := vPgzPrjRec_L(vPgzCount).vPGZ.FA_NR;
+      vMatPrjRec.vMat.AG_ID            := vPgzPrjRec_L(vPgzCount).vPGZ.AG_ID;
+      vMatPrjRec.vMat.TYP              := ENTMAT.TYPE_SLAB;
+      vMatPrjRec.vMat.P_Status         := entMat.P_STATUS_PLANNEDOUTPUT;
+      vMatPrjRec.vMat.PGBEZEICHNUNGIST := vPgPrjRec.vPG.PGBEZEICHNUNG; 
+      kmpPlanMat.handleCreateOrUpdatePlanMat(vMatPrjRec, pio_EK);
+    END IF;
+
+    --PGZA material row (Coil)
+    vPgzaCount := vPgzaCount + 1;
+    vPgzaPrjRec_L(vPgzaCount).vPgza.PG_Id          := vTlg.LineSequenceId;
+    vPgzaPrjRec_L(vPgzaCount).vPgza.Lfd_Zeile      := vTlg.OutputMat(vIdy).LineSeqPos;
+    vPgzaPrjRec_L(vPgzaCount).vPgza.Lfd_Zeile_Sub  := vTlg.OutputMat(vIdy).LineSlabPos;
+    vPgzaPrjRec_L(vPgzaCount).vPgza.Lfd_Nr_PGZA    := 1;    
+    vPgzaPrjRec_L(vPgzaCount).vPgza.ME_ID          := vHeat.HeatId || LPAD(TO_CHAR(vTlg.OutputMat(vIdy).LineSlabPos ), 2, '0') || 'C';
+    vPgzaPrjRec_L(vPgzaCount).vPgza.ME_P_STATUS    := vTlg.OutputMat(vIdy).MaterialStatus;
+    vPgzaPrjRec_L(vPgzaCount).vPgza.ME_TYP         := vTlg.OutputMat(vIdy).MaterialType;
+    vPgzaPrjRec_L(vPgzaCount).vPgza.KZ_OK          := vTlg.OutputMat(vIdy).DummyCoilFlag;
+
+    vPgzaPrjRec_L(vPgzaCount).vPgza.FA_NR_TGT      := vTlg.OutputMat(vIdy).OrderNumberOutput;
+    vPgzaPrjRec_L(vPgzaCount).vPgza.AG_ID_TGT      := vTlg.OutputMat(vIdy).POStepIDOutput;
+    vPgzaPrjRec_L(vPgzaCount).vPgza.DICKE          := vTlg.OutputMat(vIdy).Thickness;
+    vPgzaPrjRec_L(vPgzaCount).vPgza.BREITE         := vTlg.OutputMat(vIdy).Width;
+    vPgzaPrjRec_L(vPgzaCount).vPgza.LAENGE         := vTlg.OutputMat(vIdy).Length;
+    vPgzaPrjRec_L(vPgzaCount).vPgza.GEWICHT        := vTlg.OutputMat(vIdy).Weight;
+    vPgzaPrjRec_L(vPgzaCount).vPgza.OUTERDIAMETER  := vTlg.OutputMat(vIdy).OuterDiam;
+    vPgzaPrjRec_L(vPgzaCount).vPgza.WERKSGUETE     := vTlg.OutputMat(vIdy).Grade;
+
+  END LOOP;
+
+  kmpSEMPe.createPG(vPgPrjRec, vPgzPrjRec_L, vPgzaPrjRec_L, pio_EK, pio_EAttr_L);
+  
+  kmpFauPrx.createDummyOrder(vPgPrjRec.vPG.PG_Id);
+
+  gloTlg.setTlgInfo(vTlgInfo);
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END processLineSeqDataToMES;
+
+-- ===========================================================================
+-- PROCEDURE:   ErrorHandler
+--
+-- DESCRIPTION: General error handler.
+--
+-- HISTORY:     Generated on Mon Jul 31 09:40:41 BST 2023
+--
+-- @param pi_TlgType  Type (name) of the telegram
+-- @param pi_TlgData  Payload of the telegram
+-- @param pi_Date     Date/time when the telegram was enqueued
+--
+-- @throws none
+--
+-- ===========================================================================
+PROCEDURE ErrorHandler(
+  pi_SQLCode IN INTEGER,
+  pi_ErrMesg IN VARCHAR2,
+  pi_TlgType IN gloTlg.typTlgType,
+  pi_Data IN gloTlg.typTlgData,
+  pi_DTCreated IN DATE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'ErrorHandler';
+BEGIN
+  gloLogPrj.TraceIn ('',LOCATION);
+
+  gloLogPrj.Err ('Error '|| pi_SQLCode ||' ' || pi_ErrMesg, LOCATION);
+
+  gloLogPrj.TraceOut ('',LOCATION);
+END ErrorHandler;
+
+--=============================================================================
+END kmpESMArbPrx;
+

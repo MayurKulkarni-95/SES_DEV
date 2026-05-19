@@ -1,0 +1,164 @@
+CREATE OR REPLACE PACKAGE BODY
+entMatApaPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     entMatApaPrx
+--
+-- DESCRIPTION: Business logic for APA
+--
+-- HISTORY:     MAH 2023-06-06 created
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'entMatApaPrx.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+-- =========================================================================
+--
+-- PROCEDURE:     setAPA
+--
+-- DESCRIPTION:   Business Logic for action id SETAPA - to add APA
+--
+-- HISTORY:       MAH  2023-06-06 Created
+--
+-- @param pi_DlgContext        dialog context -> see comment to TypRDlgContext4Metals
+--
+-- @throws none
+-- @throws gloErr4<SYSTEM>.<ExceptionName>
+--          <edit description for exception here>
+--
+-- =========================================================================
+
+PROCEDURE setAPA (
+	pi_ME_ID IN MAT.ME_ID%TYPE,
+  	pi_APADATE  IN DATE := sysdate)
+
+IS
+	LOCATION CONSTANT gloLog.typLocation := PACKNAME||'setAPA';
+	vMat 	MAT%ROWTYPE;
+
+BEGIN
+	gloLogPRJ.TraceIn('Add material to APA', LOCATION);
+	tabMat.SEL(PI_ME_ID, vMat);
+	
+
+
+	IF  vMat.XAPADATE IS NULL THEN
+		validateSetApa(vMat.ME_ID);
+	  	vMat.XAPADATE := pi_APADATE;
+		tabMat.upd(vMat);
+  	END IF;
+
+	gloLogPrj.traceOut('Inserted apa ', LOCATION);
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:     RemoveAPA
+--
+-- DESCRIPTION:   Business Logic for action id SETAPA - to remove APA
+--
+-- HISTORY:       MAH  2023-06-09 Created
+--
+-- @param pi_DlgContext        dialog context -> see comment to TypRDlgContext4Metals
+--
+-- @throws none
+-- @throws gloErr4<SYSTEM>.<ExceptionName>
+--          <edit description for exception here>
+--
+-- =========================================================================
+
+PROCEDURE RemoveAPA (
+	pi_ME_ID IN  MAT.ME_ID%TYPE)
+
+IS
+	LOCATION CONSTANT gloLog.typLocation := PACKNAME||'RemoveAPA';
+	vMat  MAT%ROWTYPE;
+BEGIN
+	gloLogPRJ.TraceIn('Remove material to APA ME_ID: ' || pi_ME_ID, LOCATION);		
+		tabMat.SEL(pi_ME_ID, vMat);
+	IF  vMat.XAPADATE IS NOT NULL THEN
+		validateRemoveApa(pi_ME_ID);
+		vMat.XAPADATE := NULL;
+		tabMat.upd(vMat);
+	END IF;
+ 
+	gloLogPrj.traceOut('Apa removed ', LOCATION);
+END;
+-- =========================================================================
+--
+-- PROCEDURE:     validateSetApa
+--
+-- DESCRIPTION:   Business Logic  for action id SETAPA - to Validate adding APA
+--
+-- HISTORY:       MAH  2023-06-06 Created
+--
+-- @param pi_DlgContext        dialog context -> see comment to TypRDlgContext4Metals
+--
+-- @throws none
+-- @throws gloErr4<SYSTEM>.<ExceptionName>
+--          <edit description for exception here>
+--
+-- =========================================================================
+
+PROCEDURE validateSetApa (
+	pi_ME_ID IN MAT.ME_ID%TYPE)
+IS 
+	LOCATION CONSTANT gloLog.typLocation := PACKNAME||'validateSetApa';
+	vMat Mat%ROWTYPE;
+BEGIN
+	gloLogPRJ.TraceIn('Validate Mat APA', LOCATION);
+	tabMat.sel(pi_ME_ID, vMat);
+	IF vMat.typ != entMat.TYPE_COIL THEN
+		gloerr4dd.raiseError('invalid material type');
+	ELSIF entMatFehlerPrx.hasDefectOfType(pi_ME_ID) THEN
+		gloerr4dd.raiseError('Material has defect');
+	END IF;
+	gloLogPrj.traceOut('Validated ', LOCATION);
+END;
+
+-- =========================================================================
+--
+-- PROCEDURE:     validateRemoveApa
+--
+-- DESCRIPTION:    Business Logic  for action id SETAPA - to Validate removing APA
+--
+-- HISTORY:       MAH  2023-06-06 Created
+--
+-- @param pi_DlgContext        dialog context -> see comment to TypRDlgContext4Metals
+--
+-- @throws none
+-- @throws gloErr4<SYSTEM>.<ExceptionName>
+--          <edit description for exception here>
+--
+-- =========================================================================
+
+PROCEDURE validateRemoveApa (
+	pi_ME_ID IN MAT.ME_ID%TYPE)
+IS 
+	LOCATION CONSTANT gloLog.typLocation := PACKNAME||'validateRemoveApa';
+	vMat Mat%ROWTYPE;
+	
+BEGIN
+	gloLogPRJ.TraceIn('Validate Mat APA', LOCATION);
+	tabMat.sel(pi_ME_ID, vMat);
+		IF  vMat.XAPADATE IS NULL THEN
+			gloerr4dd.raiseError('Material not in APA');
+		END IF;
+
+		IF nvl(vMat.XOWNER, '-') != gloDefPrx.OWNER_SESTAO THEN 
+			gloerr4dd.raiseError('Material cannot be removed as it is not owned by Sestao');
+		END IF;
+	gloLogPrj.traceOut('Validated ', LOCATION);
+END;
+-- =========================================================================
+END entMatApaPrx;

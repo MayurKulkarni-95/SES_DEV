@@ -1,0 +1,162 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: mahmed $ $Date:: 2023-06-22 20:30:46 +0530 #$ $Revision: 306 $
+tstSOCompletionStatusPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     tstSOCompletionStatusPrx
+--
+-- DESCRIPTION: Testing Sales Order Status
+--
+-- HISTORY:     mahmed 2023-06-21 created
+--
+-- last update $Author: mahmed $ $Date:: 2023-06-22 20:30:46 +0530 #$ $Revision: 306 $
+--
+-- ===========================================================================
+-- local constants
+-- ---------------
+PACKNAME  CONSTANT gloLog.typLocation := 'tstSOCompletionStatusPrx.';
+-- local types
+-- -----------
+-- local variables
+-- ---------------
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstNC
+--
+-- DESCRIPTION: Test NC (No cumplimentado)
+--
+-- ============================================================================
+PROCEDURE tstNC
+IS
+    LOCATION CONSTANT   gloLog.typLocation := PACKNAME|| 'tstNC';
+    vMatPrjRec          gloDefPrj.typMatPrjRec;
+    vSalesOrder         tlgSAPxPSIPrj.TSalesOrdRcv;
+    vGewichtMin         TAUP.GEWICHT_MIN%TYPE := 2000;
+    vCompletionStatus   VARCHAR2(2);
+    vOrderID            TAUP.AU_NR%TYPE := 'TestMA888';
+
+BEGIN
+ 
+  vSalesOrder := tstDataGenPrx.getDefaultSalesOrder(vOrderID, 1000);
+  tstSAPHelperPrX.exeSalesOrdRcv(vSalesOrder);
+
+  UPDATE TAUP 
+  SET GEWICHT_MIN = vGewichtMin
+  WHERE AU_NR = (SELECT AU_NR FROM TAP WHERE ORDERID = vOrderID);
+
+  vMatPrjRec.vMat := tstDataGenPrx.createCoil;
+  vMatPrjRec.vMat.GEW := 1000;
+  tabMAT.UPD(vMatPrjRec.vMat);
+
+  UPDATE FAU
+  SET AU_NR = (SELECT AU_NR FROM TAP WHERE ORDERID = vOrderID),
+      TAPVERSION = 1,
+      UPOS_NR = 1
+  WHERE FA_NR = vMatPrjRec.vMat.FA_NR;
+
+  SELECT XCOMPLETIONSTATUS 
+  INTO   vCompletionStatus  
+  FROM   DEMANDITEMPOS_DM_VD 
+  WHERE  AU_NR = (SELECT AU_NR FROM TAP WHERE ORDERID = vOrderID);
+
+  ut.expect(vCompletionStatus).to_equal('NC');
+
+END tstNC;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstEX
+--
+-- DESCRIPTION: Test EX (Exceso de cumplimentacion Overfilled)
+--
+-- ============================================================================
+PROCEDURE tstEX
+IS
+    LOCATION CONSTANT   gloLog.typLocation := PACKNAME|| 'tstEX';
+    vMatPrjRec          gloDefPrj.typMatPrjRec;
+    vSalesOrder         tlgSAPxPSIPrj.TSalesOrdRcv;
+    vGewichtMax         TAUP.GEWICHT_Max%TYPE := 900;
+    vCompletionStatus   VARCHAR2(2);
+    vOrderID            TAUP.AU_NR%TYPE := 'TestMA777';
+
+BEGIN
+ 
+  vSalesOrder := tstDataGenPrx.getDefaultSalesOrder(vOrderID, 1000);
+  tstSAPHelperPrX.exeSalesOrdRcv(vSalesOrder);
+
+  UPDATE TAUP 
+  SET GEWICHT_MAX = vGewichtMax
+  WHERE AU_NR = (SELECT AU_NR FROM TAP WHERE ORDERID = vOrderID);
+
+  vMatPrjRec.vMat := tstDataGenPrx.createCoil;
+  vMatPrjRec.vMat.GEW := 1000;
+  tabMAT.UPD(vMatPrjRec.vMat);
+
+  UPDATE FAU
+  SET AU_NR = (SELECT AU_NR FROM TAP WHERE ORDERID = vOrderID),
+      TAPVERSION = 1,
+      UPOS_NR = 1
+  WHERE FA_NR = vMatPrjRec.vMat.FA_NR;
+
+  SELECT XCOMPLETIONSTATUS 
+  INTO   vCompletionStatus  
+  FROM   DEMANDITEMPOS_DM_VD 
+  WHERE  AU_NR = (SELECT AU_NR FROM TAP WHERE ORDERID = vOrderID);
+
+  ut.expect(vCompletionStatus).to_equal('EX');
+
+END tstEX;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstCP
+--
+-- DESCRIPTION: Test EX (Cumplimentado Filled)
+--
+-- ============================================================================
+PROCEDURE tstCP
+IS
+    LOCATION CONSTANT   gloLog.typLocation := PACKNAME|| 'tstCP';
+    vMatPrjRec          gloDefPrj.typMatPrjRec;
+    vSalesOrder         tlgSAPxPSIPrj.TSalesOrdRcv;
+    vGewichtMin         TAUP.GEWICHT_MIN%TYPE := 900;
+    vGewichtMax         TAUP.GEWICHT_MAX%TYPE := 2000;
+    vCompletionStatus   VARCHAR2(2);
+    vOrderID            TAUP.AU_NR%TYPE := 'TestMA666';
+
+BEGIN   
+  vSalesOrder := tstDataGenPrx.getDefaultSalesOrder(vOrderID, 1000);
+  tstSAPHelperPrX.exeSalesOrdRcv(vSalesOrder);
+
+  UPDATE TAUP
+  SET GEWICHT_MIN = vGewichtMin,
+      GEWICHT_MAX = vGewichtMax
+  WHERE AU_NR = (SELECT AU_NR FROM TAP WHERE ORDERID = vOrderID);
+
+  vMatPrjRec.vMat := tstDataGenPrx.createCoil;
+  vMatPrjRec.vMat.GEW := 1000;
+  tabMAT.UPD(vMatPrjRec.vMat);
+
+  UPDATE FAU
+  SET AU_NR = (SELECT AU_NR FROM TAP WHERE ORDERID = vOrderID),
+      TAPVERSION = 1,
+      UPOS_NR = 1
+  WHERE FA_NR = vMatPrjRec.vMat.FA_NR; 
+  
+  SELECT XCOMPLETIONSTATUS
+  INTO vCompletionStatus
+  FROM DEMANDITEMPOS_DM_VD
+  WHERE AU_NR = (SELECT AU_NR FROM TAP WHERE ORDERID = vOrderID);
+
+  ut.expect(vCompletionStatus).to_equal('CP');
+
+  END tstCP;
+-- =============================================================================
+END tstSOCompletionStatusPrx;
+
+
+
+

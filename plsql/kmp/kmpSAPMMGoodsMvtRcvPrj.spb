@@ -1,0 +1,705 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: lukasg $ $Date:: 2024-02-23 01:10:26 +0530 #$ $Revision: 3181 $
+kmpSAPMMGoodsMvtRcvPrj  AS
+-- =========================================================================
+--              Copyright (C) 2015 PSI Metals
+--
+-- PACKAGE:     kmpSAPMMGoodsMvtRcvPrj
+--
+-- DESCRIPTION: package to handle business functionality
+--              to telegram GoodsMvtRcv received from SAP
+--
+-- HISTORY:     PESPLSQL 2015-01-26 pre-generated
+--              wf 2015-01-26  coded
+--
+-- =========================================================================
+-- @NOWRAP
+
+-- Local constants
+-- ---------------
+PACKNAME CONSTANT gloLog.typLocation := 'kmpSAPMMGoodsMvtRcvPrj.';
+
+-- Procedures overview
+-- -------------------
+--  PROCEDURE bookGoodsMvtRcv
+--  PROCEDURE errorGoodsMvtRcv
+--  PROCEDURE getAction4Receive
+
+-- =========================================================================
+--
+-- FUNCTION:    L_getSMCBatch4Reverse
+--
+-- DESCRIPTION: Returns a pre filled batch row entry for the SMC material
+--
+--
+--
+-- HISTORY:     wf 2019-11-20 created
+--
+-- @param pio_Mat  material row entry
+-- @return         BATCH row entry
+--
+-- @throws none
+--
+-- =========================================================================
+FUNCTION L_getSMCBatch4Reverse(
+  pio_Mat   IN OUT MAT%ROWTYPE
+)
+RETURN  BATCH%ROWTYPE
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME || 'L_getSMCBatch4Reverse';
+  vBatch  BATCH%ROWTYPE;
+
+BEGIN
+  gloLogPrj.traceIn(' ', LOCATION);
+
+  IF tabBatch.exist(pio_Mat.BATCHID)
+  THEN
+    tabBatch.sel(pio_Mat.BATCHID, vBatch);
+    gloLogPrj.trace('vBatch.BatchId <' ||vBatch.BatchId ||'> '||
+                    'pio_Mat.BatchId <'||pio_Mat.BatchId||'>', LOCATION);
+  ELSE
+    tabBatch.init(vBatch);
+    vBatch.BatchId  := BATCH_SQ.NEXTVAL();
+    pio_Mat.BatchId := vBatch.BatchId;
+    gloLogPrj.trace('new PSI BATCH Mat.BatchId <'||pio_Mat.BATCHID||'>', LOCATION);
+  END IF;
+
+  vBatch.AMOUNT := pio_Mat.Gew;
+  vBatch.UNIT   := gloUnitDefPrj.UNITNAME_KG;
+  vBatch.TYP    := pio_Mat.TYP;
+
+  vBatch.ERPWERK       := pio_Mat.ERPWERK;
+  vBatch.ERPMATERIALNR := pio_Mat.ERPMaterialNr;
+
+  entERPMatMaster.getMAT_STPKey2ERPMaterialNr(
+                               pi_ERPMaterialNr   => pio_Mat.ERPMaterialNr
+                              ,po_MAT_ST_ID       => pio_Mat.MAT_ST_ID
+                              ,po_MAT_ST_VERSION  => pio_Mat.MAT_ST_VERSION
+                              ,po_SubNr           => pio_Mat.SUB_NR
+                              ,pi_ERPPLant        => pio_Mat.ERPWERK
+                              ,pi_Logging         => FALSE
+                              ,pi_Raise           => FALSE);
+
+  vBatch.MAT_ST_ID      := pio_Mat.MAT_ST_ID;
+  vBatch.MAT_ST_VERSION := pio_Mat.MAT_ST_VERSION;
+  vBatch.SUB_NR         := pio_Mat.SUB_NR;
+
+  vBatch.STATUS  := entBatch.BATCHSTATE_FREE;
+
+  IF entERPMatMaster.isBatchManaged(pi_MAT_ST_ID      => pio_Mat.MAT_ST_ID
+                                   ,pi_MAT_ST_VERSION => pio_Mat.MAT_ST_VERSION
+                                   ,pi_SUB_NR         => pio_Mat.SUB_NR)
+  THEN
+    vBatch.BatchNo := pio_Mat.ERPChargeNr;
+  ELSE
+    vBatch.BatchNo := 0;
+  END IF;
+
+  gloLogPrj.traceOut('vBatchBatchId <'|| vBatch.BatchID|| '>', LOCATION);
+
+  RETURN (vBatch);
+
+END L_getSMCBatch4Reverse; -- ==============================================
+
+-- =========================================================================
+--
+-- PROCEDURE:    getAction4Receive
+--
+-- DESCRIPTION:  retrieves the Action for receiving the telegram GoodsMvtRcv (optional)
+--               can be called by Glo_HandlerList configuration to
+--               - ContextName = 'ERP'
+--               - HandlerType = 'getAction4Receive'
+--               - Condition   = {pio_EC.MessageType}='GoodsMvtRcv'
+--               - !!! SeqNo > SeqNo for default handler type 'kmpERPControlPrj.getAction4Receive'
+--
+-- HISTORY:     PESPLSQL 2015-01-26 pre-generated
+--              wf 2015-01-26  coded
+--
+-- @param pio_EC   ERP_control entry received
+--
+-- @throws  - gloErr4ERP.MoveTypeUnknown
+--            if no entry can be found in DDSAP_ACTION related to Movetype from SAP
+--
+-- =========================================================================
+PROCEDURE getAction4Receive(
+  pio_EC            IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'getAction4Receive';
+  vAction    ERP_CONTROL.ACTION%TYPE := pio_EC.ACTION;
+  vMoveType  ERP_CONTROL.MOVETYPE%TYPE;
+  vGmCode    ERP_CONTROL.GMCODE%TYPE;
+  vTlgInfo gloTlg.typTlgInfo := gloTlg.getTlgInfo;
+
+
+BEGIN
+  gloLogPrj.traceIn('ControlId <'||pio_EC.ControlId||
+                    '> Action <' ||pio_EC.Action   ||'>', LOCATION);
+
+  -- -------------------------------------------------------------------------
+  -- get Movement type from telegram
+  -- -------------------------------------------------------------------------
+  SELECT MOVE_TYPE INTO vMoveType
+    FROM SAPT_ZGMITEM
+   WHERE ControlId = pio_EC.ControlID
+     AND ROWNUM <=1 ; -- one is enough
+
+  -- -------------------------------------------------------------------------
+  -- get ACTION from DDSAP_ACTION
+  -- -------------------------------------------------------------------------
+  vAction :=  entDDSAP_ACTION.getAction2Movetype(
+                 pi_Movetype  => vMoveType
+                ,pi_TlgName   => pio_EC.MessageType
+                ,pi_DDSystem  => SIBBSYSTEM
+              );
+
+  -- -------------------------------------------------------------------------
+  -- put back determined action and Movetype for receive into pio_EC.Action!
+  -- -------------------------------------------------------------------------
+  -- update is done by core: kmpERPControl.setAction4Receive
+  pio_EC.Movetype := vMovetype;
+  pio_EC.Action   := vAction;
+
+  gloERPUtilsPrj.addMoveType2FreeUse1(pio_EC => pio_EC);
+
+  gloLogPrj.traceOut('ControlId <'          ||pio_EC.ControlId||
+                     '> MoveType <'         ||pio_EC.Movetype ||
+                     '> Action determined <'||pio_EC.Action   ||'>', LOCATION);
+
+END getAction4Receive; -- ==================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookOutMaterialShipped
+--
+-- DESCRIPTION: book out material e.g. because it was shipped
+--              or transferred to another plant
+--
+--
+-- HISTORY:     wf 2015-01-26 created
+--
+-- @param pi_Mat  material entry
+-- @param pio_EK  Event context
+-- @param pio_EC  ERP_CONTROL context
+-- @param pio_GMData ERP Goods Movement row type
+--
+-- @throws multiple
+--
+-- =========================================================================
+PROCEDURE L_bookOutMaterialShipped (
+  pi_Mat         IN      MAT%ROWTYPE
+ ,pio_EK         IN OUT  gloDefPrj.typEreigniskontextPrj
+ ,pio_EC         IN OUT  ERP_CONTROL%ROWTYPE
+ ,pio_GMData     IN OUT  ERP_GMDATA%ROWTYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_bookOutMaterialShipped';
+  vMatPrjRec   gloDefPrj.typMatPrjRec;
+
+BEGIN
+  gloLogPrj.traceIn('pi_Mat.ME_ID <'|| pi_Mat.ME_ID ||'> '||
+                    'pi_Mat-Typ <'  || pi_Mat.Typ   ||'>', LOCATION);
+
+  vMatPrjRec.vMat := pi_Mat;
+
+  pio_EC.SearchInfo := 'Mat.Typ '||vMatPrjRec.vMat.Typ;
+
+  IF entMat.isSmcMaterialType(pi_MatTyp => vMatPrjRec.vMat.Typ)
+  THEN
+    kmpSMC.GoodsIssue(pi_me_id            => pi_Mat.ME_ID
+                     ,pi_amount           => pi_Mat.GEW
+                     ,pi_destination      => pio_EC.SIBBSystem||' shipped to customer'
+                     ,pi_comment          => pio_EC.SIBBSystem||' '||pio_EC.Action||
+                                             ' MsgId <'||pio_EC.MsgId   ||'> '||
+                                             'TCQ <'   ||pio_EC.TCQName ||'>'
+                     ,pi_allmat           => FALSE
+                     ,pi_operationtype    => gloDefSMC.OPERATIONTYPE_GI
+                     ,pi_orderno          => NULL
+                     ,pi_orderitem        => NULL
+                     ,pi_EK               => pio_EK);
+
+  ELSE
+    -- add PO information to ERP_Control and GMData
+    pio_EC.FA_NR    := vMatPrjRec.vMat.FA_NR;
+    pio_EC.POStepId := vMatPrjRec.vMat.AG_ID;
+    pio_EC.ERPFA_NR := entERPPP.getERPPOId2POStep(vMatPrjRec.vMat.FA_NR
+                                                 ,vMatPrjRec.vMat.AG_ID);
+    pio_GMData.ERPPOID     := pio_EC.ERPFA_NR;
+
+    kmpERPMMPESPrj.bookOutMatShipped(pio_MatPrjRec    => vMatPrjRec
+                                    ,pio_EventContext => pio_EK
+                                    ,pio_EC           => pio_EC);
+  END IF;
+
+  gloLogPrj.traceOut(' ', LOCATION);
+END L_bookOutMaterialShipped; --============================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_bookOutMaterialShippedRev
+--
+-- DESCRIPTION: reverse a book out of a material
+--
+--
+-- HISTORY:     wf 2015-01-26 created
+--              wf 2018-06-16 added for reverse controls
+--
+-- @param pi_Mat  material entry
+-- @param pio_EK  Event context
+-- @param pio_EC  ERP_CONTROL context
+--
+-- @throws multiple
+--
+-- =========================================================================
+PROCEDURE L_bookOutMaterialShippedRev (
+  pi_Mat         IN      MAT%ROWTYPE
+ ,pio_EK         IN OUT  gloDefPrj.typEreigniskontextPrj
+ ,pio_EC         IN OUT  ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_bookOutMaterialShippedRev';
+  vMatPrjRec   gloDefPrj.typMatPrjRec;
+  vLager       Lager%ROWTYPE;
+  vBatch       Batch%ROWTYPE;
+
+BEGIN
+  gloLogPrj.traceIn('pi_Mat.ME_ID <'|| pi_Mat.ME_ID ||'> '||
+                    'pi_Mat-Typ <'  || pi_Mat.Typ   ||'>', LOCATION);
+
+  vMatPrjRec.vMat := pi_Mat;
+
+  pio_EC.SearchInfo := 'Mat.Typ '||vMatPrjRec.vMat.Typ;
+
+
+  IF entMat.isSmcMaterialType(pi_MatTyp => vMatPrjRec.vMat.Typ)
+  THEN
+    -- To set a projectt specific location for the material amaount reversed
+    -- customize below kmpSAPMMGoodsMvtRcvPrj.setSMCLager4GIShippedReverse
+
+    vBatch := L_getSMCBatch4Reverse(vMatPrjRec.vMat);
+
+    kmpSMC.GoodsReceipt(pio_batch        => vBatch
+                       ,pio_Mat          => vMatPrjRec.vMat
+                       ,pio_lager        => vLager
+                       ,pi_locmaterialnr => vMatPrjRec.vMat.ERPMaterialNr
+                       ,pi_operationtype => gloDefSMC.OPERATIONTYPE_GR
+                       ,pi_orderno       => NULL
+                       ,pi_orderitem     => NULL
+                       ,pi_EK            => pio_EK
+                       ,pi_UseMEID       => FALSE);
+
+
+  ELSE
+    kmpERPMMPESPrj.revertBookOutMatShipped(pio_MatPrjRec    => vMatPrjRec
+                                          ,pio_EventContext => pio_EK
+                                          ,pio_EC           => pio_EC);
+
+  END IF;
+
+  -- set ERP_CONTROL.ControlIdReverse for the originally received and
+  -- the reverse message
+  -- precondition 1:1 relation of the action and the reverse action
+  -- DDSAP_ACTION.ReverseAction must be set for the action
+  kmpERPCONTROL.updCtrlIdRev4CancelRcv2ME_ID(pio_ECCurr => pio_EC);
+
+  gloLogPrj.traceOut(' ', LOCATION);
+END L_bookOutMaterialShippedRev; --=========================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_changeMatMasterId
+--
+-- DESCRIPTION: change material master number
+--
+-- HISTORY:     ehe 2016-03-22 created
+--              wf  2018-06-16 added for reverse controls
+--
+-- @param pi_Mat     material entry
+-- @param pio_EK     Event context
+-- @param pio_EC     ERP_CONTROL context
+-- @param pio_GMData ERP Goods Movement row type
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE L_changeMatMasterId (
+  pi_Mat          IN      MAT%ROWTYPE
+ ,pio_EK          IN OUT  gloDefPrj.typEreigniskontextPrj
+ ,pio_EC          IN OUT  ERP_CONTROL%ROWTYPE
+ ,pio_GMData      IN OUT  ERP_GMDATA%ROWTYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'L_changeMatMasterId';
+  vMatPrjRec   gloDefPrj.typMatPrjRec;
+
+BEGIN
+  gloLogPrj.traceIn('pi_Mat.ME_ID <'|| pi_Mat.ME_ID ||'>', LOCATION);
+
+  vMatPrjRec.vMat := pi_Mat;
+  pio_EK.GrundPrj := gloSAPDefPrj.GRUNDPRJ_SAP_CHANGED;
+
+  kmpERPMMPESPrj.changeMatMasterId(
+     pio_MatPrjRec    => vMatPrjRec
+    ,pio_EventContext => pio_EK
+    ,pio_EC           => pio_EC
+    ,pio_GMData       => pio_GMData
+  );
+
+  IF pio_EC.Action = gloDefERPPrj.ACTION_MatMasterChgBySAP_REV
+  THEN
+    -- set ERP_CONTROL.ControlIdReverse for the originally received and the reverse message
+    -- precondition 1:1 relation of the action and the reverse action
+    -- DDSAP_ACTION.ReverseAction must be set for the action
+    kmpERPCONTROL.updCtrlIdRev4CancelRcv2ME_ID(pio_ECCurr => pio_EC);
+  END IF;
+
+  gloLogPrj.traceOut(' ', LOCATION);
+END L_changeMatMasterId; --=================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:    bookGoodsMvtRcv
+--
+-- DESCRIPTION:  book into DB according to business process for telegram
+--               GoodsMvtRcv
+--
+-- HISTORY:      PESPLSQL 2015-01-26 pre-generated
+--               wf 2015-01-26 coded
+--               wf 2021-01-19 pi_tERPChar COM_ERPSIBB-1659
+--
+-- @param pi_tMAT         array of MAT structures (SAPSTD expects single Mat inside)
+-- @param pi_tERP_GMData  array of ERP_GMDATA structures (SAPSTD expects single structure inside)
+-- @param pi_tERPCHAR     array of characteristics if available
+-- @param pio_EC          ERP_CONTROL entry as context
+--
+-- @throws       multiple from called functionality
+--
+-- =========================================================================
+PROCEDURE bookGoodsMvtRcv(
+  pi_tMAT                       IN     tabMAT.typTabRow
+ ,pi_tERP_GMDATA                IN     tabERP_GMDATA.typTabRow
+ ,pi_tERPCHAR                   IN     kmpERPDefPrj.typTabERPCHAR
+ ,pio_EC                        IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'bookGoodsMvtRcv';
+  vEK         gloDefPrj.typEreigniskontextPrj;
+  vMat        MAT%ROWTYPE;
+
+  vtGMData    tabERP_GMDATA.typTabROW;
+BEGIN
+  gloLogPrj.traceIn('ControlID <'||pio_EC.ControlId||
+                    '> Action <' ||pio_EC.Action   ||'>', LOCATION);
+
+  -- fill event context for booking
+  vEK := NULL;
+  vEK.Subsystem       := pio_EC.SubSystem;
+  vEK.SubsystemId     := pio_EC.MsgId;
+  vEK.Ausloeser       := pio_EC.MessageType;
+  vEK.Bemerkung       := 'MsgId='|| pio_EC.MsgId ||' '|| pio_EC.Action;
+
+  -- standard expects just a single material in the GoodsMvtRcv message
+  vMat          := pi_tMat(1);
+  pio_EC.ME_ID  := pi_tMat(1).ME_ID;
+  vtGMData      := pi_tERP_GMDATA;
+
+  CASE
+  WHEN pio_EC.ACTION = gloDefERPPrj.ACTION_GoodsIssueShipped    THEN
+    L_bookOutMaterialShipped(pi_Mat     => vMat
+                            ,pio_EK     => vEK
+                            ,pio_EC     => pio_EC
+                            ,pio_GMData => vtGMData(1));
+
+  WHEN pio_EC.ACTION = gloDefERPPrj.ACTION_GoodsIssueShipped_REV THEN
+    L_bookOutMaterialShippedRev(pi_Mat => vMat
+                                   ,pio_EK => vEK
+                                   ,pio_EC => pio_EC);
+
+  WHEN pio_EC.ACTION IN ( gloDefERPPrj.ACTION_MatMasterChgBySAP
+                         ,gloDefERPPrj.ACTION_MatMasterChgBySAP_REV ) THEN
+    L_changeMatMasterId(
+       pi_Mat       => vMat
+      ,pio_EK       => vEK
+      ,pio_EC       => pio_EC
+      ,pio_GMData   => vtGMData(1)
+    );
+
+   -- COM_ERPSIBB-1659 usage hint for char handling with GoodsMvtRcv message
+   WHEN pio_EC.Action  IN ('my new action using chars')          THEN
+    NULL;
+    -- call new L_LocalProcedure
+    -- for project use cases with chars pass over pi_tERPChar provided by SAP into
+    -- the local procedure and also vMat  start processingby using
+    -- kmpERPCharPrj.processToMatPrjRec for characteristic processing into MAT
+    -- best practice is to put the whale processing for project specific handling
+    -- in a separae package to be called.
+
+  ELSE
+   gloLogPrj.err('SW error: action <'||pio_EC.ACTION||'> not handled! ControlId <'||
+                 pio_EC.ControlId||'>', LOCATION);
+   gloErr4ERP.raiseActionNotHandled(pi_Action => pio_EC.Action);
+  END CASE;
+
+  -- book ERP_GMData
+  FOR vi IN 1..vtGMDATA.COUNT
+  LOOP
+    tabERP_GMData.ins(vtGMDATA(vi));
+  END LOOP;
+
+
+  -- fill pio_EC.FreeUse2/3 used to set TlgInfo on final processing of the ARB
+  pio_EC.FreeUse2 := NULL;
+  gloERPUtilsPrj.setME_ID2FreeUse3   (pio_EC => pio_EC, pi_SkipPreText => TRUE);
+  pio_EC.FreeUse3 := pio_EC.FreeUse3||'/'||vMat.ERPChargeNr;
+
+
+  -- update ERP_CONTROL is done by core
+
+  gloLogPrj.traceOut('ControlID <'          ||pio_EC.ControlId||
+                     '> Action <'           ||pio_EC.Action   ||
+                     '> ME_ID/ERPChargeNr <'||pio_EC.FreeUse3 ||'>' , LOCATION);
+
+END bookGoodsMvtRcv; -- ====================================================
+
+-- =========================================================================
+--Project specific implementation for sestao starts here
+--7 different tlg msg business procedures are called
+--all having the same functionality as GoodsMvtRcv
+-- =========================================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:    bookLocationChangeRcv
+--
+-- DESCRIPTION:  book into DB according to business process for telegram
+--               LocationChangeRcv
+--
+-- HISTORY:      apatra 2023-10-24 created
+--
+-- @param pi_tMAT         array of MAT structures (SAPSTD expects single Mat inside)
+-- @param pi_tERP_GMData  array of ERP_GMDATA structures (SAPSTD expects single structure inside)
+-- @param pi_tERPCHAR     array of characteristics if available
+-- @param pio_EC          ERP_CONTROL entry as context
+--
+-- @throws       multiple from called functionality
+--
+-- =========================================================================
+PROCEDURE bookLocationChangeRcv(
+  pi_tMAT                       IN     tabMAT.typTabRow
+ ,pi_tERP_GMDATA                IN     tabERP_GMDATA.typTabRow
+ ,pi_tERPCHAR                   IN     kmpERPDefPrj.typTabERPCHAR
+ ,pio_EC                        IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'bookLocationChangeRcv';
+  vEK         gloDefPrj.typEreigniskontextPrj;
+  vMat        MAT%ROWTYPE;
+
+  vtGMData    tabERP_GMDATA.typTabROW;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  kmpGoodsMvtRcvPrx.bookLocationChangeRcv(pi_tMAT           =>  pi_tMAT
+                                         ,pi_tERP_GMDATA    =>  pi_tERP_GMDATA
+                                         ,pi_tERPCHAR       =>  pi_tERPCHAR
+                                         ,pio_EC            =>  pio_EC
+  );
+
+  gloLogPrj.traceOut('', LOCATION);
+
+END bookLocationChangeRcv; -- ====================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:    bookSOAssignRcv
+--
+-- DESCRIPTION:  book into DB according to business process for telegram
+--               SOAssignRcv
+--
+-- HISTORY:      apatra 2023-10-24 created
+--
+-- @param pi_tMAT         array of MAT structures (SAPSTD expects single Mat inside)
+-- @param pi_tERP_GMData  array of ERP_GMDATA structures (SAPSTD expects single structure inside)
+-- @param pi_tERPCHAR     array of characteristics if available
+-- @param pio_EC          ERP_CONTROL entry as context
+--
+-- @throws       multiple from called functionality
+--
+-- =========================================================================
+PROCEDURE bookSOAssignRcv(
+  pi_tMAT                       IN     tabMAT.typTabRow
+ ,pi_tERP_GMDATA                IN     tabERP_GMDATA.typTabRow
+ ,pi_tERPCHAR                   IN     kmpERPDefPrj.typTabERPCHAR
+ ,pio_EC                        IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'bookSOAssignRcv';
+  vEK         gloDefPrj.typEreigniskontextPrj;
+  vMat        MAT%ROWTYPE;
+
+  vtGMData    tabERP_GMDATA.typTabROW;
+BEGIN
+  gloLogPrj.traceIn('', LOCATION);
+
+  kmpGoodsMvtRcvPrx.bookSOAssignRcv(pi_tMAT           =>  pi_tMAT
+                                   ,pi_tERP_GMDATA    =>  pi_tERP_GMDATA
+                                   ,pi_tERPCHAR       =>  pi_tERPCHAR
+                                   ,pio_EC            =>  pio_EC
+  );
+
+  gloLogPrj.traceOut('', LOCATION);
+
+END bookSOAssignRcv; -- ====================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:    errorGoodsMvtRcv
+--
+-- DESCRIPTION:  error handling for telegram GoodsMvtRcv (optional)
+--               can be called by Glo_HandlerList configuration to
+--               - ContextName = 'ERP'
+--               - HandlerType = 'postTlgReceiveError'
+--
+-- HISTORY:      PESPLSQL 2015-01-26 generated
+--               wf 2015-04-10 coded
+--
+-- @param pio_EC  ERP_CPONTROL entry
+--
+-- @throws       none
+--
+-- =========================================================================
+PROCEDURE errorGoodsMvtRcv(
+  pio_EC            IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'errorGoodsMvtRcv';
+  vtSAPT_ZGMItem    tabSAPT_ZGMITEM.typTabRow;
+
+BEGIN
+  gloLogPrj.err('error to ControlId <'||pio_EC.ControlId||
+                '> Action <' ||pio_EC.Action   ||
+                '>:' ||pio_EC.ErrorInfo , LOCATION);
+
+  -- get values from  SAPT_ZGMITEM
+  SELECT * BULK COLLECT INTO vtSAPT_ZGMItem
+    FROM SAPT_ZGMItem
+   WHERE ControlId = pio_EC.ControlId;
+
+  -- set the ATTR2/3 of TlgInfo via EC.FreeUse2/3
+  FOR vi IN 1..vtSAPT_ZGMItem.COUNT
+  LOOP
+    pio_EC.MOVETYPE := vtSAPT_ZGMItem(vi).MOVE_TYPE;
+    gloERPUtilsPrj.addMoveType2FreeUse1(pio_EC => pio_EC);
+
+    pio_EC.FreeUse2 := 'PLANT/STGE_LOC: '||vtSAPT_ZGMItem(vi).PLANT||
+                                      '/'||vtSAPT_ZGMItem(vi).STGE_LOC;
+    pio_EC.FreeUse3 := 'MATERIAL/BATCH: '||vtSAPT_ZGMItem(vi).MATERIAL||
+                                      '/'||vtSAPT_ZGMItem(vi).BATCH;
+    EXIT; -- first one is good enough
+  END LOOP;
+
+  -- core updates pio EC and Tlg Info
+
+  gloLogPrj.traceOut(' ', LOCATION);
+
+END errorGoodsMvtRcv; -- ===================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:    postGoodsMvtRcv
+--
+-- DESCRIPTION:  post handling for telegram GoodsMvtRcv (optional)
+--               can be called by Glo_HandlerList configuration to
+--               - ContextName = 'ERP'
+--               - HandlerType = 'postTlgReceive'
+--
+-- HISTORY:      ERP_SIBBNEXTRELEASE 2016-10-18 15:20 generated pre-code -- <<< SIBB-CUSTOMIZE >>>
+--
+-- @param        generated
+--
+-- @throws       none
+--
+-- =========================================================================
+PROCEDURE postGoodsMvtRcv(
+  pio_EC            IN OUT ERP_CONTROL%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME ||'postGoodsMvtRcv';
+
+BEGIN
+  gloLogPrj.traceIn('ControlId <'||pio_EC.ControlId||
+                    '> Action <' ||pio_EC.Action   ||'>', LOCATION);
+
+
+  --  <<< SIBB-CUSTOMIZE >>> project specific post handling of business process
+  -- delete these lines when customizing had been done
+
+  gloLogPrj.trace('post processing to ControlId <'||pio_EC.ControlId||
+                  '> Action <' ||pio_EC.Action    ||'>', LOCATION);
+
+  gloLogPrj.traceOut(' ', LOCATION);
+
+END postGoodsMvtRcv; -- ====================================================
+
+-- =========================================================================
+--
+-- PROCEDURE:   setSMCLager4GIShippedReverse
+--
+-- DESCRIPTION: Procedure sets the storage location for the goods receipt of
+--              a stock manged material amount received
+--              by a reversed goods issue shipped from SAP
+--              from the last stock journal goods issue entry for the batch
+--
+--
+-- USAGE:       Glo_HandlerList entry for
+--              ContextName = 'ContextSMC'
+--              HandlerType = 'preGoodsReceipt'
+--              HandlerName = kmpSAPMMGoodsMvtRcvPrj.setSMCLager4GIShippedReverse
+--              SEQNO       = 1
+--              Condition   = gloERPUtils.isERPSubSystemReceive(
+--                                pi_SubSystem => {pi_SMCCtx.vEK.SubSystem})
+--
+--
+-- HISTORY:     wf 2019-11-23 created
+--
+-- @param pi_SMCCtx   Processing context for GLO_Handlers of stock managed materials
+-- @param pio_Batch   PSI batch  row for the stock managed material to get a goods receipt
+-- @param pio_Lager   PSI lager row to receipt the material amount to
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE setSMCLager4GIShippedReverse (
+  pi_SMCCtx   IN     kmpSMC.typSMCctx
+ ,pio_Batch   IN OUT BATCH%ROWTYPE
+ ,pio_Lager   IN OUT LAGER%ROWTYPE
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'setSMCLager4GIShippedReverse';
+BEGIN
+  gloLogPrj.traceIn('SubSystem <'||pi_SMCCtx.vEK.SubSystemID  ||'> '||
+                    'BatchId <'  ||pio_Batch.BatchId          ||'> '||
+                    'Batch ERPMaterialNr <'||pio_Batch.ERPMaterialNr||'> '||
+                    'Lager FeldBez <'      ||pio_Lager.FeldBez||'>', LOCATION);
+
+  -- determine location used with previous goods issue from stockjournal
+  SELECT SRCFELD, SRCREIHE, SRCPLATZ
+    INTO pio_Lager.FeldBez, pio_Lager.ReiheBez, pio_Lager.PlatzBez
+    FROM STOCKJOURNAL
+   WHERE SEQID = (SELECT MAX(SEQID) FROM STOCKJOURNAL
+                   WHERE BatchId        = pio_Batch.BatchId
+                     AND OPERATIONGROUP = gloDefSMC.OPERATIONGROUP_GI
+                     AND OPERATIONTYPE  = gloDefSMC.OPERATIONTYPE_GI);
+
+
+  gloLogPrj.traceOut('Lager Feldbez <'||pio_Lager.FeldBez ||'>', LOCATION);
+EXCEPTION
+  WHEN NO_DATA_FOUND THEN
+    gloLogPrj.info('No previous operation GI found in Stockjournal for BatchId <' ||
+                   pio_Batch.BatchId||'>', LOCATION);
+
+END setSMCLager4GIShippedReverse; --========================================
+
+-- =========================================================================
+END kmpSAPMMGoodsMvtRcvPrj;
+/

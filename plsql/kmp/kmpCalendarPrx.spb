@@ -1,0 +1,144 @@
+CREATE OR REPLACE PACKAGE BODY
+kmpCalendarPrx AS
+-- =========================================================================
+--
+-- Copyright (C) 2020 PSI Metals
+--
+-- PACKAGE:     kmpCalendarPrx
+--
+-- DESCRIPTION: Calendar information related to each date
+--
+-- HISTORY:     MAH 2023-06-02 created
+--
+-- =========================================================================
+
+-- global constants
+-- ----------------
+PACKNAME  CONSTANT gloLog.typLocation := 'kmpCalendarPrx.';
+
+-- =========================================================================
+--
+-- PROCEDURE:     getProductionDate
+--
+-- DESCRIPTION:   getProductionDay  - counted between 06:00:00 AM and 05:59:59 AM the next day
+--
+-- HISTORY:       MAH  2023-06-15 Created
+--
+-- =========================================================================
+  FUNCTION getProductionDate(p_date IN DATE := SYSDATE) RETURN DATE IS
+    l_hour NUMBER;
+    l_new_date DATE;
+  BEGIN
+    -- Extract the hour from the input date
+    l_hour := TO_NUMBER(TO_CHAR(p_date, 'HH24'));
+
+    IF l_hour < 6 THEN
+      -- If the hour is before 6am, subtract 1 day from the input date
+      l_new_date := p_date - 1;
+    ELSE
+      -- Otherwise, return the input date as is
+      l_new_date := p_date;
+    END IF;
+
+    RETURN TRUNC(l_new_date);
+  END getproductiondate;
+-- =========================================================================
+--
+-- PROCEDURE:     getProductionWeek
+--
+-- DESCRIPTION:   getProductionWeek – a production week starts on Monday and finishes on Sunday
+--
+-- HISTORY:       MAH  2023-06-15 Created
+--
+-- =========================================================================
+
+FUNCTION getProductionWeek(p_date IN DATE := SYSDATE) RETURN VARCHAR2 IS
+  l_week_number VARCHAR2(2);
+BEGIN
+  l_week_number := TO_CHAR(p_date, 'IW');
+  RETURN 'S' || TRUNC(l_week_number);
+END getProductionWeek;
+
+-- =========================================================================
+--
+-- PROCEDURE:     getAMWeek
+--
+-- DESCRIPTION:   getAMWeek – the AM week starts from Wednesday and finished next Tuesday
+--
+-- HISTORY:       MAH  2023-06-15 Created
+--
+-- =========================================================================
+
+FUNCTION getAMWeek(p_date IN DATE := SYSDATE) RETURN VARCHAR2 IS
+  l_adjusted_date DATE;
+  l_week_number varchar2(3);
+BEGIN
+  -- Subtract two days from the input_date so Wednesday becomes the start of the week.
+  l_adjusted_date := p_date - 2;
+
+  -- Extract the week number from the adjusted_date.
+  l_week_number := TO_CHAR(l_adjusted_date, 'IW');
+
+  RETURN 'SM' || TRUNC(l_week_number);
+END getAMWeek;
+
+-- =========================================================================
+--
+-- PROCEDURE:     getProductionMonthly
+--
+-- DESCRIPTION:   getProductionMonth - calendar month 
+--
+-- HISTORY:       MAH  2023-06-15 Created
+--
+-- =========================================================================
+FUNCTION getProductionMonth (p_date IN DATE := SYSDATE) RETURN VARCHAR2 IS
+  l_month VARCHAR2(20);
+  productionDate DATE;
+BEGIN
+  productionDate := getProductionDate(p_date);
+  l_month := TO_CHAR(productionDate, 'Month');
+  
+  RETURN TRIM(l_month);
+END getProductionMonth;
+
+-- =========================================================================
+--
+-- PROCEDURE:     getQuarter
+--
+-- DESCRIPTION:   getQuarter – 4 quarters starting from January to March
+--
+-- HISTORY:       MAH  2023-06-15 Created
+--
+-- =========================================================================
+
+FUNCTION getQuarter(p_date IN DATE := SYSDATE) RETURN VARCHAR2 IS
+  l_quarter NUMBER;
+BEGIN
+  l_quarter := TRUNC((TO_CHAR(p_date, 'Q')));
+
+  RETURN 'Q' || l_quarter;
+END getQuarter;
+
+-- =========================================================================
+--
+-- PROCEDURE:     getHalfYear
+--
+-- DESCRIPTION:   getHalfYear  – Starting from Jan to June - S1 , S2
+--
+-- HISTORY:       MAH  2023-06-15 Created
+--
+-- =========================================================================
+
+FUNCTION getHalfYear(p_date IN DATE := SYSDATE) RETURN VARCHAR2 IS
+  l_halfYear VARCHAR2(2);
+BEGIN
+  IF TO_CHAR(p_date, 'MM') <= '06' THEN
+    l_halfYear := 'S1';
+  ELSE
+    l_halfYear := 'S2';
+  END IF;
+
+  RETURN l_halfYear;
+END getHalfYear;
+-- =========================================================================
+END kmpCalendarPrx;

@@ -1,0 +1,266 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: mahmed $ $Date:: 2023-06-15 20:42:02 +0530 #$ $Revision: 241 $
+tstCalendarPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     tstCalendarPrx
+--
+-- DESCRIPTION: Calendar date related tests 
+--
+-- HISTORY:     mahmed 2023-06-15 created
+--
+-- last update $Author: mahmed $ $Date:: 2023-06-15 20:42:02 +0530 #$ $Revision: 241 $
+--
+-- ===========================================================================
+-- local constants
+-- ---------------
+PACKNAME  CONSTANT gloLog.typLocation := 'tstCalendarPrx.';
+-- local types
+-- -----------
+-- local variables
+-- ---------------
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstGetProductionDateB6
+--
+-- DESCRIPTION: Test Production Date Before 6 
+--
+-- ============================================================================
+PROCEDURE tstGetProductionDateB6
+IS
+    LOCATION CONSTANT   gloLog.typLocation := PACKNAME||'tstGetProductionDateB6';
+    l_input_date DATE;
+    l_expected_date DATE;
+    l_actual_date DATE;
+  BEGIN
+    -- Test case 1: Input date is before 6am.
+    l_input_date := TO_DATE('2023-06-14 03:00:00', 'YYYY-MM-DD HH24:MI:SS');
+    l_expected_date := TO_DATE('2023-06-13', 'YYYY-MM-DD');
+    l_actual_date := kmpCalendarPrx.getProductionDate(l_input_date);
+    -- Verify that the actual date matches the expected date.
+    ut.expect (l_actual_date).to_equal(l_expected_date);
+
+END tstGetProductionDateB6;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstGetProductionDateA6
+--
+-- DESCRIPTION: Test Production Date
+--
+-- ============================================================================
+PROCEDURE tstGetProductionDateA6
+IS
+    LOCATION CONSTANT   gloLog.typLocation := PACKNAME||'tstGetProductionDateA6';
+    l_input_date DATE;
+    l_expected_date DATE;
+    l_actual_date DATE;
+  BEGIN
+    -- Test case 2: Input date is after 6am.
+    l_input_date := TO_DATE('2023-06-14 09:00:00', 'YYYY-MM-DD HH24:MI:SS');
+    l_expected_date := TO_DATE('2023-06-14', 'YYYY-MM-DD');
+    l_actual_date := kmpCalendarPrx.getProductionDate(l_input_date);
+    -- Verify that the actual date matches the expected date.
+    ut.expect (l_actual_date).to_equal(l_expected_date);
+
+END tstGetProductionDateA6;
+
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstGetProductionWeek1
+--
+-- DESCRIPTION: Test Production Week1
+--
+-- ============================================================================
+PROCEDURE tstGetProductionWeek1
+IS
+    LOCATION CONSTANT   gloLog.typLocation := PACKNAME||'tstGetProductionWeek1';
+    l_input_date DATE;
+    l_expected_week VARCHAR2(3);
+    l_actual_week VARCHAR2(3);
+BEGIN
+    -- Test case 1: Input date in the first week of the year.
+    l_input_date := TO_DATE('2023-01-02', 'YYYY-MM-DD');
+    l_expected_week := 'S1';
+    l_actual_week := kmpCalendarPrx.getProductionWeek(l_input_date);
+    -- Verify that the actual week matches the expected week.
+    ut.expect (l_actual_week).to_equal(l_expected_week);
+
+END tstGetProductionWeek1;
+-- ============================================================================
+--
+-- PROCEDURE:   tstGetProductionWeek10
+--
+-- DESCRIPTION: Test Production Week10
+--
+-- ============================================================================
+PROCEDURE tstGetProductionWeek10
+IS
+    LOCATION CONSTANT   gloLog.typLocation := PACKNAME||'tstGetProductionWeek10';
+    l_input_date DATE;
+    l_expected_week VARCHAR2(3);
+    l_actual_week VARCHAR2(3);
+BEGIN
+    -- Test case 2: Input date in the 10th week of the year.
+    l_input_date := TO_DATE('2023-03-07', 'YYYY-MM-DD');
+    l_expected_week := 'S10';
+    l_actual_week := kmpCalendarPrx.getProductionWeek(l_input_date);
+    -- Verify that the actual week matches the expected week.
+    ut.expect (l_actual_week).to_equal(l_expected_week);
+
+END tstGetProductionWeek10;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstGetAMWeekMW
+--
+-- DESCRIPTION: Test AM Week Mid Week
+--
+-- ============================================================================
+ PROCEDURE tstGetAMWeekMW 
+ IS
+    LOCATION CONSTANT   gloLog.typLocation := PACKNAME||'tstGetAMWeekMW';
+    l_input_date DATE;
+    l_expected_week VARCHAR2(4);
+    l_actual_week VARCHAR2(4);
+  BEGIN
+    -- Test case 1: Input date in the middle of the week (Wednesday)
+    l_input_date := TO_DATE('2023-06-14', 'YYYY-MM-DD');
+    l_expected_week := 'SM24';
+    l_actual_week := kmpCalendarPrx.getAMWeek(l_input_date);
+    -- Verify that the actual week matches the expected week.
+    ut.expect (l_actual_week).to_equal(l_expected_week);
+
+  END tstGetAMWeekMW;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstGetAMWeekT
+--
+-- DESCRIPTION: Test AM Week Tuesday
+--
+-- ============================================================================
+ PROCEDURE tstGetAMWeekT 
+ IS
+    LOCATION CONSTANT   gloLog.typLocation := PACKNAME||'tstGetAMWeekT';
+    l_input_date DATE;
+    l_expected_week VARCHAR2(4);
+    l_actual_week VARCHAR2(4);
+  BEGIN
+    -- Test case 2: Input date on a Tuesday
+    l_input_date := TO_DATE('2023-06-20', 'YYYY-MM-DD');
+    l_expected_week := 'SM24';
+    l_actual_week := kmpCalendarPrx.getAMWeek(l_input_date);
+    -- Verify that the actual week matches the expected week.
+    ut.expect (l_actual_week).to_equal(l_expected_week);
+
+  END tstGetAMWeekT;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstGetProductionMonth
+--
+-- DESCRIPTION: Test AM Week Tuesday
+--
+-- ============================================================================
+   PROCEDURE tstGetProductionMonth IS
+    l_input_date DATE;
+    l_expected_month VARCHAR2(20);
+    l_actual_month VARCHAR2(20);
+  BEGIN
+    -- Test case 2: Input date on a Tuesday
+    l_input_date := TO_DATE('2023-06-01 05:00:00', 'YYYY-MM-DD HH24:MI:SS');
+    l_expected_month := 'MAY';
+    l_actual_month := UPPER(kmpCalendarPrx.getProductionMonth(l_input_date));
+    -- Verify that the actual week matches the expected week.
+    ut.expect (l_actual_month).to_equal(l_expected_month);
+END tstGetProductionMonth;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstGetQuarter1
+--
+-- DESCRIPTION: Test Month Quater1 
+--
+-- ============================================================================
+
+  PROCEDURE tstGetQuarter1 IS
+    l_date DATE := TO_DATE('2023-01-15', 'YYYY-MM-DD');
+    l_quarter VARCHAR2(3);
+  BEGIN
+    -- Call the getQuarter function to get the actual quarter.
+    l_quarter := kmpCalendarPrx.getQuarter(l_date);
+
+    -- Verify that the actual quarter matches the expected quarter.
+    ut.expect (l_quarter).to_equal('Q1');
+
+  END tstGetQuarter1;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstGetQuarter2
+--
+-- DESCRIPTION: Test Month Quater2
+--
+-- ============================================================================
+
+  PROCEDURE tstGetQuarter2 IS
+    l_date DATE := TO_DATE('2022-05-15', 'YYYY-MM-DD');
+    l_quarter VARCHAR2(3);
+  BEGIN
+    -- Call the getQuarter function to get the actual quarter.
+    l_quarter := kmpCalendarPrx.getQuarter(l_date);
+
+    -- Verify that the actual quarter matches the expected quarter.
+    ut.expect (l_quarter).to_equal('Q2');
+
+  END tstGetQuarter2;
+
+-- ============================================================================
+--
+-- PROCEDURE:   tstGetHalfYear1
+--
+-- DESCRIPTION: Test Fisrt Half of the Year
+--
+-- ============================================================================
+PROCEDURE tstGetHalfYear1 IS
+    l_date_s1 DATE := TO_DATE('2022-03-15', 'YYYY-MM-DD');
+    l_halfYear_s1 VARCHAR2(2);
+    
+  BEGIN
+    -- Call the getQuarter function with a date in S1.
+    l_halfYear_s1 := kmpCalendarPrx.getHalfYear(l_date_s1);
+
+    -- Verify that the actual half-year matches the expected half-year.
+    ut.expect (l_halfYear_s1).to_equal('S1');
+
+  END tstGetHalfYear1;
+
+  -- ============================================================================
+--
+-- PROCEDURE:   tstGetHalfYear2
+--
+-- DESCRIPTION: Test Second Half of the Year
+--
+-- ============================================================================
+PROCEDURE tstGetHalfYear2 IS
+     l_date_s2 DATE := TO_DATE('2022-09-15', 'YYYY-MM-DD');
+     l_halfYear_s2 VARCHAR2(2);
+  BEGIN
+     -- Call the getQuarter function with a date in S2.
+    l_halfYear_s2 := kmpCalendarPrx.getHalfYear(l_date_s2);
+
+    -- Verify that the actual half-year matches the expected half-year.
+    ut.expect (l_halfYear_s2).to_equal('S2');
+
+  END tstGetHalfYear2;
+-- =============================================================================
+END tstCalendarPrx;
+
+
+
+

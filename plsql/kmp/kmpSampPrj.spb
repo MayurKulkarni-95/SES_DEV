@@ -1,0 +1,1657 @@
+CREATE OR REPLACE PACKAGE BODY AMSESTP.-- (PRJ) last update $Author: lnevrala $ $Date:: 2023-08-30 21:26:39 +0530 #$ $Revision: 781 $
+-- (STD) last update #Author: ASprock # #Date:: 2020-06-23 09:40:06 +0200 ## #Revision: 172797 #
+kmpSampPrj AS
+-- ===========================================================================
+--
+-- Copyright (C) 2008 PSI BT
+--
+-- PACKAGE:      kmpSampPrj
+--
+-- DESCRIPTION:  project specifc functions of the sampling administration
+--
+-- HISTORY:      spo  27.06.08 created
+--               spo  25.05.11 Use REFTYPE, REFKEY instead of ME_ID
+--               spo  07.05.12 support flexible material reference in sample planning
+--
+-- ===========================================================================
+--
+-- Local constants
+-- ---------------
+PACKNAME CONSTANT gloLog.typLocation := 'kmpSampPrj.';
+--
+-- Local variables
+-- ---------------
+vgSampleTakenEvent      BOOLEAN     := FALSE;  -- create QM event when a sample is taken
+vgSampleBookDimension   BOOLEAN     := FALSE;  -- create geo change event when a sample is taken
+
+-- ===========================================================================
+--
+-- PROCEDURE:    L_getParameters
+--
+-- DESCRIPTION:  set global variables according to parameters
+--
+-- HISTORY:      spo  30.08.06 created
+--               spo  02.03.11 extended to read further parameters
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE L_getParameters
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'L_getParameters';
+  vParVal    glo_parameter.wertstring%TYPE;
+BEGIN
+  vParVal  := gloParameterPrj.getSAMPLE_TAKEN_WITH_EVENT  (pi_Bezug => 'X', pi_Default => glo.FLAG_NO);
+  vgSampleTakenEvent := glo.to_BOOLEAN(vParVal);
+
+  vParVal  := gloParameterPrj.getSAMPLE_BOOKDIMENSION  (pi_Bezug => 'X', pi_Default => glo.FLAG_NO);
+  vgSampleBookDimension := glo.to_BOOLEAN(vParVal);
+
+  gloLogPrj.traceOut('Create event for sample taken: '||glo.to_Varchar(vgSampleTakenEvent), LOCATION);
+  gloLogPrj.traceOut('Create geo change event when a sample is taken: '||glo.to_Varchar(vgSampleBookDimension), LOCATION);
+END L_getParameters;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    SetSampleID
+--
+-- DESCRIPTION:  create sample ID from information contained in SampMat and
+--               set it in SampMat.
+--
+--               This procedure does no update.
+--               It only modifies the variable pio_SampMat!
+--
+-- HISTORY:      spo  27.06.08 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE SetSampleID(
+  pio_Samp_Mat         IN OUT SAMP_MAT%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'SetSampleID';
+  vPosition   VARCHAR2(1);
+  vLocation   VARCHAR2(6);
+  vSeq        NUMBER;
+BEGIN
+  --
+  -- <<<CUSTOMIZE>>>: to be set project specific!!!
+  --
+  IF pio_Samp_Mat.Samp_Ident IS NULL THEN
+
+    gloLogPrj.Trace('Creating new sample ID',LOCATION);
+        
+    IF pio_Samp_Mat.Samp_Place = 'HEAD' THEN
+      vPosition := 'A';
+    ELSIF pio_Samp_Mat.Samp_Place = 'TAIL' THEN
+      vPosition := 'B';  
+    END IF;
+    
+    SELECT COUNT(*) INTO vSeq FROM Samp_Mat 
+    WHERE RefLocalId = pio_Samp_Mat.RefLocalId;
+    vSeq := vSeq +1; 
+    
+    pio_Samp_Mat.Samp_Ident := pio_Samp_Mat.RefLocalId
+                               ||NVL(vPosition,'-')
+                               ||NVL(pio_Samp_Mat.SAMPKIND,'-')
+                               ||NVL(pio_Samp_Mat.DIRECTION,'-')
+                               ||'XXX' -- TODO waiting if we can get data from L2
+                               ||'-'||vSeq;
+    
+	
+    gloLogPrj.Trace('New sample ID: '||pio_Samp_Mat.Samp_Ident,LOCATION);
+    gloLogPrj.traceOut('Finished creating sample ID',LOCATION);
+--    pio_Samp_Mat.Samp_Ident := pio_Samp_Mat.REFTYPE ||'/'||
+--                               pio_Samp_Mat.REFKEY ||'/'||
+--                               pio_Samp_Mat.Anlage||'/'||
+--                               TO_CHAR(pio_Samp_Mat.SampMatID);
+  END IF;
+END SetSampleID;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    SetHeatID
+--
+-- DESCRIPTION:  lookup heatID for SampMat.REFTYPE, REFKEY and set it in SampMat.
+--
+--               This procedure does no update.
+--               It only modifies the variable pio_SampMat!
+--
+-- HISTORY:      spo  30.06.08 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE SetHeatID(
+  pio_Samp_Mat         IN OUT SAMP_MAT%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'SetHeatID';
+  vMat     MAT%ROWTYPE;
+BEGIN
+  --
+  -- <<<CUSTOMIZE>>>: to be set project specific!!!
+  --
+  IF pio_Samp_Mat.HeatID IS NULL THEN
+    IF pio_Samp_Mat.REFTYPE IS NOT NULL AND pio_Samp_Mat.REFKEY IS NOT NULL THEN
+       pio_Samp_Mat.HeatID := entQMIFrequencyPESPrj.getHeatID(pio_Samp_Mat.REFTYPE, pio_Samp_Mat.REFKEY);
+    END IF;
+  END IF;
+END SetHeatID;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    SetTestArea
+--
+-- DESCRIPTION:  lookup Test Area for SampMat.ANLAGE and set it in SampMat.
+--
+--               This procedure does no update.
+--               It only modifies the variable pio_SampMat!
+--
+-- HISTORY:      spo  30.06.08 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE SetTestArea(
+  pio_Samp_Mat         IN OUT SAMP_MAT%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'SetTestArea';
+  vAnlage           ANLAGE%ROWTYPE;
+BEGIN
+  --
+  -- <<<CUSTOMIZE>>>: to be set project specific!!!
+  --
+  IF pio_Samp_Mat.TestArea IS NULL THEN
+    gloLogPrj.Trace('Setting of TestArea not implemented!',LOCATION);
+    --
+    -- example
+    --
+    -- IF pio_SampMat.ANLAGE IS NOT NULL THEN
+    --   tabAnlage.sel (pio_SampMat.ANLAGE, vAnlage, pi_ForUpdate=>FALSE, pi_Raise=>FALSE);
+    --   pio_Samp_Mat.TestArea := vAnlage.Bereich;
+    -- END IF;
+  END IF;
+END SetTestArea;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    setRefLocalID
+--
+-- DESCRIPTION:  lookup local ident for SampMat.REFTYPE, REFKEY and set it
+--               in SampMat.REFLOCALID
+--
+--               This procedure does no update.
+--               It only modifies the variable pio_SampMat!
+--
+-- HISTORY:      spo  25.05.11 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE setRefLocalID(
+  pio_Samp_Mat         IN OUT SAMP_MAT%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'setRefLocalID';
+BEGIN
+  IF pio_Samp_Mat.REFKEY IS NOT NULL THEN
+    IF pio_Samp_Mat.REFTYPE = gloDefQM.REFTYPE_MAT THEN
+      IF pio_Samp_Mat.QTAG IS NOT NULL AND pio_Samp_Mat.QTAG <> kmpQMMGPes.QTAG_NOTAVAILABLE THEN
+        pio_Samp_Mat.REFLOCALID := kmpQTAGQM.getMatname2QTag (pio_Samp_Mat.QTAG);
+      ELSE
+        SELECT Bezeichnung INTO pio_Samp_Mat.REFLOCALID
+        FROM MAT
+        WHERE ME_ID = pio_Samp_Mat.REFKEY;
+      END IF;
+    ELSIF pio_Samp_Mat.REFTYPE = gloDefQM.REFTYPE_BATCH THEN
+        SELECT BATCHNO INTO pio_Samp_Mat.REFLOCALID
+        FROM BATCH
+        WHERE BATCHID = pio_Samp_Mat.REFKEY;
+    ELSIF pio_Samp_Mat.REFTYPE = gloDefQM.REFTYPE_LOT THEN
+        SELECT LotName INTO pio_Samp_Mat.REFLOCALID
+        FROM LOT
+        WHERE LOTID = pio_Samp_Mat.REFKEY;
+    ELSIF pio_Samp_Mat.REFTYPE IS NOT NULL THEN
+      gloLogPrj.Trace('Setting of RefLocalID for REFTYPE '||pio_Samp_Mat.REFTYPE||' not implemented!',LOCATION);
+      --
+      -- <<<CUSTOMIZE>>>: add project specific reftypes!!!
+      --
+    END IF;
+  END IF;
+END setRefLocalID;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    completeMatRef
+--
+-- DESCRIPTION:  if only Refkey is set, add matching reftype and
+--               reflocalid
+--
+--               This procedure does no update.
+--               It only modifies the variable pio_SampMat!
+--
+-- HISTORY:      spo  08.11.12 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE completeMatRef(
+  pio_Samp_Mat         IN OUT SAMP_MAT%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'completeMatRef';
+BEGIN
+  IF pio_Samp_Mat.REFTYPE IS NULL AND
+     pio_Samp_Mat.REFKEY IS NOT NULL THEN
+    IF tabMat.exist (pio_Samp_Mat.REFKEY) THEN
+      pio_Samp_Mat.REFTYPE := gloDefQM.REFTYPE_MAT;
+    ELSIF tabBatch.exist (pio_Samp_Mat.REFKEY) THEN
+      pio_Samp_Mat.REFTYPE := gloDefQM.REFTYPE_BATCH;
+    ELSIF tabLot.exist (pio_Samp_Mat.REFKEY) THEN
+      pio_Samp_Mat.REFTYPE := gloDefQM.REFTYPE_LOT;
+    --
+    -- <<<CUSTOMIZE>>>: add project specific reftypes!!!
+    --
+    ELSE
+      gloLogPrj.Trace('No REFTYPE found for REFKEY <'||pio_Samp_Mat.REFKEY||'>!',LOCATION);
+    END IF;
+  END IF;
+  setRefLocalID(pio_Samp_Mat);
+END completeMatRef;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   RequestAllResults
+--
+-- DESCRIPTION: Lookup characteristics for all tests of sample and send request to Lab.
+--              Invoked from kmpSampPes.requestResults, which the standard
+--              calls on sampleTaken.
+--              Since 5.09
+--
+-- @param  pi_Samp_Mat     samp_mat record of sample
+-- @param  po_Transmitted  TRUE->samp state changes to TRALA
+--
+-- HISTORY:     bzv  17.12.14 telegram generation is triggered
+--
+-- EXCEPTION:   none
+--
+-- ===========================================================================
+PROCEDURE RequestAllResults(
+  pi_Samp_Mat         IN      SAMP_MAT%ROWTYPE,
+  po_Transmitted          OUT BOOLEAN
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'RequestAllResults';
+  vCount            NUMBER;
+  --
+  vTlg tlgPESxLab.TTestOrderPES2Lab;
+BEGIN
+  gloLogPrj.TraceIn('SampMatId='||pi_Samp_Mat.SampMatId||' Samp_ident='||pi_Samp_Mat.Samp_Ident,LOCATION);
+  po_Transmitted := FALSE;
+
+  -- <<<CUSTOMIZE>>>: fill Lab Request telegram with characteristic names
+  -- <<<CUSTOMIZE>>>: send telegram, return po_Transmitted := TRUE
+  po_Transmitted := TRUE;
+  kmpTlgPESxLabPrj.generateTestOrderPES2Lab(pi_sampIdent => pi_Samp_Mat.Samp_Ident,
+                                            pi_Receiver  => 'LAB',
+                                            pi_Sender    => 'PSI',
+                                            pi_TlgSeqNo  => NULL,
+                                            pi_sendTlg   => po_Transmitted,
+                                            po_Tlg       => vTlg);
+END RequestAllResults;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   RequestResults
+--
+-- DESCRIPTION: Since 5.09 only kept for backward compatibility.
+--              kmpSampPes.requestResults invokes this in a loop for
+--              each test of a sample.
+--              Hint: RequestAllResults is afterwards invoked once per sample.
+--
+-- HISTORY:     spo  27.06.08 created
+--              spo  09.08.11 changed logic: request results according to
+--                            test instructions
+--              spo  04.03.13 added parameter po_Transmitted
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE RequestResults(
+  pi_Samp_Mat         IN      SAMP_MAT%ROWTYPE,
+  pi_TInstrID         IN      TESTINSTRUCTION.TestInstructionID%TYPE,
+  po_Transmitted          OUT BOOLEAN
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'RequestResults';
+  vCount            NUMBER;
+BEGIN
+  -- gloLogPrj.Trace('Creating Request to Lab not implemented!',LOCATION);
+  po_Transmitted := FALSE;
+
+  -- <<<CUSTOMIZE>>>: if applicable send Lab Request telegram for one test
+  -- <<<CUSTOMIZE>>>: 5.09: Normally this should be done in RequestAllResults
+END RequestResults;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   PrintSampleLabel
+--
+-- DESCRIPTION: Initiate printing of sample label
+--
+-- HISTORY:     spo  03.07.08 created
+--              spo  24.01.13 added pi_NumOfLables
+--              spo  24.04.13 added more parameters
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE PrintSampleLabel(
+  pi_Samp_Mat         IN  SAMP_MAT%ROWTYPE,
+  pi_NumOfLables      IN  INTEGER := 1,
+  pi_LngCode          IN  VARCHAR2 := NULL,
+  pi_Report           IN  VARCHAR2 := NULL,
+  pi_Printer          IN  VARCHAR  := NULL,
+  pi_Preview          IN  VARCHAR2 := NULL, -- Y/N
+  po_Bewnr            OUT NUMBER
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'PrintSampleLabel';
+  vBewNr      NUMBER;
+BEGIN
+  gloLogPrj.Trace('Printing of sample labels not implemented!',LOCATION);
+
+  -- <<<CUSTOMIZE>>>: create printing order in PSIDRUAUFTRAG with data from pi_Samp_Mat
+  po_Bewnr := vBewNr;
+END PrintSampleLabel;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   PrintLabel4ExtSamp
+--
+-- DESCRIPTION: Initiate printing of sample label for external sample
+--
+-- HISTORY:     spo  04.09.14 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE PrintLabel4ExtSamp(
+  pi_Samp_Mat         IN  SAMP_MAT%ROWTYPE,
+  pi_Mat4ExtSample    IN  MAT4EXTSAMPLE%ROWTYPE,
+  pi_NumOfLables      IN  INTEGER := 1,
+  pi_LngCode          IN  VARCHAR2 := NULL,
+  pi_Report           IN  VARCHAR2 := NULL,
+  pi_Printer          IN  VARCHAR  := NULL,
+  pi_Preview          IN  VARCHAR2 := NULL, -- Y/N
+  po_Bewnr            OUT NUMBER
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'PrintLabel4ExtSamp';
+  vBewNr      NUMBER;
+BEGIN
+  gloLogPrj.Trace('Printing of sample labels not implemented!',LOCATION);
+
+  -- <<<CUSTOMIZE>>>: create printing order in PSIDRUAUFTRAG
+  --                  with data from pi_Samp_Mat and pi_Mat4ExtSample
+  po_Bewnr := vBewNr;
+END PrintLabel4ExtSamp;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   CheckResults4SampLock
+--
+-- DESCRIPTION: user Exit for function 'Lock sample until result available'.
+--              Checks whether the given sample has SampLock='Y'
+--              and results have not yet been received.
+--              If this is the case, po_Success returns FALSE and
+--              the corresponding SAMP_MAT record is returned in po_SampMat
+--              for usage in messages.
+--              If this is not the case, po_Success returns TRUE
+--              and po_SAMPMAT returns NULL.
+--
+--
+-- HISTORY:     mw   24.02.09 created
+--              spo  31.08.11 logic changed: handle only specific sample
+--              spo  03.07.13 logic changed: wait until all results
+--                            available and valid
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE CheckResults4SampLock(
+  pi_SampMatID      IN      SAMP_MAT.SampMatID%TYPE,
+  po_Success           OUT  BOOLEAN,
+  po_SampMat           OUT  SAMP_MAT%ROWTYPE
+  )
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'CheckResults4SampLock';
+  vSamp_Mat         Samp_Mat%ROWTYPE;
+  vSamp_MatR        Samp_Mat%ROWTYPE;
+  vCnt              INTEGER;
+BEGIN
+  gloLogPrj.traceIn ('pi_SampMatID: <'|| pi_SampMatID ||'>', LOCATION);
+  po_Success := TRUE;
+  po_SampMat := NULL;
+
+  tabSAMP_MAT.sel (pi_SampMatID, vSamp_Mat, FALSE, FALSE);
+  IF NVL(vSamp_Mat.SampLock, glo.FLAG_NO) = glo.FLAG_YES THEN
+    kmpSampPes.EvalSampResultStatus(pi_SampMatID);
+    tabSAMP_MAT.sel (pi_SampMatID, vSamp_Mat, FALSE, FALSE);
+
+    IF vSamp_Mat.Samp_State NOT IN (entSampPes.SAMP_STATE_FINISHED,
+                                    entSampPes.SAMP_STATE_CLOSED) THEN
+    -- <<<CUSTOMIZE>>>: maybe add these states:
+    -- SAMP_STATE_NOTTAKEN
+    -- SAMP_STATE_REJECTED
+    -- SAMP_STATE_INVALIDATED
+      gloLogPrj.Trace('Sample does not have sufficient results!', LOCATION);
+      po_SampMat := vSamp_Mat;
+      po_Success := FALSE;
+    END IF;
+  END IF;
+END CheckResults4SampLock;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   getOptions4SampLock
+--
+-- DESCRIPTION: user Exit for function 'Lock sample until result available'.
+--              Returns values for defect creation
+--              (defect type, defect origin etc)
+--              Replaces use of entry 'SAMPLOCK' in tables SIVCONFIG_HEAD, SIVCONFIG
+--
+-- HISTORY:     spo  18.11.13 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE getOptions4SampLock(
+  pio_SampMat       IN OUT  SAMP_MAT%ROWTYPE,
+  po_DefectType        OUT  MATFEHLER.FEHLERTYP%TYPE,
+  po_DefectOrigin      OUT  MATFEHLER.FEHLERVERURSACHER%TYPE,
+  po_Responsible       OUT  MATFEHLER.FEHLERMANDANT%TYPE,
+  po_Severity          OUT  MATFEHLER.AUSPRAEGUNG%TYPE,
+  po_BlockMode         OUT  MATFEHLER.BLOCKMODE%TYPE,
+  po_BlockSteptype     OUT  MATFEHLER.BLOCKAGTYP%TYPE,
+  pio_EK            IN OUT  gloDefprj.typEreigniskontextprj,
+  pio_EAttr_L       IN OUT  gloDef.typEreignisAttr_L
+  )
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'getOptions4SampLock';
+BEGIN
+  -- <<<CUSTOMIZE>>> project may implement a rule or other defaults
+  po_DefectType        := gloDefQM.DEFAULT_SAMPLOCK_DEFECTTYPE;
+  po_DefectOrigin      := gloDefQM.DEFAULT_SAMPLOCK_DEFECTORIGIN;
+  po_Responsible       := gloDefQM.DEFAULT_SAMPLOCK_RESPONSIBLE;
+  po_Severity          := gloDefQM.DEFAULT_SAMPLOCK_SEVERITY;
+  po_BlockMode         := gloDefQM.DEFAULT_SAMPLOCK_BLOCKMODE;
+  po_BlockSteptype     := gloDefQM.DEFAULT_SAMPLOCK_BLOCKSTEPTYPE;
+END;
+
+-- ===========================================================================
+-- FUNCTION:    needsSampLock
+--
+-- DESCRIPTION: Check if a sample has the SAMPLOCK flag set and
+--              has missing results
+--
+--              pio_SampMat       = Sample record
+--              pio_EK            = event context from caller
+--              pio_EAttr_L       = event attributes
+--
+-- HISTORY:      spo   18.11.13  creation
+--
+-- ===========================================================================
+FUNCTION  needsSampLock(
+  pio_SampMat        IN OUT  SAMP_MAT%ROWTYPE,
+  pio_EK             IN OUT  gloDefprj.typEreigniskontextprj,
+  pio_EAttr_L        IN OUT  gloDef.typEreignisAttr_L
+  ) RETURN BOOLEAN
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'needsSampLock';
+  vRet              BOOLEAN;
+  vSamp_MatR        Samp_Mat%ROWTYPE;
+  vCnt              INTEGER;
+BEGIN
+  gloLogPrj.traceIn ('SampMatID: <'|| pio_SampMat.SampMatID ||'>', LOCATION);
+
+  -- <<<CUSTOMIZE>>>: project may implement a rule or other logic
+  vRet := FALSE;
+  IF NVL(pio_SampMat.SampLock, glo.FLAG_NO) = glo.FLAG_YES THEN
+    IF pio_SampMat.dtTaken IS NOT NULL AND
+       pio_SampMat.Samp_State NOT IN (entSampPes.SAMP_STATE_FINISHED,
+                                      entSampPes.SAMP_STATE_CLOSED) THEN
+      vRet := TRUE;
+    END IF;
+  END IF;
+  gloLogPrj.traceOut ('RETURN: <'|| glo.TO_VARCHAR(vRet) ||'>', LOCATION);
+  RETURN vRet;
+END needsSampLock;
+
+-- ===========================================================================
+-- PROCEDURE:   performSampLock
+--
+-- DESCRIPTION: lock material(s) related to sample that has the SAMPLOCK
+--              flag set and has missing results
+--
+--              pio_SampMat       = Sample record
+--              pio_EK            = event context from caller
+--              pio_EAttr_L       = event attributes
+--
+-- HISTORY:      spo   18.11.13  creation
+--
+-- ===========================================================================
+PROCEDURE  performSampLock(
+  pio_SampMat        IN OUT  SAMP_MAT%ROWTYPE,
+  pio_EK             IN OUT  gloDefprj.typEreigniskontextprj,
+  pio_EAttr_L        IN OUT  gloDef.typEreignisAttr_L
+  )
+IS
+  LOCATION   CONSTANT gloLog.typLocation := PACKNAME||'performSampLock';
+  vDefectType        MATFEHLER.FEHLERTYP%TYPE;
+  vDefectOrigin      MATFEHLER.FEHLERVERURSACHER%TYPE;
+  vResponsible       MATFEHLER.FEHLERMANDANT%TYPE;
+  vSeverity          MATFEHLER.AUSPRAEGUNG%TYPE;
+  vBlockMode         MATFEHLER.BLOCKMODE%TYPE;
+  vBlockSteptype     MATFEHLER.BLOCKAGTYP%TYPE;
+  vMAT_L             gloDefPes.typMat_L;
+  vFound             BOOLEAN;
+  vRemark            matfehler.bemerkung%TYPE;
+  vMatPrj            gloDefPrj.typMatPrjRec;
+  vFehlerAct_L       gloDefPES.typMatFehler_L;
+  vFehler_L          gloDefPES.typMatFehler_L;
+  vFehlerRec         MATFEHLER%ROWTYPE;
+  vCntFehler         INTEGER;
+BEGIN
+  --
+  -- get definition of SAMPLOCK defect data
+  --
+  kmpSampPrj.getOptions4SampLock(pio_SampMat,
+     vDefectType, vDefectOrigin, vResponsible, vSeverity,
+     vBlockMode, vBlockSteptype, pio_EK, pio_EAttr_L);
+  IF vDefectType IS NULL THEN
+    gloLogPrj.warn('SAMPLOCK definition incomplete: defect type is NULL!',LOCATION);
+    RETURN;
+  END IF;
+
+  vMAT_L.DELETE;
+  -- <<<CUSTOMIZE>>> projects have to decide whether only sampled material
+  --                 or all materials in test lot need to be locked
+  --                 (i.e. by standard no locks will be done!)
+  --
+  -- ...fill vMAT_L here...
+  --
+  FOR vi IN 1..vMAT_L.COUNT LOOP
+    --
+    -- get current material defects
+    --
+    kmpMatFehlerPes.getActMatFehler (vMAT_L(vi).ME_ID, vFehlerAct_L);
+    vCntFehler := 0;
+    vFehler_L.DELETE;
+
+    vFound := FALSE;
+    -- check if defect has already been inserted before
+    FOR vi IN 1..vFehlerAct_L.COUNT LOOP
+      IF vFehlerAct_L(vi).Fehlertyp         = vDefectType AND
+         vFehlerAct_L(vi).Fehlerverursacher = vDefectOrigin AND
+         vFehlerAct_L(vi).BEMERKUNG LIKE '%<'||pio_SampMat.Samp_Ident||'>%' THEN
+        vFound := TRUE;
+        EXIT;
+      END IF;
+    END LOOP;
+    IF NOT vFound THEN
+      --
+      -- create defect record
+      --
+      vRemark := 'Wait for result of blocking sample <' || pio_SampMat.Samp_Ident || '>.';
+      vFehlerRec := NULL;
+      tabMatFehler.init(vFehlerRec);
+      vFehlerRec.me_id              := vMAT_L(vi).ME_ID;
+      vFehlerRec.lfd_nr             := NULL;
+      vFehlerRec.erfasser           := gloEnv.getUserId;
+      vFehlerRec.bemerkung          := vRemark;
+      vFehlerRec.FehlerVerursacher  := vDefectOrigin;
+      vFehlerRec.fehlertyp          := vDefectType;
+      vFehlerRec.auspraegung        := vSeverity;
+      vFehlerRec.FehlerMandant      := vResponsible;
+
+      IF vBlockMode = gloDefQM.BLOCKMODE_IMMEDIATE THEN
+        vFehlerRec.kzsperrt     := glo.FLAG_YES;
+      ELSIF vBlockMode = gloDefQM.BLOCKMODE_NONE THEN
+        vFehlerRec.kzsperrt     := glo.FLAG_NO;
+      ELSIF vBlockMode IN (gloDefQM.BLOCKMODE_BEFORE, gloDefQM.BLOCKMODE_AFTER) THEN
+        vFehlerRec.kzsperrt     := glo.FLAG_NO;
+        vFehlerRec.BlockMode    := vBlockMode;
+        vFehlerRec.BlockAgtyp   := vBlockSteptype;
+      END IF;
+
+      vCntFehler := vCntFehler +1;
+      vFehler_L(vCntFehler) := vFehlerRec;
+    END IF;
+    --
+    -- now book the defects if any
+    --
+    IF vCntFehler > 0 THEN
+      entMat.sel (vMAT_L(vi).ME_ID, vMatPrj);
+      kmpPES.MatFehlerErfassen(vMatPrj, pio_EK, vFehler_L, pio_EAttr_L);
+    END IF;
+  END LOOP;
+END;
+
+-- ===========================================================================
+-- PROCEDURE:   releaseSampLock
+--
+-- DESCRIPTION: unlock material(s) related to sample that has the SAMPLOCK
+--              flag set and has no more missing results
+--
+--              pio_SampMat       = Sample record
+--              pio_EK            = event context from caller
+--              pio_EAttr_L       = event attributes
+--
+-- HISTORY:      spo   18.11.13  creation
+--
+-- ===========================================================================
+PROCEDURE  releaseSampLock(
+  pio_SampMat        IN OUT  SAMP_MAT%ROWTYPE,
+  pio_EK             IN OUT  gloDefprj.typEreigniskontextprj,
+  pio_EAttr_L        IN OUT  gloDef.typEreignisAttr_L
+  )
+IS
+  LOCATION   CONSTANT gloLog.typLocation := PACKNAME||'releaseSampLock';
+  vDefectType        MATFEHLER.FEHLERTYP%TYPE;
+  vDefectOrigin      MATFEHLER.FEHLERVERURSACHER%TYPE;
+  vResponsible       MATFEHLER.FEHLERMANDANT%TYPE;
+  vSeverity          MATFEHLER.AUSPRAEGUNG%TYPE;
+  vBlockMode         MATFEHLER.BLOCKMODE%TYPE;
+  vBlockSteptype     MATFEHLER.BLOCKAGTYP%TYPE;
+  vMAT_L             gloDefPes.typMat_L;
+  vFehler_L          gloDefPES.typMatFehler_L;
+  vCntFehler         INTEGER;
+  vFehlerRec         MATFEHLER%ROWTYPE;
+  vMatPrj            gloDefPrj.typMatPrjRec;
+BEGIN
+  --
+  -- get definition of SAMPLOCK defect data
+  --
+  kmpSampPrj.getOptions4SampLock(pio_SampMat,
+     vDefectType, vDefectOrigin, vResponsible, vSeverity,
+     vBlockMode, vBlockSteptype, pio_EK, pio_EAttr_L);
+  IF vDefectType IS NULL THEN
+    gloLogPrj.warn('SAMPLOCK definition incomplete: defect type is NULL!',LOCATION);
+    RETURN;
+  END IF;
+
+  vMAT_L.DELETE;
+  -- <<<CUSTOMIZE>>> projects have to decide whether only sampled material
+  --                 or all materials in test lot need to be locked
+  --                 (i.e. by standard no unlocks will be done!)
+  --
+  -- ...fill vMAT_L here...
+  --
+  FOR vi IN 1..vMAT_L.COUNT LOOP
+    -- find all locks to be removed
+    -- we make use of the fact that the sample ident is contained in the remark in <> brackets
+    --
+    vCntFehler := 0;
+    vFehler_L.DELETE;
+    FOR vMF IN (SELECT mf.* FROM matfehler mf
+              WHERE mf.ME_ID             = vMAT_L(vi).ME_ID
+              AND   mf.Fehlertyp         = vDefectType
+              AND   mf.Fehlerverursacher = vDefectOrigin
+              AND   mf.BEMERKUNG LIKE '%<'||pio_SampMat.Samp_Ident||'>%')
+    LOOP
+      IF vMF.sys_kz       = gloDef.SYS_KZ_aktiv AND
+         vMF.FLAGISACTIVE = glo.FLAG_YES  THEN
+        vFehlerRec := NULL;
+        tabMatFehler.init(vFehlerRec);
+        vFehlerRec.me_id          := vMAT_L(vi).ME_ID;
+        vFehlerRec.lfd_nr         := vMF.lfd_nr;
+
+        vCntFehler := vCntFehler +1;
+        vFehler_L(vCntFehler) := vFehlerRec;
+      END IF;
+    END LOOP;
+    --
+    -- now set the defects deleted if any
+    --
+    IF vCntFehler > 0 THEN
+      entMat.sel (vMAT_L(vi).ME_ID, vMatPrj);
+      kmpPES.MatFehlerLoeschen(vMatPrj, pio_EK, vFehler_L, pio_EAttr_L);
+    END IF;
+  END LOOP;
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    checkSampMat4Inheritance
+--
+-- DESCRIPTION:  Checks for a given sample and a new material with ME_Id_Child
+--               whether the sample should be inherited from mother to child.
+--
+-- RETURN:       TRUE if to inherit,
+--               FALSE if not to inherit,
+--
+-- HISTORY:      hau  12.07.10 created
+--
+-- ===========================================================================
+FUNCTION checkSampMat4Inheritance(
+  pi_Samp_Mat        IN  Samp_Mat%ROWTYPE,
+  pi_ME_IdChild      IN  Mat.ME_Id%TYPE,
+  pi_P_StatusMother  IN  Mat.P_Status%TYPE
+)  RETURN BOOLEAN
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'checkSampMat4Inheritance';
+  vInherit          BOOLEAN;
+BEGIN
+  --
+  -- for the time being return TRUE
+  --
+  vInherit := TRUE;
+  --
+  -- define here: project specific conditions when to inherit samples or not
+  --
+  -- IF ...
+  -- THEN
+  --   vInherit := FALSE;
+  -- END IF;
+
+  RETURN vInherit;
+  --
+END checkSampMat4Inheritance;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   preInheritSamples
+--
+-- DESCRIPTION: project specific actions before inherit samples
+--
+-- HISTORY:     spo  26.06.13 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE preInheritSamples(
+  pi_ME_IDMother       IN     MAT.ME_ID%TYPE,
+  pi_ME_IDChild        IN     MAT.ME_ID%TYPE,
+  pi_MatBezChild       IN     MAT.Bezeichnung%TYPE,
+  pi_MotherConsumed    IN     BOOLEAN,
+  pi_SampleToBeCopied  IN     BOOLEAN,
+  pi_SampleToBeMoved   IN     BOOLEAN,
+  pio_SampMatRec       IN OUT SAMP_MAT%ROWTYPE
+  )
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'preInheritSamples';
+BEGIN
+  gloLogPrj.traceIn('pi_ME_IDMother: <'||pi_ME_IDMother||
+                    '>, pi_ME_IDChild: <'||pi_ME_IDChild||
+                    '>, pi_MotherConsumed: <'||gloTxt.BoolToString (pi_MotherConsumed)||
+                    '>, pi_SampleToBeCopied: <'||gloTxt.BoolToString (pi_SampleToBeCopied)||
+                    '>, pi_SampleToBeMoved: <'||gloTxt.BoolToString (pi_SampleToBeMoved)||
+                    '>, SampMatID: <'||pio_SampMatRec.SampMatID||
+                    '>', LOCATION);
+  --
+  -- <<<CUSTOMIZE>>>: decide what to do about the samples
+  -- (e.g.: store idents of mother material in prj specific fields of sample record)
+  --
+  --
+END preInheritSamples;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   postInheritSamples
+--
+-- DESCRIPTION: project specific actions after inherit samples
+--
+-- HISTORY:     spo  26.06.13 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE postInheritSamples(
+  pi_ME_IDMother     IN     MAT.ME_ID%TYPE,
+  pi_ME_IDChild      IN     MAT.ME_ID%TYPE,
+  pi_MatBezChild     IN     MAT.Bezeichnung%TYPE,
+  pi_MotherConsumed  IN     BOOLEAN,
+  pi_SampleCopied    IN     BOOLEAN,
+  pi_SampleMoved     IN     BOOLEAN,
+  pi_SampMatIDOld    IN     SAMP_MAT.SampMatID%TYPE,
+  pi_SampMatIDNew    IN     SAMP_MAT.SampMatID%TYPE
+  )
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'postInheritSamples';
+BEGIN
+  gloLogPrj.traceIn('pi_ME_IDMother: <'||pi_ME_IDMother||
+                    '>, pi_ME_IDChild: <'||pi_ME_IDChild||
+                    '>, pi_SampMatIDOld: <'||pi_SampMatIDOld||
+                    '>, pi_MotherConsumed: <'||gloTxt.BoolToString (pi_MotherConsumed)||
+                    '>, pi_SampleCopied: <'||gloTxt.BoolToString (pi_SampleCopied)||
+                    '>, pi_SampleMoved: <'||gloTxt.BoolToString (pi_SampleMoved)||
+                    '>, pi_SampMatIDOld: <'||pi_SampMatIDOld||
+                    '>, pi_SampMatIDNew: <'||pi_SampMatIDNew||
+                    '>', LOCATION);
+  --
+  -- <<<CUSTOMIZE>>>: decide what to do about the samples
+  -- (e.g.: add mother material to test lot of copied / moved sample)
+  --
+  --
+END postInheritSamples;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   postSampleTaken
+--
+-- DESCRIPTION: prj specific actions after taking a sample
+--
+-- HISTORY:     mpi  20.06.13 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE postSampleTaken(
+  pi_SampMat       IN       SAMP_MAT%ROWTYPE,
+  pi_Samp_Ident    IN       Samp_Mat.Samp_Ident%TYPE,
+  pi_dtTaken       IN       Samp_Mat.dtTaken%TYPE DEFAULT SYSDATE,
+  pio_EK           IN OUT   gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'postSampleTaken';
+  vMatPrjRec        gloDefPrj.typMatPrjRec;
+  vEK               gloDefPrj.typEreigniskontextPrj;
+  vEAttr_L          gloDef.typEreignisAttr_L;
+BEGIN
+  gloLogPrj.traceIn('',LOCATION);
+  L_getParameters;
+
+  -- add project specific code here
+  --
+  -- create QM event (only if parameter is set and material is still in productive state)
+  --
+  IF vgSampleTakenEvent THEN
+    IF pi_SampMat.REFTYPE = gloDefQM.REFTYPE_MAT THEN
+      entMat.sel (pi_SampMat.REFKEY, vMatPrjRec, pi_ForUpdate=>TRUE, pi_Raise=>TRUE);
+
+      IF vMatPrjRec.vMat.SYS_KZ = gloDef.SYS_KZ_AKTIV AND vMatPrjRec.vMat.P_Status = entMatPes.P_STATUS_PRODUKTION THEN
+        vEK := pio_EK;
+        vEK.SUBTYP     := gloDefPES.SUBTYP_PROBEENTNEHMEN;
+        vEK.Anlage     := pi_SampMat.Anlage;
+        vEK.DTBeginn   := pi_SampMat.dtTaken;
+        vEAttr_L.DELETE;
+        vEAttr_L(1).ObjName      := 'MATEREIGNIS';
+        vEAttr_L(1).MerkmalsName := 'SAMPMATID';
+        vEAttr_L(1).MerkmalsWert := TO_CHAR(pi_SampMat.SampMatID);
+
+        kmpPes.MatQMEreignis(
+          pio_MatPrjRec    => vMatPrjRec,
+          pio_EK           => vEK,
+          pi_EAttr_L       => vEAttr_L);
+        pio_EK.SubSystemID := vEK.SubSystemID;  -- PBT_PSIMETALSPES-6066: book Mat dimension change with the same ID
+      END IF;
+    END IF;
+  END IF;
+
+  IF vgSampleBookDimension THEN
+    kmpSampPrj.handleMatDimension(pi_SampMat, pio_EK);
+  END IF;
+  gloLogPrj.traceOut('',LOCATION);
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   postSampleNotTaken
+--
+-- DESCRIPTION: prj specific actions after not taking a sample
+--
+-- HISTORY:     mpi  20.06.13 created
+--              spo  12.07.17 added parameter pi_ReplSampMatID
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE postSampleNotTaken(
+  pi_SampMatID          IN         SAMP_MAT.SAMPMATID%TYPE,
+  pi_ReasonCode         IN         SAMP_MAT.REASONCODE%TYPE,
+  pi_Comment            IN         SAMP_MAT.MESComment%TYPE DEFAULT NULL,
+  pi_ReplSampMatID      IN         SAMP_MAT.SAMPMATID%TYPE DEFAULT NULL
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'postSampleNotTaken';
+BEGIN
+  gloLogPrj.traceIn('',LOCATION);
+
+  -- first call the standard handlers to correct the auto-planning tables
+  kmpSampQMINSTRBasedPES.postSampleNotTaken(pi_SampMatID,
+                                            pi_ReasonCode, pi_Comment,
+                                            pi_ReplSampMatID);
+  kmpSampTESTREQBasedPES.postSampleNotTaken(pi_SampMatID,
+                                            pi_ReasonCode, pi_Comment,
+                                            pi_ReplSampMatID);
+
+  -- then call project specific handlers
+  kmpSampQMINSTRBasedPrj.postSampleNotTaken(pi_SampMatID,
+                                            pi_ReasonCode, pi_Comment,
+                                            pi_ReplSampMatID);
+  kmpSampTESTREQBasedPrj.postSampleNotTaken(pi_SampMatID,
+                                            pi_ReasonCode, pi_Comment,
+                                            pi_ReplSampMatID);
+
+  gloLogPrj.traceOut('',LOCATION);
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   removeSample4Planscope
+--
+-- DESCRIPTION: remove samples planned with this plan scope
+--
+-- HISTORY:     spo  10.08.11 created
+--              spo  20.02.12 make use of new table TESTINSTRUCTIONHEAD
+--              spo  29.04.13 new sample planning based on TESTREQUIREMENT
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE removeSample4Planscope(
+  pi_PlanScope         IN       SAMP_MAT.PlanScope%TYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'removeSample4Planscope';
+  vTIHeadRec        TESTINSTRUCTIONHEAD%ROWTYPE;
+  vTInstr_L         gloDefQM.TestInstructionID_L;
+BEGIN
+  -- search SAMP_MAT with given Planscope
+  -- ------------------------------------
+  FOR viSampMat IN (SELECT * FROM SAMP_MAT
+                    WHERE PlanScope = pi_PlanScope
+                    AND kzAutoPlanned = glo.FLAG_YES
+                    AND Samp_State = entSampPes.SAMP_STATE_PLANNED)
+  LOOP
+    kmpSampPes.getTestInstructions2Sample(viSampMat.SampMatID, vTInstr_L);
+    -- search assigned Test Instructions and delete them
+    -- including their QMTESTLOT
+    -- -------------------------------------------------
+    FOR vi IN 1..vTInstr_L.COUNT LOOP
+      tabTestInstructionHead.sel (vTInstr_L(vi), vTIHeadRec, FALSE, TRUE);
+
+      -- test instruction is material specific: delete instruction
+      -- ---------------------------------------------------------
+      IF vTIHeadRec.MatID IS NOT NULL THEN
+        kmpTestInstructionPes.deleteTestInstruction(vTInstr_L(vi));
+
+      -- test instruction is PO wide: delete assignment of sample
+      -- --------------------------------------------------------
+      ELSE
+        kmpSampPes.deleteTestInstrFromSample(vTInstr_L(vi), viSampMat.SampMatID);
+      END IF;
+    END LOOP;
+
+    -- finally delete the sample (inlcudes correction of QMIFREQUENCY)
+    -- --------------------------------------------------------------------
+    kmpSampPes.noSample(viSampMat.SampMatID);
+  END LOOP;
+END removeSample4Planscope;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    CancelSampleTaken
+--
+-- DESCRIPTION:  For cancelling of sample taken event
+--
+-- HISTORY:      spo  23.08.11 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE CancelSampleTaken(
+  pi_SampMatID     IN       Samp_Mat.SampMatID%TYPE
+  )
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'CancelSampleTaken';
+BEGIN
+  -- Standard is: call SampleNotTaken (to be adapted by project if required)
+  --
+  gloLogPrj.trace('pi_SampMatID: '||pi_SampMatID, LOCATION);
+  kmpSampPes.SampleNotTaken(pi_SampMatID);
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   postResultValidation
+--
+-- DESCRIPTION: prj specific actions after validation/invalidation) of sample
+--              result (change of SAMP_RESULT.VALID)
+--
+-- HISTORY:     spo  22.02.12 created
+--              spo  09.01.17 renamed in release 5.14 (was: postResultApproval)
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE postResultValidation(
+  pi_SampMatID        IN         SAMP_RESULT.SampMatID%TYPE,
+  pi_Serno            IN         SAMP_RESULT.Serno%TYPE,
+  pi_Valid            IN         SAMP_RESULT.Valid%TYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'postResultValidation';
+  --
+  vrSamRes  SAMP_RESULT%ROWTYPE;
+BEGIN
+  gloLogPrj.traceIn('pi_SampMatId: <'||pi_SampMatId||'>'||
+                    ', pi_Serno: <'||pi_Serno||'>'||
+                    ', pi_Valid: <'||pi_Valid||'>', LOCATION);
+  -- <<<CUSTOMIZE>>>: implement actions after sample result validation/invalidation
+  --
+  -- NOTE: With relase 5.14 the take over of sample results into the
+  -- final test result set (kmpInspectionLotPes.takeOverLabResults)
+  -- as well as the possible approval of these test results
+  -- (kmpInspectionLotPes.setTestResultApproved)
+  -- is now already handled in the standard (kmpSampPES.(in)validateSampleResult).
+  --
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   postInvalidateSample
+--
+-- DESCRIPTION: actions after invalidating sample
+--
+-- HISTORY:     mpi  24.06.13 created
+--              spo  09.05.18 call interface changed (from release 5.17)
+--                            was: pi_SampMatID, pi_SampleReplacement (Y/N)
+--                            now, if a replace sample has been created its
+--                            SampMatID is passed in as pi_ReplSampMatID.
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE postInvalidateSample(
+  pi_SampMatId          IN    SAMP_MAT.SAMPMATID%TYPE,
+  pi_ReplSampMatID      IN    SAMP_MAT.SAMPMATID%TYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typContext := PACKNAME||'postInvalidateSample';
+BEGIN
+  gloLogPrj.traceIn('pi_SampMatId: <'||pi_SampMatId||
+                    '>, pi_ReplSampMatID: <'||pi_ReplSampMatID||'>', LOCATION);
+
+  kmpSampTESTREQBasedPES.cleanupTestPlanning(pi_SampMatID,
+                                             pi_ReplSampMatID);
+
+  -- <<<CUSTOMIZE>>>: implement actions
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   postReceiveInLab
+--
+-- DESCRIPTION: actions after receiving sample in lab
+--              (sample was accepted)
+--
+-- HISTORY:     mpi  24.06.13 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE postReceiveInLab(
+  pi_SampMatId            IN    SAMP_MAT.SAMPMATID%TYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typContext := PACKNAME||'postReceiveInLab';
+BEGIN
+  gloLogPrj.traceIn('pi_SampMatId: <'||pi_SampMatId||'>', LOCATION);
+
+  -- <<<CUSTOMIZE>>>: implement actions
+
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   postRejectedInLab
+--
+-- DESCRIPTION: actions after receiving sample in lab
+--              (sample was rejected)
+--
+-- HISTORY:     spo  09.05.18 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE postRejectedInLab(
+  pi_SampMatId          IN    SAMP_MAT.SAMPMATID%TYPE,
+  pi_ReplSampMatID      IN    SAMP_MAT.SAMPMATID%TYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typContext := PACKNAME||'postInvalidateSample';
+BEGIN
+
+  gloLogPrj.traceIn('pi_SampMatId: <'||pi_SampMatId||
+                    '>, pi_ReplSampMatID: <'||pi_ReplSampMatID||'>', LOCATION);
+
+  kmpSampTESTREQBasedPES.cleanupTestPlanning(pi_SampMatID,
+                                             pi_ReplSampMatID);
+  -- <<<CUSTOMIZE>>>: implement actions
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   checkReason
+--
+-- DESCRIPTION: check if event to be booked requires a reason
+--              if yes: check if reason was entered, else throw exception
+--
+-- HISTORY:     spo  01.07.13 created
+--
+-- EXCEPTION:   gloErr4PES.raiseReasonRequired
+--
+-- ===========================================================================
+PROCEDURE checkReason(
+  pi_ReasonCodeGroup  IN     VLQMACTIONCODE2SET.ACTIONCODEGROUP%TYPE,
+  pi_ReasonCodeSet    IN     VLQMACTIONCODE2SET.ACTIONCODESET%TYPE,
+  pi_ReasonCode       IN     VLQMACTIONCODE2SET.ACTIONCODE%TYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typContext := PACKNAME||'postReceiveInLab';
+  vRequired         BOOLEAN;
+BEGIN
+  -- <<<CUSTOMIZE>>>: decide whether reasons are mandatory input
+  -- Standard reason code sets are:
+  -- CHANGEMAT_REASONS   Reasons for selecting a different material for a planned sample
+  -- INVALIDATE_OPTIONS  Set of values for variant Invalidate Options
+  -- INVALIDATE_REASONS  Set of values for variant Invalidate Reasons
+  -- NEWSAMPLE_REASONS   Reasons for New Unplanned Sample
+  -- NOTTAKEN_REASONS    Reasons for Sample Not Taken
+  -- REJECT_OPTIONS      Options for sample rejection by lab
+  -- REJECT_REASONS      Reasons for sample rejection by lab
+  -- UNAPPROVE_REASONS   Reasons for sample result unapprove
+  vRequired := FALSE;
+  IF pi_ReasonCodeGroup = 'SAMPLE_HANDLING' AND
+     pi_ReasonCodeSet IN ('INVALIDATE_REASONS','REJECT_REASONS','UNAPPROVE_REASONS') THEN
+    vRequired := TRUE;
+  END IF;
+
+  --
+  IF vRequired THEN
+    IF pi_ReasonCode IS NULL THEN
+      gloErr4PES.raiseReasonRequired;
+    END IF;
+  END IF;
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   handleMatDimension
+--
+-- DESCRIPTION: book changes to material dimensions by sample taking
+--
+-- HISTORY:     spo  03.07.13 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE handleMatDimension(
+  pi_SampMat       IN       SAMP_MAT%ROWTYPE,
+  pio_EK           IN OUT   gloDefPrj.typEreigniskontextPrj
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'handleMatDimension';
+  vMatPrjRec        gloDefPrj.typMatPrjRec;
+  vGeomDiff         gloDefPES.typGeometrie;
+  vEK               gloDefPrj.typEreigniskontextPrj;
+  vEAttr_L          gloDef.typEreignisAttr_L;
+BEGIN
+  -- only if sample is MAT related
+  IF pi_SampMat.REFTYPE = gloDefQM.REFTYPE_MAT THEN
+    -- only if dimensional changes are known
+    IF pi_SampMat.Samp_Length IS NOT NULL THEN
+      vGeomDiff := NULL;
+      vGeomDiff.Laenge := pi_SampMat.Samp_Length;
+      -- TODO: what about OffsetLaenge?
+
+      entMat.sel (pi_SampMat.REFKEY, vMatPrjRec, pi_ForUpdate=>TRUE, pi_Raise=>TRUE);
+
+      -- only if material is still active
+      IF vMatPrjRec.vMat.SYS_KZ = gloDef.SYS_KZ_AKTIV AND vMatPrjRec.vMat.P_Status = entMatPes.P_STATUS_PRODUKTION THEN
+        vEK := pio_EK;
+        vEK.Anlage     := pi_SampMat.Anlage;
+        vEK.DTBeginn   := pi_SampMat.dtTaken;
+        vEAttr_L.DELETE;
+        vEAttr_L(1).ObjName      := 'MATEREIGNIS';
+        vEAttr_L(1).MerkmalsName := 'SAMPMATID';
+        vEAttr_L(1).MerkmalsWert := TO_CHAR(pi_SampMat.SampMatID);
+
+        kmpPes.MatGeoAenderung(
+              pio_MatPrjRec   => vMatPrjRec,
+              pio_GeomDiff    => vGeomDiff,
+              pio_EK          => vEK,
+              pi_EAttr_L      => vEAttr_L);
+      END IF;
+    END IF;
+  END IF;
+END handleMatDimension;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    postChangeMaterial
+--
+-- DESCRIPTION:  prj checks and actions after changing material reference of sample
+--
+-- HISTORY:      spo  14.08.13 created
+--               spo  30.07.14 added old and new QTAGs
+--               spo  10.10.18 PBT_PSIMETALSPES-6159: do not add old material to test
+--                              lots in case of placeholder samples
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE postChangeMaterial(
+  pio_SampMat           IN OUT     SAMP_MAT%ROWTYPE,
+  pi_OldRefType         IN         SAMP_MAT.REFTYPE%TYPE,
+  pi_OldRefKey          IN         SAMP_MAT.REFKEY%TYPE,
+  pi_OldQTAG            IN         SAMP_MAT.QTAG%TYPE,
+  pi_NewRefType         IN         SAMP_MAT.REFTYPE%TYPE,
+  pi_NewRefKey          IN         SAMP_MAT.REFKEY%TYPE,
+  pi_NewQTAG            IN         SAMP_MAT.QTAG%TYPE
+  )
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'postChangeMaterial';
+  vOldMat2Lot       BOOLEAN;
+  vTInstr_L         gloDefQM.TestInstructionID_L;
+BEGIN
+  vOldMat2Lot := FALSE;
+
+  -- <<<CUSTOMIZE>>>:
+  -- changeMaterial has kicked old material out of sample's test lots
+  -- decide if old material should be put into sample's test lots again
+  -- if so: set vOldMat2Lot TRUE
+
+  -- For automatically planned samples TESTPLANNINGDECISION has been corrected
+  -- in kmpSampTESTREQBasedPES.postChangeMaterial which put the old material
+  -- into the scope of the sample, so we add it here, too
+  -- PBT_PSIMETALSPES-6159: but not for placeholder samples!
+  IF pio_SampMat.kzAutoPlanned = glo.FLAG_YES AND pio_SampMat.flagPlaceholder = glo.FLAG_NO THEN
+    vOldMat2Lot := TRUE;
+  END IF;
+  IF vOldMat2Lot THEN
+    kmpSampPes.getTestInstructions2Sample(pio_SampMat.SampMatID, vTInstr_L);
+    FOR vi IN 1..vTInstr_L.COUNT
+    LOOP
+      kmpTestInstructionPes.insertMaterial2TestLot(
+        pi_matReftype     => pi_OldRefType,
+        pi_matID          => pi_OldRefKey,
+        pi_QTAG           => pi_OldQTAG,
+        pi_TInstrID       => vTInstr_L(vi));
+    END LOOP;
+  END IF;
+END postChangeMaterial;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    L_getBeforeAfterPOStepKey
+--
+-- DESCRIPTION:  get previous and next PO step (key in FAG) for a material
+--
+-- HISTORY:      spo  20.03.18 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE L_getBeforeAfterPOStepKey(
+  pi_RefType         IN         SAMP_MAT.REFTYPE%TYPE,
+  pi_RefKey          IN         SAMP_MAT.REFKEY%TYPE,
+  pi_QTAG            IN         SAMP_MAT.QTAG%TYPE,
+  po_POIDBefore      OUT        SAMP_MAT.FA_NR%TYPE,
+  po_POStepBefore    OUT        SAMP_MAT.AG_ID%TYPE,
+  po_POIDAfter       OUT        SAMP_MAT.FA_NR%TYPE,
+  po_POStepAfter     OUT        SAMP_MAT.AG_ID%TYPE,
+  po_AnlageAfter     OUT        SAMP_MAT.ANLAGE%TYPE
+  )
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'L_getBeforeAfterPOStepKey';
+  vMGNodeID2QTAG    MG_NODE.NODEID%TYPE;
+  vQTAGLast         MG_NODE.QTAG%TYPE;
+  vQTAG             MG_NODE.QTAG%TYPE;
+
+  vFA_NR            MAT.FA_NR%TYPE;
+  vAG_ID            MAT.AG_ID%TYPE;
+  vEIDLP            MAT.ereignisidlastproduction%TYPE;
+BEGIN
+--  gloLogPrj.traceIn('pi_RefType: '||pi_RefType||
+--                    ', pi_RefKey: '||pi_RefKey||
+--                    ', pi_QTAG: '||pi_QTAG, LOCATION);
+  po_POIDBefore    := NULL;
+  po_POStepBefore  := NULL;
+  po_POIDAfter     := NULL;
+  po_POStepAfter   := NULL;
+  po_AnlageAfter   := NULL;
+
+  IF pi_RefType = gloDefQM.REFTYPE_MAT AND pi_RefKey IS NOT NULL THEN
+    -- get last known QTAG
+    kmpQTAGQM.getQTag2Matref(pi_RefType, pi_RefKey, vQTAGLast);
+    vQTAG := NVL(pi_QTAG, vQTAGLast);
+
+    --
+    -- check if current material data coincide with last known QTAG in MG
+    --
+    vMGNodeID2QTAG := kmpQTAGQM.getNodeID2QTag (vQTAG);
+    --
+    -- if yes: material data have the PO step before
+    --
+    IF vQTAG = vQTAGLast THEN
+      SELECT fa_nr, ag_id, EreignisIDLastProduction INTO vFA_NR, vAG_ID, vEIDLP
+      FROM mat
+      WHERE me_id = pi_RefKey;
+    --
+    -- if no: get material historic data coinciding with QTAG
+    --
+    ELSE
+      FOR viMatHist IN (SELECT fa_nr, ag_id, EreignisIDLastProduction
+                        FROM mathist
+                        WHERE me_id = pi_RefKey
+                        AND   mgnodeid = vMGNodeID2QTAG
+                        ORDER BY MatHistID DESC) LOOP
+        vFA_NR := viMatHist.FA_NR;
+        vAG_ID := viMatHist.AG_ID;
+        vEIDLP := viMatHist.EreignisIDLastProduction;
+        EXIT;
+      END LOOP;
+    END IF;
+    IF vFA_NR IS NOT NULL AND vAG_ID IS NOT NULL THEN
+      po_POIDBefore    := vFA_NR;
+      po_POStepBefore  := vAG_ID;
+    END IF;
+    --
+    -- PO step after: see EreignisIDLastProduction
+    --
+    IF vEIDLP IS NOT NULL THEN
+      SELECT FA_NR, AG_ID, ANLAGE INTO po_POIDAfter, po_POStepAfter, po_AnlageAfter FROM matereignis
+      WHERE ereignisid = vEIDLP;
+    END IF;
+  END IF;
+  gloLogPrj.traceOut('Step Before: '||po_POIDBefore||'/'||po_POStepBefore||
+                     ', Step After: '||po_POIDAfter||'/'||po_POStepAfter||
+                     ', at Line: '||po_AnlageAfter, LOCATION);
+END;
+
+
+-- ===========================================================================
+--
+-- PROCEDURE:    getBeforeAfterPOStep
+--
+-- DESCRIPTION:  get previous and next PO step type for a material
+--
+-- HISTORY:      spo  11.11.14 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE getBeforeAfterPOStep(
+  pi_RefType         IN         SAMP_MAT.REFTYPE%TYPE,
+  pi_RefKey          IN         SAMP_MAT.REFKEY%TYPE,
+  pi_QTAG            IN         SAMP_MAT.QTAG%TYPE,
+  po_AGTYPBefore     OUT        SAMP_MAT.AGTYP%TYPE,
+  po_AGTYPAfter      OUT        SAMP_MAT.AGTYP%TYPE,
+  po_AnlageAfter     OUT        SAMP_MAT.ANLAGE%TYPE
+  )
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'getBeforeAfterPOStep';
+  vFA_NR            MAT.FA_NR%TYPE;
+  vAG_ID            MAT.AG_ID%TYPE;
+  vFA_NRAfter       MAT.FA_NR%TYPE;
+  vAG_IDAfter       MAT.AG_ID%TYPE;
+BEGIN
+--  gloLogPrj.traceIn('pi_RefType: '||pi_RefType||
+--                    ', pi_RefKey: '||pi_RefKey||
+--                    ', pi_QTAG: '||pi_QTAG, LOCATION);
+  po_AGTYPBefore := NULL;
+  po_AGTYPAfter  := NULL;
+  po_AnlageAfter := NULL;
+
+  L_getBeforeAfterPOStepKey( pi_RefType         => pi_RefType,
+                             pi_RefKey          => pi_RefKey,
+                             pi_QTAG            => pi_QTAG,
+                             po_POIDBefore      => vFA_NR,
+                             po_POStepBefore    => vAG_ID,
+                             po_POIDAfter       => vFA_NRAfter,
+                             po_POStepAfter     => vAG_IDAfter,
+                             po_AnlageAfter     => po_AnlageAfter);
+
+  IF vFA_NR IS NOT NULL AND vAG_ID IS NOT NULL THEN
+    po_AGTYPBefore := kmpUtilsQM.getAGTYP2AG(vFA_NR, vAG_ID);
+  END IF;
+  IF vFA_NRAfter IS NOT NULL AND vAG_IDAfter IS NOT NULL THEN
+    po_AGTYPAfter := kmpUtilsQM.getAGTYP2AG(vFA_NRAfter, vAG_IDAfter);
+  END IF;
+--  gloLogPrj.traceOut('po_AGTYPBefore: '||po_AGTYPBefore||
+--                     ', po_AGTYPAfter; '||po_AGTYPAfter, LOCATION);
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:    getBeforeAfterQPOStep
+--
+-- DESCRIPTION:  get QPOStepID of previous and next PO step for a material
+--
+-- HISTORY:      spo  20.03.18 created
+--
+-- EXCEPTION:
+--
+-- ===========================================================================
+PROCEDURE getBeforeAfterQPOStep(
+  pi_RefType         IN         SAMP_MAT.REFTYPE%TYPE,
+  pi_RefKey          IN         SAMP_MAT.REFKEY%TYPE,
+  pi_QTAG            IN         SAMP_MAT.QTAG%TYPE,
+  po_POIDBefore      OUT        SAMP_MAT.FA_NR%TYPE,
+  po_AGTYPBefore     OUT        SAMP_MAT.AGTYP%TYPE,
+  po_QPOStepIDBefore OUT        SAMP_MAT.QPOStepID%TYPE,
+  po_POIDAfter       OUT        SAMP_MAT.FA_NR%TYPE,
+  po_AGTYPAfter      OUT        SAMP_MAT.AGTYP%TYPE,
+  po_QPOStepIDAfter  OUT        SAMP_MAT.QPOStepID%TYPE,
+  po_AnlageAfter     OUT        SAMP_MAT.ANLAGE%TYPE
+  )
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'getBeforeAfterQPOStep';
+  vFA_NR            MAT.FA_NR%TYPE;
+  vAG_ID            MAT.AG_ID%TYPE;
+  vFA_NRAfter       MAT.FA_NR%TYPE;
+  vAG_IDAfter       MAT.AG_ID%TYPE;
+BEGIN
+--  gloLogPrj.traceIn('pi_RefType: '||pi_RefType||
+--                    ', pi_RefKey: '||pi_RefKey||
+--                    ', pi_QTAG: '||pi_QTAG, LOCATION);
+  po_POIDBefore      := NULL;
+  po_AGTYPBefore     := NULL;
+  po_QPOStepIDBefore := NULL;
+  po_POIDAfter       := NULL;
+  po_AGTYPAfter      := NULL;
+  po_QPOStepIDAfter  := NULL;
+  po_AnlageAfter     := NULL;
+
+  L_getBeforeAfterPOStepKey( pi_RefType         => pi_RefType,
+                             pi_RefKey          => pi_RefKey,
+                             pi_QTAG            => pi_QTAG,
+                             po_POIDBefore      => vFA_NR,
+                             po_POStepBefore    => vAG_ID,
+                             po_POIDAfter       => vFA_NRAfter,
+                             po_POStepAfter     => vAG_IDAfter,
+                             po_AnlageAfter     => po_AnlageAfter);
+
+  IF vFA_NR IS NOT NULL AND vAG_ID IS NOT NULL THEN
+    po_POIDBefore := vFA_NR;
+    SELECT AGTYP, QPOStepID INTO po_AGTYPBefore, po_QPOStepIDBefore FROM FAG
+    WHERE FA_NR = vFA_NR AND AG_ID = vAG_ID;
+  END IF;
+  IF vFA_NRAfter IS NOT NULL AND vAG_IDAfter IS NOT NULL THEN
+    po_POIDAfter := vFA_NRAfter;
+    SELECT AGTYP, QPOStepID INTO po_AGTYPAfter, po_QPOStepIDAfter FROM FAG
+    WHERE FA_NR = vFA_NRAfter AND AG_ID = vAG_IDAfter;
+  END IF;
+--  gloLogPrj.traceOut('po_AGTYPBefore: '||po_AGTYPBefore||
+--                     ', po_AGTYPAfter; '||po_AGTYPAfter, LOCATION);
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   L_getMatDimensions
+--
+-- DESCRIPTION: get material dimensions related to sample
+--
+-- HISTORY:     spo  23.06.20 created
+--
+-- ===========================================================================
+PROCEDURE L_getMatDimensions(
+  pi_SampMatRec    IN       SAMP_MAT%ROWTYPE,
+  po_MatLength        OUT   MAT.LAENGE%TYPE,
+  po_MatWidth         OUT   MAT.BREITE%TYPE,
+  po_MatWeight        OUT   MAT.GEW%TYPE,
+  po_MatPStatus       OUT   MAT.P_STATUS%TYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'L_getMatDimensions';
+  vMGNodeID     MG_NODE.NODEID%TYPE;
+  vReadMat      BOOLEAN;
+BEGIN
+  po_MatPStatus   := entMat.P_STATUS_PRODUCTION;
+  po_MatLength    := NULL;
+  po_MatWidth     := NULL;
+  po_MatWeight    := NULL;
+
+  vReadMat := TRUE;
+  IF pi_SampMatRec.QTAG IS NOT NULL THEN
+    vMGNodeID := kmpQTAGQM.getNodeID2QTag (pi_SampMatRec.QTAG);
+    IF vMGNodeID IS NOT NULL THEN
+      SELECT NVL(LengthCorrected, LengthBase),
+             NVL(WidthCorrected, WidthBase),
+             NVL(WeightCorrected, WeightBase)
+      INTO po_MatLength, po_MatWidth, po_MatWeight
+      FROM MG_NODE WHERE NodeID = vMGNodeID;
+      vReadMat := FALSE;
+    END IF;
+  END IF;
+  IF vReadMat AND
+     pi_SampMatRec.REFTYPE = gloDefQM.REFTYPE_MAT AND
+     pi_SampMatRec.REFKEY IS NOT NULL THEN
+    SELECT Laenge, Breite, Gew, p_Status
+    INTO po_MatLength, po_MatWidth, po_MatWeight, po_MatPStatus
+    FROM MAT WHERE ME_ID = pi_SampMatRec.REFKEY;
+  END IF;
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   checkDimensions - DEPRECATED (use new version below)
+--
+-- DESCRIPTION: check sample dimensions against material dimensions
+--
+-- HISTORY:     spo  10.09.15 created
+--              spo  2020/06/22  this version is now DEPRECATED
+--
+-- EXCEPTION:   PES / IllSampLength, IllSampWidth, IllSampWeight
+--
+-- ===========================================================================
+PROCEDURE checkDimensions(
+  pi_SampMatRec    IN       SAMP_MAT%ROWTYPE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'checkDimensions(I)';
+  vErrMessage   gloLog.typText;
+BEGIN
+  -- call new version for downward compatibility
+  kmpSampPrj.checkDimensions(pi_SampMatRec, vErrMessage, TRUE);
+END;
+
+-- ===========================================================================
+--
+-- PROCEDURE:   checkDimensions
+--
+-- DESCRIPTION: check sample dimensions against material dimensions
+--              when the check fails, an warning message is written to GLO_LOG
+--              the message is returned, so it can be used in confirmation screen
+--              Optionally exception is raised
+--
+-- HISTORY:     spo  2020/06/22 created
+--
+-- EXCEPTION:   PES / IllSampLength, IllSampWidth, IllSampWeight
+--
+-- ===========================================================================
+PROCEDURE checkDimensions(
+  pi_SampMatRec    IN       SAMP_MAT%ROWTYPE,
+  po_ErrMessage       OUT   gloLog.typText,
+  pi_Raise         IN       BOOLEAN DEFAULT FALSE
+)
+IS
+  LOCATION CONSTANT gloLog.typLocation := PACKNAME||'checkDimensions(II)';
+  vMatLength    MAT.LAENGE%TYPE;
+  vMatWidth     MAT.BREITE%TYPE;
+  vMatWeight    MAT.GEW%TYPE;
+  vMGNodeID     MG_NODE.NODEID%TYPE;
+  vReadMat      BOOLEAN;
+  vMatPStatus   MAT.P_STATUS%TYPE;
+BEGIN
+  IF pi_SampMatRec.Samp_Length IS NOT NULL OR
+     pi_SampMatRec.Samp_Width IS NOT NULL OR
+     pi_SampMatRec.Samp_Weight IS NOT NULL THEN
+    L_getMatDimensions(pi_SampMatRec, vMatLength, vMatWidth, vMatWeight, vMatPStatus);
+
+    -- PBT_PSIMETALSPES-5068:
+    -- in case data from MG cannot be used, compare to material data
+    -- only in case of productive material. If material is already
+    -- consumed the dimensions may have been set to 0.
+    --
+    IF vMatPStatus = entMat.P_STATUS_PRODUCTION THEN
+      IF pi_SampMatRec.Samp_Length IS NOT NULL AND vMatLength IS NOT NULL THEN
+        IF pi_SampMatRec.Samp_Length < 0 OR pi_SampMatRec.Samp_Length > vMatLength THEN
+          po_ErrMessage := gloLang.translate(gloErr4PES.packIllSampLength(
+                                          pi_MatBezeichnung => pi_SampMatRec.REFLOCALID,
+                                          pi_SLength => pi_SampMatRec.Samp_Length,
+                                          pi_MLength => vMatLength),
+                          gloEnv.getLngCode);
+          gloLogPrj.Warn(po_ErrMessage, LOCATION);
+          IF pi_Raise THEN
+            gloErr4PES.RaiseIllSampLength(pi_MatBezeichnung => pi_SampMatRec.REFLOCALID,
+                                          pi_SLength => pi_SampMatRec.Samp_Length,
+                                          pi_MLength => vMatLength);
+          END IF;
+        END IF;
+      END IF;
+      IF pi_SampMatRec.Samp_Width IS NOT NULL AND vMatWidth IS NOT NULL THEN
+        IF pi_SampMatRec.Samp_Width < 0 OR pi_SampMatRec.Samp_Width > vMatWidth THEN
+          po_ErrMessage := gloLang.translate(gloErr4PES.packIllSampWidth(
+                                          pi_MatBezeichnung => pi_SampMatRec.REFLOCALID,
+                                         pi_SWidth => pi_SampMatRec.Samp_Width,
+                                         pi_MWidth => vMatWidth),
+                          gloEnv.getLngCode);
+          gloLogPrj.Warn(po_ErrMessage, LOCATION);
+          IF pi_Raise THEN
+            gloErr4PES.RaiseIllSampWidth(pi_MatBezeichnung => pi_SampMatRec.REFLOCALID,
+                                         pi_SWidth => pi_SampMatRec.Samp_Width,
+                                         pi_MWidth => vMatWidth);
+          END IF;
+        END IF;
+      END IF;
+      IF pi_SampMatRec.Samp_Weight IS NOT NULL AND vMatWeight IS NOT NULL THEN
+        IF pi_SampMatRec.Samp_Weight < 0 OR pi_SampMatRec.Samp_Weight > vMatWeight THEN
+          po_ErrMessage := gloLang.translate(gloErr4PES.packIllSampWeight(
+                                          pi_MatBezeichnung => pi_SampMatRec.REFLOCALID,
+                                        pi_SWeight => pi_SampMatRec.Samp_Weight,
+                                        pi_MWeight => vMatWeight),
+                          gloEnv.getLngCode);
+          gloLogPrj.Warn(po_ErrMessage, LOCATION);
+          IF pi_Raise THEN
+            gloErr4PES.RaiseIllSampWeight(pi_MatBezeichnung => pi_SampMatRec.REFLOCALID,
+                                          pi_SWeight => pi_SampMatRec.Samp_Weight,
+                                          pi_MWeight => vMatWeight);
+          END IF;
+        END IF;
+      END IF;
+    END IF;
+  END IF;
+END;
+
+END kmpSampPrj;
+
+
+
+/

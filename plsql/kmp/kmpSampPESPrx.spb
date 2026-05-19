@@ -1,0 +1,120 @@
+CREATE OR REPLACE PACKAGE BODY 
+-- last update $Author: zliu $ $Date:: 2023-09-04 12:51:33 +0530 #$ $Revision: 808 $
+kmpSampPESPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     kmpSampPESPrx
+--
+-- DESCRIPTION: Project specific treatment for sample.
+--
+-- HISTORY:     zliu 2023-09-01 created
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+
+PACKNAME  CONSTANT gloLog.typLocation := 'kmpSampPESPrx.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+
+-- =========================================================================
+--
+-- PROCEDURE:    printSampleLabel1
+--
+-- DESCRIPTION:  print first sample label after sample taken.
+--
+-- HISTORY:     zliu 2023-09-01 created
+--
+-- @param pio_QMActionCtx   Quality action context
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE printSampleLabel1 (
+  pio_QMActionCtx    IN OUT  gloDefQM.typQMActionCtx
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'printSampleLabel1';
+
+  vSampMat            SAMP_MAT%ROWTYPE;
+  vBewNr              PSIDRUAUFTRAG.BEWNR%TYPE;
+BEGIN
+  gloLogPrj.traceIn('update data for QMEventCode <'||
+    pio_QMActionCtx.EventCode||'>', LOCATION);
+
+  gloLogPrj.trace('pio_QMActionCtx.SampMatRec: '||
+    'Reftype <'          ||pio_QMActionCtx.SampMatRec.Reftype    ||'> '||
+    'Refkey <'           ||pio_QMActionCtx.SampMatRec.Refkey     ||'> '||
+    'RefLocalID <'       ||pio_QMActionCtx.SampMatRec.RefLocalID ||'> '||
+    'SAMP_IDENT <'       ||pio_QMActionCtx.SampMatRec.SAMP_IDENT ||'> '||
+    'SAMPMATID <'        ||pio_QMActionCtx.SampMatRec.SAMPMATID  ||'>'
+    , LOCATION);
+  
+  tabSamp_Mat.sel(pio_QMActionCtx.SampMatRec.SAMPMATID, vSampMat);
+  glo.assert(vSampMat.SAMP_STATE = entSampPES.SAMP_STATE_TAKEN, 'Sample must be in state taken');
+
+  -- print the label
+  kmpReportPESPrx.printSampleLabel1(
+    pi_SampMatId   => vSampMat.SAMPMATID
+   ,po_BewNr       => vBewNr
+  );
+
+  gloLogPrj.traceOut('', LOCATION);
+
+END printSampleLabel1;
+
+-- =========================================================================
+--
+-- PROCEDURE:    printSampleLabel2
+--
+-- DESCRIPTION:  print second sample label after sample taken.
+--
+-- HISTORY:     zliu 2023-09-01 created
+--
+-- @param pio_QMActionCtx   Quality action context
+--
+-- @throws none
+--
+-- =========================================================================
+PROCEDURE printSampleLabel2 (
+  pio_QMActionCtx    IN OUT  gloDefQM.typQMActionCtx
+)
+IS
+  LOCATION  CONSTANT gloLog.typLocation := PACKNAME||'printSampleLabel2';
+
+  vSampMat            SAMP_MAT%ROWTYPE;
+  vBewNr              PSIDRUAUFTRAG.BEWNR%TYPE;
+BEGIN
+  gloLogPrj.traceIn('update data for QMEventCode <'||
+    pio_QMActionCtx.EventCode||'>', LOCATION);
+
+  gloLogPrj.trace('pio_QMActionCtx.SampMatRec: '||
+    'Reftype <'          ||pio_QMActionCtx.SampMatRec.Reftype    ||'> '||
+    'Refkey <'           ||pio_QMActionCtx.SampMatRec.Refkey     ||'> '||
+    'RefLocalID <'       ||pio_QMActionCtx.SampMatRec.RefLocalID ||'> '||
+    'SAMP_IDENT <'       ||pio_QMActionCtx.SampMatRec.SAMP_IDENT ||'> '||
+    'SAMPMATID <'        ||pio_QMActionCtx.SampMatRec.SAMPMATID  ||'>'
+    , LOCATION);
+  
+  tabSamp_Mat.sel(pio_QMActionCtx.SampMatRec.SAMPMATID, vSampMat);
+  glo.assert(vSampMat.SAMP_STATE = entSampPES.SAMP_STATE_INLAB, 'Sample must be in state in lab');
+
+  -- print the label
+  kmpReportPESPrx.printSampleLabel2(
+    pi_SampMatId   => vSampMat.SAMPMATID
+   ,po_BewNr       => vBewNr
+  );
+
+  gloLogPrj.traceOut('', LOCATION);
+
+END printSampleLabel2;
+
+-- ===========================================================================
+END kmpSampPESPrx;

@@ -1,0 +1,260 @@
+CREATE OR REPLACE PACKAGE BODY
+-- last update $Author: rsalt $ $Date:: 2023-10-09 14:25:07 +0530 #$ $Revision: 1158 $
+tstLineSeqDataToMesPrx AS
+-- ===========================================================================
+--
+-- Copyright (C) 2023 PSI Metals
+--
+-- PACKAGE:     tstLineSeqDataToMesPrx
+--
+-- DESCRIPTION: Helper package to create test data for automatic tests.
+--
+-- HISTORY:     rs 2023-09-03 created
+--
+-- ===========================================================================
+
+-- local constants
+-- ---------------
+PACKNAME CONSTANT gloLog.typLocation := 'tstLineSeqDataToMesPrx.';
+
+-- local types
+-- -----------
+
+-- local variables
+-- ---------------
+
+-- =========================================================================
+--
+-- PROCEDURE:   L_fillTlgInfo
+--
+-- DESCRIPTION: Fills the given meta-data structure pio_TlgInfo with default values.
+--              - All Attr attributes are reset (NULL)
+--              - If the given pi_MsgId is not NULL it is set.
+--                Else the message id will be taken from TestMsg_Seq
+--              - the given pi_TlgType is set
+--
+-- =========================================================================
+PROCEDURE L_fillTlgInfo(
+  pio_TlgInfo   IN OUT  gloTlg.typTlgInfo
+ ,pi_TlgType    IN      gloTlg.typTlgType
+ ,pi_Sender     IN      glo_TlgDisp.Sender%Type
+ ,pi_MsgID      IN      INTEGER DEFAULT NULL
+)
+IS
+  vMsgID      INTEGER;
+BEGIN
+  IF pi_MsgID IS NOT NULL
+  THEN
+    vMsgID := pi_MsgID;
+  ELSE
+    SELECT TestMsgID_SQ.NEXTVAL INTO vMsgID FROM DUAL;
+  END IF;
+  pio_TlgInfo.ID         := vMsgID;
+  pio_TlgInfo.TlgType    := pi_TlgType;
+  pio_TlgInfo.Attr1      := NULL;
+  pio_TlgInfo.Attr2      := NULL;
+  pio_TlgInfo.Attr3      := NULL;
+  pio_TlgInfo.dtReceived := SYSDATE;
+  pio_TlgInfo.sender     := pi_Sender;
+END L_fillTlgInfo;
+-- =========================================================================
+--
+-- PROCEDURE:   L_convert2TlgRec
+--
+-- DESCRIPTION: convert message to tlg rec
+--
+-- =========================================================================
+FUNCTION L_convert2TlgRec(
+  pi_Msg IN  TC_Q.TYPMSG
+) RETURN gloTlg.TypTlgRec
+IS
+  vTlgRec   gloTlg.TypTlgRec;
+  vTlgInfo      gloTlg.typTlgInfo := gloTlg.getTlgInfo();
+BEGIN
+  vTlgRec.large      := pi_Msg.large;
+  vTlgRec.tlgType    := pi_Msg.msgType;
+  vTlgRec.dtReceived := pi_Msg.dtEnqueue;
+  vTlgRec.sender     := pi_Msg.sender;
+  vTlgRec.attr1      := pi_Msg.attr1;
+  vTlgRec.attr2      := pi_Msg.attr2;
+  vTlgRec.attr3      := pi_Msg.attr3;
+  vTlgRec.text       := pi_Msg.errorinfo;
+  vTlgRec.id         := pi_Msg.msgId;
+  vTlgRec.data       := pi_Msg.payload;
+  vTlgRec.clobLoc    := pi_Msg.clobLoc;
+
+  L_fillTlgInfo(pio_TlgInfo => vTlgInfo
+               ,pi_TlgType  => pi_Msg.msgType
+               ,pi_Sender   => pi_Msg.sender);
+
+  gloTlg.setTlgInfo(vTlgInfo);
+  RETURN vTlgRec;
+END L_convert2TlgRec;
+
+
+-- =========================================================================
+-- FUNCTION:   L_GetRandomValue
+--
+-- DESCRIPTION: Return a random value from a semicolon delimited list.
+-- =========================================================================
+FUNCTION L_GetRandomValue(
+  pi_Values IN VARCHAR2
+) RETURN VARCHAR2
+AS
+  vValues TYPTSTRING;
+BEGIN
+  vValues :=  glotxt.splitToTString (pi_Values, ';', TRUE);
+  RETURN vValues(TRUNC(DBMS_RANDOM.VALUE(1, vValues.count+1)));
+
+END L_GetRandomValue;
+-- =========================================================================
+-- PROCEDURE:   testLineSeqDataToMES
+--
+-- DESCRIPTION: Unit Test for LineSeqDataToMES
+-- =========================================================================
+PROCEDURE testLineSeqDataToMES
+IS
+  vPgId  PG.PG_ID%TYPE;
+BEGIN
+
+  vPgId := sndLineSeqDataToMES(
+    pi_LineId => entAnlagePrx.LINE_SE_HR_HRM1,
+    pi_LineSequenceId => 'TST' || LPAD(PG_ID_SQ.NextVal, 6, '0'),
+    pi_NumTundishes => 2,
+    pi_HeatsPerTundish => 3,
+    pi_SlabsPerHeat => 4,
+    pi_Grades => '9051;8888;7777',
+    pi_widths => '1400;1500;1600',
+    pi_Thicknesses => '3;4', 
+    pi_Weights => '14000;14500', 
+    pi_POIDs => ';A'
+  );
+
+END testLineSeqDataToMES;
+
+-- =========================================================================
+--
+-- FUNCTION:   FUNCTION sndLineSeqDataToMES
+--
+-- DESCRIPTION: Creates and processes a LineSeqDataToMES message.
+--
+-- =========================================================================
+FUNCTION sndLineSeqDataToMES (
+  pi_LineId             IN ANLAGE.ANLAGE%TYPE,
+  pi_LineSequenceId     IN VARCHAR2,
+  pi_NumTundishes       IN NUMBER,
+  pi_HeatsPerTundish    IN NUMBER,
+  pi_SlabsPerHeat       IN NUMBER,
+  pi_Grades             IN VARCHAR2, 
+  pi_Widths             IN VARCHAR2, 
+  pi_Thicknesses        IN VARCHAR2, 
+  pi_Weights            IN VARCHAR2, 
+  pi_POIDs              IN VARCHAR2 
+) RETURN VARCHAR2
+IS
+  LOCATION CONSTANT gloLog.typLocation := 'getLineSeqDataToMES';
+
+  vBuf         tc_csvBuf2.tBuffer;  
+  vCLOB        CLOB;
+  vTlgRec      gloTlg.TypTlgRec;
+  vMsg         tc_q.TypMsg;
+  vTlg tlgESMPrx.TLineSeqDataToMES;
+  vTotalInputMat   NUMBER;
+  vTotalOutputMat  NUMBER;
+  vMaxTundishSeq   NUMBER;
+BEGIN
+  vTotalInputMat := pi_NumTundishes * pi_HeatsPerTundish;
+  vTotalOutputMat := vTotalInputMat * pi_SlabsPerHeat;
+
+  vTlg.EventTime := TO_CHAR(SYSDATE, 'YYYY-MM-DD HH24:MI:SS');
+  vTlg.EventCode := 'SomeCode';
+  vTlg.LineId := pi_LineId;
+  vTlg.LineSequenceId := pi_LineSequenceId;
+  vTlg.ScheduleType := 'P';
+  vTlg.StartDate := TO_CHAR(SYSDATE, 'YYYY-MM-DD HH24:MI:SS');
+  vTlg.CountInputMat := vTotalInputMat;
+  vTlg.CountOutputMat := vTotalOutputMat;
+
+  SELECT NVL(MAX(TUNDISHSEQID),0) INTO vMaxTundishSeq FROM XHEAT;
+  vMaxTundishSeq := vMaxTundishSeq + 1;
+  
+  -- Generate InputMat data
+  DECLARE
+    tundish_counter PLS_INTEGER := 0;
+    heat_counter PLS_INTEGER := 0;
+  BEGIN
+    FOR i IN 1..vTotalInputMat LOOP
+      IF MOD(i, pi_HeatsPerTundish) = 1 THEN
+        tundish_counter := tundish_counter + 1;
+        heat_counter := 1;
+      ELSE
+        heat_counter := heat_counter + 1;
+      END IF;
+
+      vTlg.InputMat(i).LineSequenceID     := pi_LineSequenceId;
+      vTlg.InputMat(i).LineSeqPos         := TO_CHAR(i);
+      vTlg.InputMat(i).TundishSeqID       := TO_CHAR(vMaxTundishSeq + tundish_counter);
+      vTlg.InputMat(i).HeatPosition       := TO_CHAR(heat_counter);
+      vTlg.InputMat(i).POStepID           := '10';
+      vTlg.InputMat(i).MaterialStatus     := 'PA';
+      vTlg.InputMat(i).MaterialType       := 'S';
+      vTlg.InputMat(i).Weight             := '126';
+      vTlg.InputMat(i).Grade              := '9051';
+    END LOOP;
+  END;
+
+  -- Generate OutputMat data
+  DECLARE
+    counter PLS_INTEGER := 0;
+  BEGIN
+    FOR i IN 1..vTotalInputMat LOOP
+      FOR j IN 1..pi_SlabsPerHeat LOOP
+        counter := counter + 1;
+        vTlg.OutputMat(counter).LineSequenceID    := pi_LineSequenceId;
+        vTlg.OutputMat(counter).LineSeqPos        := TO_CHAR(i);
+        vTlg.OutputMat(counter).LineSlabPos       := TO_CHAR(j);
+        vTlg.OutputMat(counter).OrderNumberOutput := L_GetRandomValue(pi_POIDs);
+        vTlg.OutputMat(counter).POStepIDOutput    := '20';
+        vTlg.OutputMat(counter).MaterialStatus    := 'PA';
+        vTlg.OutputMat(counter).MaterialType      := 'RG';
+        IF vTlg.OutputMat(counter).OrderNumberOutput IS NULL THEN
+          vTlg.OutputMat(counter).DummyCoilFlag     := 'Y';
+        ELSE
+          vTlg.OutputMat(counter).DummyCoilFlag     := 'N';
+        END IF;
+        vTlg.OutputMat(counter).Thickness         := L_GetRandomValue(pi_Thicknesses);
+        vTlg.OutputMat(counter).Width             := L_GetRandomValue(pi_Widths);
+        vTlg.OutputMat(counter).Weight            := L_GetRandomValue(pi_Weights);        
+        vTlg.OutputMat(counter).Grade             := L_GetRandomValue(pi_Grades);
+        
+      END LOOP;
+    END LOOP;
+  END;
+
+  tlgESMPrx.serialize(vTlg, vBuf);
+
+    -- tlg preparation and handling
+  vCLOB := NULL;
+  DBMS_LOB.createTemporary(vCLOB, false);
+  tc_stream.write2CLOB(vCLOB, vBuf);
+  gloTlg.setClobData(vCLOB);
+
+  vMsg.sender    := 'ESM';
+  vMsg.msgtype   := 'LineSeqDataToMES';
+  vMsg.dtEnqueue := SYSDATE;
+  vMsg.large     := TRUE;
+  vMsg.CLOBLoc   := vCLOB;
+
+  vTlgRec := L_convert2TlgRec(vMsg);
+
+  kmpESMArbPrx.processLineSeqDataToMES(
+       pi_TlgType => vTlgRec.tlgType,
+       pi_TlgData => vTlgRec.data,
+       pi_Date    => SYSDATE);
+
+  RETURN vTlg.LineSequenceId;
+
+END sndLineSeqDataToMES;
+
+END tstLineSeqDataToMesPrx;
+/
