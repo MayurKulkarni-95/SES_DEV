@@ -13,6 +13,7 @@ create or replace PACKAGE BODY        kmpSupportUtilPrj AS
 -- Local constants
 -- ---------------
 PACKNAME     CONSTANT VARCHAR2(20) := 'kmpSupportUtilPrj.';
+LOCATION_M   VARCHAR2(20) := 'TEST';
 
 
 -- ===========================================================================
